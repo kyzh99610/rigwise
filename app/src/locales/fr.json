@@ -1,4 +1,7 @@
 {
+  "无法保存启动保护状态，机灵已停止启动。请检查数据文件夹的权限和剩余空间。\n{e}": "RigWise a interrompu le démarrage, car il n’a pas pu enregistrer l’état de la protection. Vérifiez les autorisations du dossier de données et l’espace libre.\n{e}",
+  "启动保护已生效。机灵没有开始扫描或读取传感器。如果电脑曾在启动时蓝屏，请先保留日志和 Windows 转储文件。\n\n是：打开日志文件夹并退出。\n否：选择是否在下次恢复正常启动。\n取消：保持保护并退出。": "La protection au démarrage est active. RigWise n’a lancé aucune analyse ni lu les capteurs. Si Windows a planté au démarrage, conservez les journaux et les fichiers de vidage mémoire de Windows.\n\nOui — Ouvrir le dossier des journaux et quitter.\nNon — Choisir si le prochain démarrage sera normal.\nAnnuler — Garder la protection et quitter.",
+  "下次打开机灵时恢复自动扫描吗？如果问题仍然存在，电脑可能再次蓝屏。不确定时请选择“否”。": "Autoriser les analyses automatiques au prochain démarrage de RigWise ? Si le problème persiste, Windows pourrait à nouveau planter. En cas de doute, choisissez « Non ».",
   "{n} 分钟": "{n} {n|minute|minutes}",
   "{h} 小时 {m} 分": "{h} h {m} min",
   "内存": "Mémoire",

@@ -1,4 +1,7 @@
 {
+  "无法保存启动保护状态，机灵已停止启动。请检查数据文件夹的权限和剩余空间。\n{e}": "O RigWise interrompeu a inicialização porque não conseguiu salvar o estado da proteção. Confira as permissões da pasta de dados e o espaço livre.\n{e}",
+  "启动保护已生效。机灵没有开始扫描或读取传感器。如果电脑曾在启动时蓝屏，请先保留日志和 Windows 转储文件。\n\n是：打开日志文件夹并退出。\n否：选择是否在下次恢复正常启动。\n取消：保持保护并退出。": "A proteção de inicialização está ativa. O RigWise não iniciou verificações nem leu sensores. Se o Windows travou na inicialização, guarde os logs e os arquivos de despejo de memória do Windows.\n\nSim — Abrir a pasta de logs e sair.\nNão — Escolher se a próxima inicialização será normal.\nCancelar — Manter a proteção e sair.",
+  "下次打开机灵时恢复自动扫描吗？如果问题仍然存在，电脑可能再次蓝屏。不确定时请选择“否”。": "Permitir verificações automáticas na próxima vez que abrir o RigWise? O Windows pode travar de novo se o problema persistir. Na dúvida, escolha “Não”.",
   "{n} 分钟": "{n} {n|minuto|minutos}",
   "{h} 小时 {m} 分": "{h} h {m} min",
   "内存": "Memória",

@@ -3,6 +3,7 @@
 #[macro_use]
 mod i18n;
 mod crashlog;
+mod startup_guard;
 mod tray;
 mod instance;
 mod elevation;
@@ -246,7 +247,8 @@ fn is_admin() -> bool {
 #[tauri::command]
 fn relaunch_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     idle(&state)?;
-    // the elevated copy has to take the single-instance lock itself
+    // Explicit hand-over from a working window. The child arms its own startup guard.
+    startup_guard::finish();
     instance::release();
     let child = match elevation::relaunch_elevated() {
         Ok(c) => c,
@@ -2369,7 +2371,13 @@ pub fn run() {
     if setup_helper {
         // no window to come: an error goes into the log, never into a box setup would wait for
         crashlog::window_is_up();
+        // The setup helper queries driver status too. Respect an earlier suspension.
+        ring0::startup_check();
         std::process::exit(install_pawnio_for_setup());
+    }
+    if startup_guard::recover(args.iter().skip(1).any(|a| a == "--safe-mode")) {
+        instance::release();
+        return;
     }
     // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
     // on here with normal rights (the exe itself is asInvoker, see elevation.rs). The elevated copy
@@ -2400,6 +2408,11 @@ pub fn run() {
     }
     if let Some(old) = owner_was {
         util::log(&format!("Default owner of new files set to Administrators (was {old})"));
+    }
+    // Before the benchmark sweep, WebView creation, probes and frontend scans.
+    if !startup_guard::arm() {
+        instance::release();
+        return;
     }
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
@@ -2590,6 +2603,7 @@ pub fn run() {
         .setup(|app| {
             crashlog::window_is_up();
             // first: the window stays hidden until it fits the screen
+            startup_guard::window_up();
             fit_main_window(app);
             if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {
                 tray::show(app.handle());
@@ -2635,6 +2649,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 sensors::finish_log();
                 ring0::clean_exit();
+                startup_guard::finish();
                 instance::release();
             }
         });
