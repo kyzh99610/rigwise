@@ -50,6 +50,7 @@ const VIRTUAL: u32 = 14;
 const FILE_BACKED: u32 = 15;
 const STORAGE_SPACES: u32 = 16;
 const NVME: u32 = 17;
+const USB: u32 = 7;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Part {
@@ -74,6 +75,8 @@ pub struct WipeDisk {
     pub key: String,
     pub number: u32,
     pub model: String,
+    /// the drive inside, when `model` is only the name of a USB enclosure; "" = not known
+    pub inside: String,
     pub serial: String,
     pub bus: String,
     /// a stick or a memory card: formatted for cameras and phones too
@@ -453,6 +456,7 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
             key: key_of(d, &rows),
             number: number_,
             model: Some(text(d, "Model")).filter(|m| !m.is_empty()).unwrap_or_else(|| text(d, "FriendlyName")),
+            inside: String::new(),
             serial: text(d, "SerialNumber"),
             bus: bus_name(bus),
             removable: matches!(bus, 12 | 13) || crate::disk::removable_media(number_ as i64),
@@ -476,6 +480,20 @@ pub fn scan() -> Result<Vec<WipeDisk>, String> {
     let used = in_use()?;
     let dirs: Vec<String> = crate::apps::installed_apps().into_iter().map(|a| a.dir).collect();
     Ok(build(&ask(&storage()?)?, &used, &dirs))
+}
+
+/// Two enclosures of one kind look the same in the list, so the drive inside says what it is.
+fn look_inside(d: &mut WipeDisk) {
+    if d.block.is_empty() && !d.removable && d.bus_type == USB {
+        d.inside = crate::disk::inside_enclosure(d.number);
+    }
+}
+
+/// `scan` for the page, with the drives inside USB enclosures by their own names.
+pub fn list() -> Result<Vec<WipeDisk>, String> {
+    let mut all = scan()?;
+    all.iter_mut().for_each(look_inside);
+    Ok(all)
 }
 
 // ------------------------------------------------------------------ the wipe
@@ -721,7 +739,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
         return Err("not confirmed".into());
     }
     let changed = || tr!("这块硬盘和刚才看到的不一样了，或者已经拔掉。为了不清错，什么都没动，请重新查看后再选。");
-    let d = scan()?.into_iter().find(|d| d.key == key).ok_or_else(changed)?;
+    let mut d = scan()?.into_iter().find(|d| d.key == key).ok_or_else(changed)?;
     if !d.block.is_empty() {
         return Err(d.block);
     }
@@ -729,7 +747,9 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
     if destroy && d.thorough != "yes" {
         return Err(tr!("这块硬盘没说自己支持彻底擦除。"));
     }
-    let name = format!("{} ({}, disk {}, {} partitions)", d.model, fmt_size(d.size), d.number, d.parts.len());
+    look_inside(&mut d);
+    let model = if d.inside.is_empty() { &d.model } else { &d.inside };
+    let name = format!("{model} ({}, disk {}, {} partitions)", fmt_size(d.size), d.number, d.parts.len());
     log(&format!("Wiping {name}: destroy the data {destroy}, one volume afterwards {volume}"));
     rep.send(TASK_ITEM, "run", &tr!("正在确认没有程序在用这块硬盘…"));
     release_volumes(&d)?;
@@ -749,7 +769,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
         return Err(tr!("Windows 说已经清空，但重新读取时还能看到分区。请重新查看。"));
     }
     log(&format!("  {name}: no partitions left"));
-    let mut out = Wiped { ok: true, messages: vec![if d.parts.is_empty() { tr!("{model} 上本来就没有分区。", model = d.model) } else { tr!("{model} 上的 {n} 个分区已经全部删掉。", model = d.model, n = d.parts.len()) }] };
+    let mut out = Wiped { ok: true, messages: vec![if d.parts.is_empty() { tr!("{model} 上本来就没有分区。", model) } else { tr!("{model} 上的 {n} 个分区已经全部删掉。", model, n = d.parts.len()) }] };
     if destroy {
         rep.send(TASK_ITEM, "run", &tr!("硬盘正在销毁数据，请不要关机或拔掉它…"));
         match erase(&d, &before, rep) {
@@ -962,7 +982,8 @@ mod tests {
         check("MSFT_Volume", "Format", vec![("FileSystem", Variant::String("NTFS".into())), ("Full", no)]);
     }
 
-    /// What the page gets, read-only. `cargo test --lib live_wipe_list -- --ignored --nocapture`
+    /// What the page gets, read-only; elevated with the drives inside USB enclosures.
+    /// `cargo test --lib live_wipe_list -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn live_wipe_list() {
@@ -977,24 +998,28 @@ mod tests {
         println!("{} ms", t.elapsed().as_millis());
     }
 
-    /// Wipes the virtual disk whose file RIGWISE_WIPE_VHD names (attached by hand), and no other.
+    /// Wipes the virtual disk whose file RIGWISE_WIPE_VHD names (attached by hand), and no other; or the real one
+    /// whose device path RIGWISE_WIPE_PATH names, only after its owner's yes (it needs RIGWISE_ALLOW_WIPE=1 too).
     /// RIGWISE_WIPE_VOLUME=1: one volume afterwards; RIGWISE_WIPE_CARD=1: the one a memory card gets.
     /// RIGWISE_WIPE_FAILS=1: it must be refused.
     #[test]
     #[ignore]
     fn live_wipe_vhd() {
-        let Ok(file) = std::env::var("RIGWISE_WIPE_VHD") else { return println!("RIGWISE_WIPE_VHD isn't set") };
+        let (file, path) = (std::env::var("RIGWISE_WIPE_VHD").unwrap_or_default(), std::env::var("RIGWISE_WIPE_PATH").unwrap_or_default());
+        if file.is_empty() && path.is_empty() {
+            return println!("neither RIGWISE_WIPE_VHD nor RIGWISE_WIPE_PATH is set");
+        }
         let set = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
         let told = ask(&storage().unwrap()).unwrap();
-        let number_ = told.disks.iter().find(|d| text(d, "Location").eq_ignore_ascii_case(&file)).map(|d| number(d, "Number") as u32).expect("the virtual disk isn't attached");
+        let number_ = told.disks.iter().find(|d| if path.is_empty() { text(d, "Location").eq_ignore_ascii_case(&file) } else { text(d, "Path") == path }).map(|d| number(d, "Number") as u32).expect("the disk isn't attached");
         let find = || scan().unwrap().into_iter().find(|d| d.number == number_).unwrap();
         // without what is used: Windows writes to a fresh volume by itself
         let shape = |d: &WipeDisk| d.parts.iter().map(|p| (p.kind, p.letter.clone(), p.size)).collect::<Vec<_>>();
         let d = find();
         println!("before: {} {} '{}' {:?}", d.model, d.bus, d.block, d.parts);
-        assert_eq!(d.bus_type, FILE_BACKED);
+        assert!(d.bus_type == FILE_BACKED || d.path == path);
         assert!(wipe(&format!("{}x", d.key), true, false, false, &Reporter::silent("test")).is_err(), "another key");
-        assert!(wipe(&d.key, true, true, false, &Reporter::silent("test")).is_err(), "a virtual disk can't destroy its data");
+        assert!(wipe(&d.key, true, true, false, &Reporter::silent("test")).is_err(), "this disk can't destroy its data");
         assert_eq!(shape(&find()), shape(&d), "nothing may have changed yet");
         let t = Instant::now();
         let r = wipe(&d.key, true, false, set("RIGWISE_WIPE_VOLUME"), &Reporter::silent("test"));

@@ -792,6 +792,20 @@ const USB_BRIDGES: &[&str] = &["sat", "sntjmicron", "sntasmedia", "sntrealtek", 
 /// how long smartctl may take for one drive in one mode
 const ASK_SECS: u64 = 45;
 
+/// The model of the drive inside a USB enclosure, which Windows knows only by the enclosure's name. Needs
+/// smartctl and administrator rights; "" = not known. Not for sticks and card readers (`nothing_to_ask`).
+pub(crate) fn inside_enclosure(index: u32) -> String {
+    let Some(exe) = smartctl_path().filter(|_| util::is_admin()) else { return String::new() };
+    for bridge in USB_BRIDGES {
+        let asked = std::time::Instant::now();
+        let model = smartctl_json(&exe.to_string_lossy(), &["-j", "-i", "-d", bridge, &format!("/dev/pd{index}")], 10).map(|v| text(&v, &["model_name"])).unwrap_or_default();
+        if !model.is_empty() || asked.elapsed() >= Duration::from_secs(10) {
+            return model;
+        }
+    }
+    String::new()
+}
+
 // ------------------------------------------------------------------ native NVMe (no smartctl, no admin)
 
 fn open_drive(index: i64) -> Option<windows::Win32::Foundation::HANDLE> {

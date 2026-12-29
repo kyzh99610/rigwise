@@ -5039,5 +5039,7 @@
   "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "It has no partitions now and doesn’t show in “This PC”, which is normal. When you install Windows, simply choose it.",
   "硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。": "The drive reports that its data is destroyed. Its content can’t be read now, so there was nothing to compare with.",
   "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "The drive accepted the erase command but didn’t report a result. RigWise checked {n} {n|place|places} that held something before, and the old content can no longer be read at any of them.",
-  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "The drive accepted the erase command but didn’t report a result, so RigWise can’t confirm that the data is destroyed."
+  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "The drive accepted the erase command but didn’t report a result, so RigWise can’t confirm that the data is destroyed.",
+  "装在 USB 硬盘盒 {model} 里": "In the USB enclosure {model}",
+  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Another drive of the same kind is connected, so check the serial number: {serial}"
 }

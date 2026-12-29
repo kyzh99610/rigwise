@@ -1148,13 +1148,23 @@ const CASES = {
     if (JSON.stringify(await sent()) !== JSON.stringify(want)) out.push(`the backend was sent ${JSON.stringify(await sent())}`);
     if (!(await js(`__until(() => /SAMPLE DONE/.test(document.querySelector("#main").innerText) && __calls.filter((c) => c === "scan_wipe").length > 2)`))) out.push("the result isn't shown, or the list isn't read again");
 
+    // USB enclosures of one kind: the drive inside is named, and of two equal ones the serial number too
+    const box = { bus: "USB", model: "SAMPLE BOX", thorough: "not_nvme" };
+    await change(`(x) => { x.scan_wipe = ${JSON.stringify([disk("a", { ...box, inside: "Drive One" }), disk("b", { ...box, inside: "Drive Two" }), disk("c", { ...box, inside: "Drive Two" }), a.scan_wipe[1], a.scan_wipe[2]])}; }`);
+    await list();
+    if (!(await text()).includes("装在 USB 硬盘盒 SAMPLE BOX 里")) out.push("a USB enclosure isn't named beside the drive inside");
+    const [one, two] = [await ask("a"), (await answer("cancel"), await ask("b"))];
+    if (!one.s.includes("Drive One") || one.s.includes("SN-a")) out.push("the question for a drive in an enclosure is wrong");
+    if (!two.s.includes("Drive Two") || !two.s.includes("SN-b")) out.push("the question doesn't tell two equal drives apart");
+    await answer("cancel");
+
     // refused, nothing to offer, no list, no administrator rights
     await change(`(x) => { __fail.add("wipe_disk"); }`);
     await ask("usb");
     await pick(2);
     await answer("ok");
     if (!(await js(`__until(() => /没有清空：/.test(document.querySelector("#main").innerText))`))) out.push("a refusal isn't shown");
-    await change(`(x) => { x.scan_wipe = x.scan_wipe.slice(2); }`);
+    await change(`(x) => { x.scan_wipe = x.scan_wipe.slice(-1); }`);
     await list();
     if (!(await text()).includes("现在没有能清空的硬盘")) out.push("with only the system disk the page doesn't say how to connect another one");
     await change(`(x) => { __fail.add("scan_wipe"); }`);

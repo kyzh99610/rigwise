@@ -1151,7 +1151,7 @@ async fn scan_disks(app: AppHandle) -> Result<disk::DiskScan, String> {
 /// 清空整块硬盘 (wipe.rs): every disk with what is on it, and why some can't be wiped. Changes nothing.
 #[tauri::command]
 async fn scan_wipe() -> Result<Vec<wipe::WipeDisk>, String> {
-    blocking(wipe::scan).await?
+    blocking(wipe::list).await?
 }
 
 /// Takes everything off one disk. `confirmed`: the user has read what is on it, ticked that all of it may

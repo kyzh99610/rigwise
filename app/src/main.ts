@@ -201,7 +201,7 @@ type Disk = {
 type FwGuide = { model: string; newest: string; steps: { from: string; to: string; row: string; date: string; url: string }[]; checked: string };
 type WipePart = { kind: "efi" | "reserved" | "recovery" | "windows" | "data" | "linux" | "other"; letter: string; label: string; fs: string; size: number; used: number | null; top: string[]; more: number };
 type WipeDisk = {
-  key: string; number: number; model: string; serial: string; bus: string; removable: boolean; size: number; parts: WipePart[]; block: string; programs: number;
+  key: string; number: number; model: string; inside: string; serial: string; bus: string; removable: boolean; size: number; parts: WipePart[]; block: string; programs: number;
   thorough: "yes" | "not_nvme" | "no_command" | "old_windows";
 };
 type Wiped = { ok: boolean; messages: string[] };
@@ -2892,7 +2892,7 @@ async function runRepair(tool: string): Promise<boolean> {
   return true;
 }
 
-const wipeName = (d: WipeDisk) => d.model || t("未知硬盘");
+const wipeName = (d: WipeDisk) => d.inside || d.model || t("未知硬盘");
 const PART_KIND: Record<WipePart["kind"], string> = {
   efi: tk("启动分区"), reserved: tk("保留分区"), recovery: tk("恢复分区"), windows: tk("装着 Windows"), data: tk("数据"), linux: tk("Linux 分区"), other: tk("其他分区"),
 };
@@ -2918,6 +2918,8 @@ async function wipeDisk(key: string) {
   const size = fmtSize(d.size);
   const line = (p: WipePart) => [`${[p.letter, p.label].filter(Boolean).join(" ")}`.trim(), t(PART_KIND[p.kind]), fmtSize(p.size), partContent(p, 4)].filter(Boolean).join(" · ");
   const small = d.parts.filter(smallPart);
+  // two of the same: only the serial number tells them apart
+  const twin = S.wipe!.some((x) => x !== d && x.size === d.size && wipeName(x) === wipeName(d));
   const picks: Pick_[] = [
     { label: t("清空后格式化成一个空盘"), desc: d.removable ? t("做成一整个 exFAT 分区，电脑、相机和手机都能用。") : t("做成一整个 NTFS 分区，马上就能存文件。要拿它装 Windows 就别勾：安装程序会自己分区。"), on: true },
     {
@@ -2927,7 +2929,7 @@ async function wipeDisk(key: string) {
         : d.thorough === "no_command" ? t("这块硬盘没说自己支持，请用硬盘厂商的工具。只删分区的话，用恢复软件还可能找回一部分内容。")
         : t("只支持直接插在主板上的 NVMe 固态硬盘，这块请用硬盘厂商的工具。只删分区的话，用恢复软件还可能找回一部分内容。"),
     },
-    { label: t("这块硬盘上的东西我都不要了"), desc: t("请再核对一遍型号和容量：{model}，{size}。", { model: wipeName(d), size }), on: false, must: true },
+    { label: t("这块硬盘上的东西我都不要了"), desc: `${t("请再核对一遍型号和容量：{model}，{size}。", { model: wipeName(d), size })}${twin && d.serial ? ` ${t("接着另一块一样的硬盘，请看清楚序列号：{serial}", { serial: d.serial })}` : ""}`, on: false, must: true },
   ];
   const body = [
     d.parts.length ? `${t("会删掉这块硬盘上的全部 {n} 个分区：", { n: d.parts.length })}\n${[...d.parts.filter((p) => !smallPart(p)).map(line), small.length ? `${small.map((p) => t(PART_KIND[p.kind])).join(t("、"))} · ${fmtSize(small.reduce((n, p) => n + p.size, 0))}` : ""].filter(Boolean).map((x) => `• ${x}`).join("\n")}` : t("这块硬盘上现在没有分区。"),
@@ -2965,7 +2967,7 @@ function wipeHtml(): string {
   for (const d of can) {
     const small = d.parts.filter(smallPart).reduce((n, p) => n + p.size, 0);
     const warn = [d.parts.some((p) => p.kind === "windows") ? t("这块硬盘上装着一个 Windows，清空后它就没了。") : "", d.programs ? t("这台电脑上有 {n} 个程序装在这块硬盘上，清空后它们就打不开了。", { n: d.programs }) : ""].filter(Boolean);
-    h += `<div class="panel disk wipe"><div class="disk-head"><div class="grow"><div class="big">${esc(wipeName(d))}</div>
+    h += `<div class="panel disk wipe"><div class="disk-head"><div class="grow"><div class="big">${esc(wipeName(d))}</div>${d.inside ? `<div class="meta">${esc(t("装在 USB 硬盘盒 {model} 里", { model: d.model }))}</div>` : ""}
         <div class="chips">${[d.bus, fmtSize(d.size), t("磁盘 {n}", { n: d.number })].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div></div>
         <button class="btn danger" data-act="wipe-disk" data-id="${esc(d.key)}" ${busy || S.wipeLoading ? "disabled" : ""}>${esc(t("清空…"))}</button></div>
       ${warn.length ? `<ul class="problems">${warn.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}

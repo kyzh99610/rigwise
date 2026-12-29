@@ -5039,5 +5039,7 @@
   "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "Il n’a plus de partitions et n’apparaît pas dans « Ce PC », ce qui est normal. Pour installer Windows, choisissez-le simplement.",
   "硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。": "Le disque signale que ses données sont détruites. Son contenu n’est plus lisible ; il n’y avait donc rien à comparer.",
   "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat. À {n} {n|endroit|endroits} où il y avait quelque chose, l’ancien contenu n’est plus lisible.",
-  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat ; impossible de confirmer que les données sont détruites."
+  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat ; impossible de confirmer que les données sont détruites.",
+  "装在 USB 硬盘盒 {model} 里": "Dans le boîtier USB {model}",
+  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Un autre disque identique est branché ; vérifiez le numéro de série : {serial}"
 }

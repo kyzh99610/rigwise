@@ -5039,5 +5039,7 @@
   "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "Es hat jetzt keine Partitionen und erscheint nicht unter „Dieser PC“; das ist normal. Bei der Windows-Installation einfach auswählen.",
   "硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。": "Das Laufwerk meldet, dass seine Daten vernichtet sind. Der Inhalt lässt sich jetzt nicht lesen, es gab also nichts zu vergleichen.",
   "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "Das Laufwerk hat den Löschbefehl angenommen, aber kein Ergebnis gemeldet. An {n} {n|Stelle|Stellen}, wo vorher etwas stand, ist der alte Inhalt nicht mehr zu lesen.",
-  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "Das Laufwerk hat den Löschbefehl angenommen, aber kein Ergebnis gemeldet. Ob die Daten vernichtet sind, lässt sich nicht bestätigen."
+  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "Das Laufwerk hat den Löschbefehl angenommen, aber kein Ergebnis gemeldet. Ob die Daten vernichtet sind, lässt sich nicht bestätigen.",
+  "装在 USB 硬盘盒 {model} 里": "Im USB-Gehäuse {model}",
+  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Ein zweites gleiches Laufwerk ist angeschlossen, bitte die Seriennummer prüfen: {serial}"
 }

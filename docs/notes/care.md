@@ -208,7 +208,11 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   SATA and USB drives have no such documented way from a running Windows: the page points to the maker's tool.
 - Checked on the 13900KS (2026-12-28): the list, that its only drive is refused, and that Windows knows every parameter handed to the methods (`live_wipe_parameters`).
   Really wiped there: a 6 GB virtual disk (`live_wipe_vhd`), as an old Windows disk with four partitions and as an MBR one, made into one NTFS or exFAT volume (6 s) or left empty (3 s); a file could be written to the new volume, and a disk with an open file was refused after 8 s with nothing changed.
-  Never tried so far: a real drive, a stick or card, 彻底擦除, a drive with BitLocker, Windows 10.
+  A real SSD too, with its owner's yes: a Samsung 980 PRO 2 TB in a USB enclosure (ROG Strix Arion, "ESD-S1C"), as it came (exFAT), as an old Windows disk with four partitions, locked with BitLocker and as an MBR disk: 7 to 8 s with a new volume, 3 s without; no Explorer window came up, and a second enclosure of the same kind and Windows' own disk stayed as they were.
+  A disk locked with BitLocker shows its partition without a file system, so the page says that its content can't be read.
+  Never tried so far: a stick or card, 彻底擦除, Windows 10.
 - Two faults only that real run showed: MSFT_Partition's DriveLetter is a CIM char16 and arrives as text, not as a number, so no letter was known; and CreatePartition and Format answer with the new object, a failure with an MSFT_StorageExtendedStatus, which system.rs' `Row` can't hold, so the answer is read into `Answer`, the return value alone.
+- Two enclosures of one kind have the same name, size and even UniqueId in Windows; path and serial number differ, and the key uses those.
+  So that the user can tell them apart, the page names the drive inside (`disk::inside_enclosure`, smartctl through the enclosure's bridge, elevated only), and when two are still the same the question shows the serial number.
 - The partition on an MBR disk is made with type 7, which NTFS and exFAT have.
 
