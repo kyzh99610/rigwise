@@ -122,6 +122,12 @@ fn yes(r: &Row, k: &str) -> bool {
     text(r, k) == "true"
 }
 
+/// "D" -> "D:"; the storage classes give a drive letter as a character (CIM char16), which arrives as text,
+/// and a partition without one as the character 0.
+fn drive(letter: &str) -> Option<String> {
+    letter.chars().next().filter(|c| c.is_ascii_alphabetic()).map(|c| format!("{}:", c.to_ascii_uppercase()))
+}
+
 /// "{C12A7328-…}" -> "c12a7328-…"
 fn guid(s: &str) -> String {
     s.trim_matches(['{', '}']).to_lowercase()
@@ -143,7 +149,7 @@ struct PartitionPath {
     __Path: String,
     DiskId: Option<String>,
     AccessPaths: Option<Vec<String>>,
-    DriveLetter: Option<u16>,
+    DriveLetter: Option<String>,
     Size: Option<u64>,
 }
 
@@ -421,7 +427,7 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
         let block = used.get(&number_).cloned().or_else(|| refused(d, &rows)).unwrap_or_default();
         let (mut parts, mut volumes) = (vec![], vec![]);
         for (p, gpt) in rows.iter().zip(&types) {
-            let letter = char::from_u32(number(p, "DriveLetter") as u32).filter(|c| c.is_ascii_alphabetic()).map(|c| format!("{c}:")).unwrap_or_default();
+            let letter = drive(&text(p, "DriveLetter")).unwrap_or_default();
             let volume = system::var_list(p.get("AccessPaths")).into_iter().find(|a| a.starts_with(r"\\?\Volume{")).unwrap_or_default();
             let v = t.volumes.iter().find(|v| !volume.is_empty() && text(v, "Path") == volume);
             let hidden = matches!(gpt.as_str(), EFI | RESERVED | RECOVERY);
@@ -486,18 +492,24 @@ fn told(code: u32) -> String {
     }
 }
 
+/// What a method answers. Only the code is asked for: CreatePartition and Format also hand over the new object,
+/// and every failure an MSFT_StorageExtendedStatus, which `Row` can't hold.
+#[derive(Deserialize)]
+#[allow(non_snake_case)]
+struct Answer {
+    ReturnValue: Option<u32>,
+}
+
 fn call<C: serde::de::DeserializeOwned>(w: &WMIConnection, object: &str, method: &str, input: impl Serialize) -> Result<(), String> {
-    let out: Row = w.exec_instance_method::<C, Row>(object, method, input).map_err(|e| {
+    let out: Answer = w.exec_instance_method::<C, Answer>(object, method, input).map_err(|e| {
         log(&format!("  {method}: {e}"));
         tr!("Windows 返回错误 {code}。", code = e)
     })?;
-    match number(&out, "ReturnValue") as u32 {
-        0 if out.contains_key("ReturnValue") => Ok(()),
-        code => {
-            log(&format!("  {method}: return value {code}"));
-            Err(told(code))
-        }
+    if out.ReturnValue == Some(0) {
+        return Ok(());
     }
+    log(&format!("  {method}: return value {:?}", out.ReturnValue));
+    Err(told(out.ReturnValue.unwrap_or(1)))
 }
 
 #[derive(Serialize)]
@@ -635,6 +647,8 @@ struct Initialize {
 struct CreatePartition {
     UseMaximumSize: bool,
     AssignDriveLetter: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    MbrType: Option<u16>,
 }
 #[derive(Serialize)]
 #[allow(non_snake_case)]
@@ -676,11 +690,13 @@ fn wait_for<T>(secs: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
 fn make_volume(w: &WMIConnection, d: &WipeDisk) -> Result<String, String> {
     let (style, fs) = layout(d.removable, d.size);
     // Windows shows an empty stick or card as set up already (MBR) and refuses to do it again
-    let now = ask(w)?.disks.iter().find(|r| text(r, "Path") == d.path).map(|r| number(r, "PartitionStyle"));
-    if now.unwrap_or(0) == 0 {
+    let now = ask(w)?.disks.iter().find(|r| text(r, "Path") == d.path).map(|r| number(r, "PartitionStyle") as u16).unwrap_or(0);
+    if now == 0 {
         call::<DiskPath>(w, &d.object, "Initialize", Initialize { PartitionStyle: style })?;
     }
-    call::<DiskPath>(w, &d.object, "CreatePartition", CreatePartition { UseMaximumSize: true, AssignDriveLetter: false })?;
+    // type 7 is what NTFS and exFAT have on an MBR disk
+    let mbr = (if now == 0 { style } else { now } == 1).then_some(7);
+    call::<DiskPath>(w, &d.object, "CreatePartition", CreatePartition { UseMaximumSize: true, AssignDriveLetter: false, MbrType: mbr })?;
     let mine = || -> Option<PartitionPath> {
         let all = w.query::<PartitionPath>().ok()?;
         all.into_iter().filter(|p| p.DiskId.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&d.path))).max_by_key(|p| p.Size)
@@ -694,7 +710,7 @@ fn make_volume(w: &WMIConnection, d: &WipeDisk) -> Result<String, String> {
     .ok_or_else(|| tr!("Windows 没有认出新建的分区。"))?;
     call::<VolumePath>(w, &volume.__Path, "Format", Format { FileSystem: fs.into(), Full: false })?;
     call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AssignDriveLetter: true })?;
-    wait_for(15, || mine()?.DriveLetter.and_then(|c| char::from_u32(c as u32)).filter(|c| c.is_ascii_alphabetic())).map(|c| format!("{c}:")).ok_or_else(|| tr!("新建的分区没有分到盘符。"))
+    wait_for(15, || drive(&mine()?.DriveLetter?)).ok_or_else(|| tr!("新建的分区没有分到盘符。"))
 }
 
 /// Wipes the disk that `scan` named `key`. `confirmed`: the user has read what is on it and said that all of
@@ -844,6 +860,14 @@ mod tests {
     }
 
     #[test]
+    fn letters() {
+        assert_eq!((drive("D"), drive("\0"), drive("")), (Some("D:".to_string()), None, None));
+        // Windows' own disk has C:, whatever type the letter arrives in
+        let t = ask(&storage().unwrap()).unwrap();
+        assert!(t.parts.iter().any(|p| drive(&text(p, "DriveLetter")).as_deref() == Some(util::system_drive().trim_end_matches('\\'))), "no partition has the letter of the running Windows");
+    }
+
+    #[test]
     fn partitions_are_named() {
         assert_eq!(part_kind(EFI, 0, false), "efi");
         assert_eq!(part_kind(RESERVED, 0, false), "reserved");
@@ -933,7 +957,7 @@ mod tests {
         let (yes, no) = (Variant::Bool(true), Variant::Bool(false));
         check("MSFT_Disk", "Clear", vec![("RemoveData", yes.clone()), ("RemoveOEM", yes.clone())]);
         check("MSFT_Disk", "Initialize", vec![("PartitionStyle", Variant::UI2(2))]);
-        check("MSFT_Disk", "CreatePartition", vec![("UseMaximumSize", yes.clone()), ("AssignDriveLetter", no.clone())]);
+        check("MSFT_Disk", "CreatePartition", vec![("UseMaximumSize", yes.clone()), ("AssignDriveLetter", no.clone()), ("MbrType", Variant::UI2(7))]);
         check("MSFT_Partition", "AddAccessPath", vec![("AssignDriveLetter", yes)]);
         check("MSFT_Volume", "Format", vec![("FileSystem", Variant::String("NTFS".into())), ("Full", no)]);
     }
@@ -981,10 +1005,19 @@ mod tests {
             return;
         }
         assert!(r.unwrap().ok);
+        assert_eq!(find().parts.iter().filter(|p| p.kind != "reserved").count(), set("RIGWISE_WIPE_VOLUME") as usize);
         if set("RIGWISE_WIPE_CARD") {
             println!("as a card: {:?}", make_volume(&storage().unwrap(), &WipeDisk { removable: true, ..d.clone() }).unwrap());
         }
         println!("after: {:?}", find().parts);
+        if set("RIGWISE_WIPE_VOLUME") || set("RIGWISE_WIPE_CARD") {
+            let new = find().parts.into_iter().find(|p| p.kind == "data").expect("no volume");
+            assert_eq!(new.fs, if set("RIGWISE_WIPE_CARD") { "exFAT" } else { "NTFS" });
+            assert!(new.size > d.size / 100 * 98, "the whole disk");
+            let file = format!("{}\\try.txt", new.letter);
+            std::fs::write(&file, "works").unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "works");
+        }
         assert!(wipe(&d.key, true, false, false, &Reporter::silent("test")).is_err(), "the old key no longer fits");
     }
 }

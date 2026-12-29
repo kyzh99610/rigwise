@@ -207,5 +207,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Not offered when another disk has the same controller serial number: a sanitize takes every namespace of the drive.
   SATA and USB drives have no such documented way from a running Windows: the page points to the maker's tool.
 - Checked on the 13900KS (2026-12-28): the list, that its only drive is refused, and that Windows knows every parameter handed to the methods (`live_wipe_parameters`).
+  Really wiped there: a 6 GB virtual disk (`live_wipe_vhd`), as an old Windows disk with four partitions and as an MBR one, made into one NTFS or exFAT volume (6 s) or left empty (3 s); a file could be written to the new volume, and a disk with an open file was refused after 8 s with nothing changed.
   Never tried so far: a real drive, a stick or card, 彻底擦除, a drive with BitLocker, Windows 10.
+- Two faults only that real run showed: MSFT_Partition's DriveLetter is a CIM char16 and arrives as text, not as a number, so no letter was known; and CreatePartition and Format answer with the new object, a failure with an MSFT_StorageExtendedStatus, which system.rs' `Row` can't hold, so the answer is read into `Answer`, the return value alone.
+- The partition on an MBR disk is made with type 7, which NTFS and exFAT have.
 
