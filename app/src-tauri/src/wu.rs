@@ -466,8 +466,17 @@ pub fn installing() -> bool {
     }
 }
 
-/// Returns reboot-required.
-fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &str, rep: &Reporter) -> Result<bool, String> {
+/// Whether a failed install only missed its files. Windows calls an update downloaded for days after a clean-up
+/// emptied its cache, and the install then ends within a second (13900KS, 2026-12-30: a driver fetched on 12-24,
+/// the files cleaned away on 12-26 or 12-27); after that failure Windows fetches them when asked again. A longer
+/// try that ends with the same code failed at something else: a big update isn't put on twice for that.
+fn files_were_gone(already: bool, took: Duration, code: u32) -> bool {
+    already && took < Duration::from_secs(30) && matches!(code, 0x8007_0002 | 0x8007_0003 | 0x8024_6007)
+}
+
+/// Returns reboot-required, or Windows' code (0 without one) and what to say.
+fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &str, rep: &Reporter) -> Result<bool, (u32, String)> {
+    let err = |e| (0, err(e));
     unsafe {
         let i = s.CreateUpdateInstaller().map_err(err)?;
         if let Ok(i2) = i.cast::<IUpdateInstaller2>() {
@@ -482,7 +491,7 @@ fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &st
         while !job.IsCompleted().map(|b| b.as_bool()).unwrap_or(true) {
             if start.elapsed() > JOB_TIMEOUT {
                 let _ = job.RequestAbort();
-                return Err(tr!("安装 3 小时没完成，已停止"));
+                return Err((0, tr!("安装 3 小时没完成，已停止")));
             }
             let pct = job.GetProgress().and_then(|p| p.PercentComplete()).unwrap_or(0);
             if pct != last {
@@ -501,7 +510,7 @@ fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &st
         } else {
             let per_update = res.GetUpdateResult(0).and_then(|u| u.HResult()).unwrap_or(0) as u32;
             let h = if per_update != 0 { per_update } else { res.HResult().unwrap_or(0) as u32 };
-            Err(job_error(false, h))
+            Err((h, job_error(false, h)))
         }
     }
 }
@@ -513,6 +522,8 @@ struct Fetched {
     update: IUpdate,
     /// the update alone, as Windows' installer takes it
     one: IUpdateCollection,
+    /// Windows had it downloaded before
+    already: bool,
     /// its result so far
     r: ItemResult,
 }
@@ -636,23 +647,18 @@ pub fn get_ready(ids: &[String], kind: &str, rep: &Reporter) -> Ready {
                 results.push(r);
                 continue;
             }
-            // Asked for even when Windows calls the update downloaded: it says so for days after a clean-up emptied
-            // its cache, and the install then ends with 0x80070002 (13900KS, 2026-12-30: a driver fetched on 12-24,
-            // the files cleaned away on 12-26). With the files there this takes no time.
             let already = u.IsDownloaded().map(|b| b.as_bool()).unwrap_or(false);
-            if let Err(e) = download_with_progress(&s, &one, &req, shown_size(size_of(&u), min_size_of(&u)), rep) {
-                if !already {
+            if !already {
+                if let Err(e) = download_with_progress(&s, &one, &req, shown_size(size_of(&u), min_size_of(&u)), rep) {
                     r.message = e;
                     rep.send(&req, "error", &r.message);
                     results.push(r);
                     continue;
                 }
-                // without a connection what Windows has may still do; the install says so if not
-                crate::util::log(&format!("  '{title}' counts as downloaded, asking for it again failed: {e}"));
             }
             r.checks.push(tr!("✔ 已从微软服务器下载，Windows 更新已核对微软签名和哈希"));
             rep.send(&req, "ready", &crate::drivers::ready_message());
-            fetched.push(Fetched { id: req, update: u, one, r });
+            fetched.push(Fetched { id: req, update: u, one, already, r });
         }
     }
     ready.session = Some(s);
@@ -666,13 +672,21 @@ impl Ready {
         let Ready { ids, session, fetched, mut results, found, gone } = self;
         results.retain(|r| !skip.contains(&r.id));
         let Some(s) = session else { return results };
-        for Fetched { id: req, update: u, one, mut r } in fetched {
+        for Fetched { id: req, update: u, one, already, mut r } in fetched {
             if skip.contains(&req) {
                 continue;
             }
             let title = r.name.clone();
             let is_driver = unsafe { u.Type() }.map(|t| t == utDriver).unwrap_or(false);
-            match install_with_progress(&s, &one, &req, rep) {
+            let start = Instant::now();
+            let mut done = install_with_progress(&s, &one, &req, rep);
+            if matches!(&done, Err((code, _)) if files_were_gone(already, start.elapsed(), *code)) {
+                crate::util::log(&format!("  '{title}' counted as downloaded, but its files are gone: downloading it again"));
+                if download_with_progress(&s, &one, &req, shown_size(size_of(&u), min_size_of(&u)), rep).is_ok() {
+                    done = install_with_progress(&s, &one, &req, rep);
+                }
+            }
+            match done {
                 Ok(reboot) => {
                     r.ok = true;
                     r.verified = true;
@@ -689,7 +703,7 @@ impl Ready {
                     }
                     rep.send(&req, "done", &r.message);
                 }
-                Err(e) => {
+                Err((_, e)) => {
                     r.message = e;
                     rep.send(&req, "error", &r.message);
                 }
@@ -942,6 +956,15 @@ mod tests {
             println!("offered: {} {:?} definitions {} replaces {}", k.title, k.kbs, k.definitions, k.replaces.len());
         }
         println!("{id} '{title}' installed {here}: {:?}", became(&id, &title, &installed, &offered));
+    }
+
+    #[test]
+    fn a_missing_download_is_fetched_once_more() {
+        let s = std::time::Duration::from_secs;
+        assert!(super::files_were_gone(true, s(1), 0x80070002));
+        assert!(!super::files_were_gone(false, s(1), 0x80070002), "downloaded just now");
+        assert!(!super::files_were_gone(true, s(600), 0x80070002), "failed on the way");
+        assert!(!super::files_were_gone(true, s(1), 0x8024200B) && !super::files_were_gone(true, s(1), 0));
     }
 
     /// A chosen update that is gone by the time of the install (Microsoft's ids of 2026-12-25).
