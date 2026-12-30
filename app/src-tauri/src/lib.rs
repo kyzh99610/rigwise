@@ -234,6 +234,37 @@ async fn reboot_now(state: State<'_, AppState>) -> Result<(), String> {
     blocking(system::reboot_now).await?
 }
 
+/// What the settings have RigWise measure by itself.
+fn start_measuring(app: &AppHandle) {
+    let s = settings::load();
+    if s.shared_memory {
+        sensors::set_shared(app, true);
+    }
+    if s.background_monitor {
+        sensors::set_background(app, true);
+    }
+}
+
+fn sweep_bench_leftovers() {
+    std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
+}
+
+/// Why this start reads no hardware by itself (startup_guard.rs); None = a normal one.
+#[tauri::command]
+fn startup_held() -> Option<startup_guard::Held> {
+    startup_guard::held()
+}
+
+/// 照常检查: the user wants the readings and scans after all.
+#[tauri::command]
+fn startup_go_on(app: AppHandle) {
+    if startup_guard::holding() {
+        startup_guard::go_on();
+        sweep_bench_leftovers();
+        start_measuring(&app);
+    }
+}
+
 /// Installers running now (other programs' too), named in the restart question.
 #[tauri::command]
 async fn installers_running() -> Result<Vec<String>, String> {
@@ -248,7 +279,7 @@ fn is_admin() -> bool {
 #[tauri::command]
 fn relaunch_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     idle(&state)?;
-    // Explicit hand-over from a working window. The child arms its own startup guard.
+    // the elevated copy watches its own start
     startup_guard::finish();
     instance::release();
     let child = match elevation::relaunch_elevated() {
@@ -679,6 +710,7 @@ struct InstallOutcome {
 async fn scan_drivers(state: State<'_, AppState>, repeat: Option<bool>) -> Result<drivers::DriverScan, String> {
     let cache = state.drivers.clone();
     blocking(move || {
+        startup_guard::step("drivers");
         let mut r = drivers::scan(&settings::load());
         // the BIOS lookup may have learnt the running BIOS's AGESA from its maker's notes: an earlier
         // hardware read judged AMD's fixes without it
@@ -1147,7 +1179,11 @@ fn open_windows_security(page: String) {
 
 #[tauri::command]
 async fn scan_disks(app: AppHandle) -> Result<disk::DiskScan, String> {
-    blocking(move || disk::scan(&Reporter::new(&app, "disks"))).await
+    blocking(move || {
+        startup_guard::step("disk_health");
+        disk::scan(&Reporter::new(&app, "disks"))
+    })
+    .await
 }
 
 /// 清空整块硬盘 (wipe.rs): every disk with what is on it, and why some can't be wiped. Changes nothing.
@@ -1717,6 +1753,7 @@ static HW: Mutex<Option<hw::HwInfo>> = Mutex::new(None);
 #[tauri::command]
 async fn hw_info() -> Result<hw::HwInfo, String> {
     blocking(|| {
+        startup_guard::step("hardware");
         let h = hw::info();
         if let Ok(mut g) = HW.lock() {
             *g = Some(h.clone());
@@ -2396,6 +2433,7 @@ pub fn run() {
         ring0::startup_check();
         std::process::exit(install_pawnio_for_setup());
     }
+    // Did the PC go down right after RigWise was opened last time? Then this start reads nothing.
     if startup_guard::recover(args.iter().skip(1).any(|a| a == "--safe-mode")) {
         instance::release();
         return;
@@ -2430,17 +2468,16 @@ pub fn run() {
     if let Some(old) = owner_was {
         util::log(&format!("Default owner of new files set to Administrators (was {old})"));
     }
-    // Before the benchmark sweep, WebView creation, probes and frontend scans.
-    if !startup_guard::arm() {
-        instance::release();
-        return;
-    }
+    // from here on this start is watched: before the drives, the window, the sensors and the scans
+    startup_guard::arm();
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
     // the first start after RigWise updated itself: note it and remove the downloaded installer
     updater::after_start();
     // a disk benchmark interrupted by closing the window leaves its test file behind
-    std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
+    if !startup_guard::holding() {
+        sweep_bench_leftovers();
+    }
     // An elevated and a normal window cannot share one WebView2 data folder (the elevated window
     // comes up blank while the other one is still around), so the admin instance gets its own.
     // A development build runs beside the installed app, and WebView2 refuses a data folder that
@@ -2596,6 +2633,8 @@ pub fn run() {
             export_report,
             feedback_report,
             save_feedback_report,
+            startup_held,
+            startup_go_on,
             sensors_start,
             sensors_stop,
             sensors_reset,
@@ -2625,8 +2664,8 @@ pub fn run() {
         ])
         .setup(|app| {
             crashlog::window_is_up();
-            // first: the window stays hidden until it fits the screen
             startup_guard::window_up();
+            // first: the window stays hidden until it fits the screen
             fit_main_window(app);
             if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {
                 tray::show(app.handle());
@@ -2636,12 +2675,8 @@ pub fn run() {
             // the installer asks a running RigWise to quit before it replaces it
             elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             updater::start(app.handle().clone());
-            let s = settings::load();
-            if s.shared_memory {
-                sensors::set_shared(app.handle(), true);
-            }
-            if s.background_monitor {
-                sensors::set_background(app.handle(), true);
+            if !startup_guard::holding() {
+                start_measuring(app.handle());
             }
             Ok(())
         })

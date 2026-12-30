@@ -212,7 +212,7 @@ static ENABLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0
 
 pub fn enabled() -> bool {
     use std::sync::atomic::Ordering;
-    if suspended().is_some() {
+    if suspended().is_some() || crate::startup_guard::holding() {
         return false;
     }
     match ENABLED.load(Ordering::Relaxed) {
@@ -326,7 +326,7 @@ fn suspend_file() -> PathBuf {
     util::data_dir().join("ring0-suspended.txt")
 }
 
-fn boot_time() -> i64 {
+pub(crate) fn boot_time() -> i64 {
     chrono::Utc::now().timestamp() - (unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000) as i64
 }
 
@@ -514,9 +514,9 @@ fn parse_event_time(xml: &str) -> Option<String> {
     Some(t.unwrap_or_default())
 }
 
-// When a machine crashes just after signing in and reboots quickly, two boots
-// can be less than the clock tolerance apart. A marker predating this boot is stale.
-fn same_session(previous: Option<i64>, since: Option<i64>, boot: i64) -> bool {
+/// Is Windows still running since a marker was written? A PC that crashes right after signing in and
+/// restarts quickly has two boots within the clock's tolerance, so a marker older than this boot is stale.
+pub(crate) fn same_session(previous: Option<i64>, since: Option<i64>, boot: i64) -> bool {
     previous.is_some_and(|b| b.abs_diff(boot) <= 120) && since.is_some_and(|s| s >= boot)
 }
 
@@ -768,7 +768,7 @@ pub fn status() -> Status {
     } else if driver_service_exists() {
         s.installed = true;
     }
-    probe_status(&mut s, suspended().is_some(), || {
+    probe_status(&mut s, suspended().is_some() || crate::startup_guard::holding(), || {
         let h = open_device()?;
         let mut out = [0u8; 4];
         if ioctl(&h, IOCTL_VERSION, &[], &mut out)? != out.len() {

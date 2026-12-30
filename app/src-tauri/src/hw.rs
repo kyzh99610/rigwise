@@ -1742,6 +1742,24 @@ fn parse_kp41(xml: &str, modern: bool) -> Restarts {
     out
 }
 
+/// The oldest of these events that wasn't a shutdown: when Windows recorded it (local time) and the
+/// blue screen's stop code by name ("" = none, a freeze or a power cut). A PC that was turned off with
+/// the power button held counts: that is how a freeze ends.
+pub(crate) fn first_unclean(xml: &str) -> Option<(String, String)> {
+    let modern = modern_standby().unwrap_or(true);
+    let events: Vec<&str> = xml.split("<Event ").skip(1).collect();
+    events.into_iter().rev().find_map(|ev| {
+        let r = parse_kp41(&format!("<Event {ev}"), modern);
+        let t = r.last.or(r.held_last).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        (r.n + r.held > 0).then(|| (t, r.stops.first().map(|s| stop_text(s.1)).unwrap_or_default()))
+    })
+}
+
+/// "0x50 PAGE_FAULT_IN_NONPAGED_AREA"
+fn stop_text(code: u64) -> String {
+    stop_name(code).map(|n| format!("0x{code:X} {n}")).unwrap_or_else(|| format!("0x{code:X}"))
+}
+
 /// Unclean restarts in the last 30 days from the System log (readable without admin rights).
 fn unexpected_restarts(o: &mut Os) {
     let q = "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
@@ -1763,7 +1781,7 @@ fn unexpected_restarts(o: &mut Os) {
             time: t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string(),
             code,
             params,
-            name: stop_name(code).map(|n| format!("0x{code:X} {n}")).unwrap_or_else(|| format!("0x{code:X}")),
+            name: stop_text(code),
             bit_flip: bit_flip(code, &params),
         })
         .collect();

@@ -40,19 +40,23 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `relaunch_admin` likewise gives up the lock before it starts the elevated copy, and takes it back if UAC is declined.
 - Not `tauri-plugin-single-instance`: it checks too late, doesn't work across elevation, and would swallow the relaunched copy.
 
-## Startup recovery (startup_guard.rs)
+## After a start that ended in a blue screen (startup_guard.rs)
 
-- After an interrupted launch, stop before requesting elevation, creating a WebView or tray, touching PawnIO, sweeping drives or starting any scans.
-  The native dialog can open the log folder without running a probe.
-  Cancel keeps protection on, and even a confirmed reset affects only the next launch.
-- The first build with this guard cannot see an interrupted 0.9.8 launch automatically.
-  Use `RigWise.exe --safe-mode` on the **patched** executable to set the guard before the first launch, or put an empty `startup-pending.txt` in `%LOCALAPPDATA%\RigWise`.
-  The released 0.9.8 ignores both, so do not try them on that version.
-- Only the copy keeping the instance lock after UAC writes the marker for a normal launch, before starting any workers.
-  Clear it 90 seconds after window setup, at clean exit or on an explicit hand-over to an elevated window.
-  A development build uses `startup-pending-dev.txt`.
-  Abruptly killing the process can also leave this marker, which does not identify the cause of a system crash.
-  Clearing it never clears a PawnIO suspension.
+- From before anything is read until two minutes after the window came up, `startup-pending.txt` stands in the data folder (flushed to disk) with the version, the boot, the time and the steps begun so far (`startup_guard::step`, each written before it runs).
+  It goes away then, on a clean exit and on a hand-over to the elevated copy, which watches its own start.
+- If it is still there at the next start and Windows recorded an unexpected restart since then (Kernel-Power 41, `hw::first_unclean`), RigWise opens held back: no monitor, no shared memory, no scan, no hover panel, PawnIO as if suspended.
+  Every page but 设置 shows what happened (time, stop code, the last four steps) and 照常检查, which starts everything as usual and watches that like a start.
+  Until then `startup-held.json` keeps every later start held back too; the updater goes on, so a fix can arrive.
+  A step is a hint only: damaged kernel memory shows seconds later, in another driver.
+- A RigWise that was ended or crashed by itself while Windows ran on is no reason, nor is an orderly shutdown.
+  Records that can't be read count as a crash, and the page says that it isn't known.
+- If the PC went down in a held-back start as well, a message box asks before anything opens: only the window itself (WebView2, the graphics driver) is left then.
+- `RigWise.exe --safe-mode` opens held back without a crash.
+  0.9.8 and older know neither the file nor the argument.
+- A data folder that can't be written to doesn't keep RigWise from opening: a full drive is what it may be needed for.
+- Development builds use `startup-pending-dev.txt` and `startup-held-dev.json`.
+- Tried with the hidden debug copy on the 13900KS (2026-12-29) with a file dated before that PC's blue screen of 2026-12-15: held back with 0x50, went on after 照常检查, started as usual after being ended by force, and recognised a second crash.
+  The message box itself and a real crash haven't been seen.
 
 ## Elevation and installer (elevation.rs, hooks.nsh)
 

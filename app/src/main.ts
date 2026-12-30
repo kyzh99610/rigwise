@@ -264,6 +264,8 @@ type StartupOutcome = { confirm: string | null; restore_point: string; results: 
 type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string; stopping?: boolean };
 
 // ------------------------------------------------------------------ state
+interface Guard { when: string; stop: string; unsure: boolean; version: string; steps: string[]; again: boolean; manual: boolean }
+
 const S = {
   page: "home" as Page,
   sys: null as SysInfo | null, sysErr: "", admin: false,
@@ -273,6 +275,8 @@ const S = {
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
+  /** this start reads nothing by itself: the PC went down after the last one */
+  guard: null as Guard | null,
   crash: null as CrashFiles | null, crashErr: "",
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
@@ -1316,6 +1320,43 @@ const checkedAt = (at: number, loading: boolean) =>
  *  full scan is older than this, it scans again by itself (scans only read). Not while something runs,
  *  and not while the startup page has changes the user hasn't applied yet. */
 const STALE_MS = 6 * 3600 * 1000;
+/** Shown in place of every page but 设置 after a start that ended in a blue screen or a freeze: nothing is
+ *  read and nothing scanned until the user says so. */
+function pageGuard(g: Guard) {
+  const version = g.version || t("（版本不明）");
+  const what = g.manual ? t("这次是用安全模式（--safe-mode）打开的。")
+    : g.unsure ? t("上次打开机灵 {version} 之后电脑重启过，但 Windows 的记录读不出来，不知道是不是正常关机。", { version })
+    : g.stop ? t("上次打开机灵 {version} 之后不久，Windows 蓝屏了：{stop}（{when}）。", { version, stop: g.stop, when: g.when })
+    : t("上次打开机灵 {version} 之后不久，电脑死机、断电或者被强制关机了（{when}）。", { version, when: g.when });
+  const steps = g.steps.slice(-4);
+  return `<h1>${esc(g.manual ? t("安全模式") : t("上次打开机灵后，电脑没有正常关机"))}</h1>
+  <div class="panel guard">
+    <p>${esc(what)}</p>
+    <p><b>${esc(t("所以这次机灵先不读取硬件，也没有开始扫描。"))}</b></p>
+    ${g.again ? `<p>${esc(t("那一次机灵也没有读取硬件，所以原因多半不是机灵读取硬件，更可能是别的驱动或硬件。"))}</p>` : ""}
+    ${steps.length ? `<p class="meta">${esc(t("出事之前最后开始的几步：{steps}。蓝屏常常晚几秒才出现，所以这只是线索，不一定就是原因。", { steps: steps.join(t("、")) }))}</p>` : ""}
+    <p class="meta">${esc(t("建议先看看机灵有没有新版本，再点“照常检查”。万一电脑又蓝屏，下次打开还是会先停在这里。"))}</p>
+    <div class="toolbar"><button class="btn primary" data-act="guard-go">${esc(t("照常检查"))}</button>
+      <button class="btn" data-act="settings-at" data-id="set-about">${esc(t("看看有没有新版本"))}</button>
+      <button class="btn" data-act="open-folder" data-id="logs">${esc(t("打开日志文件夹"))}</button></div>
+  </div>`;
+}
+
+async function guardGo() {
+  if (!S.guard) return;
+  try {
+    await invoke("startup_go_on");
+  } catch (e) {
+    toast(errText(e), "bad");
+    return;
+  }
+  S.guard = null;
+  S.r0 = null;
+  scanAll();
+  void loadSys();
+  goPage(S.page);
+}
+
 function rescanIfStale() {
   if (!S.scannedAt || Date.now() - S.scannedAt < STALE_MS || S.busy || stPending().length) return;
   if (S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading) return;
@@ -6155,6 +6196,7 @@ function ring0Settings() {
   const r = S.r0;
   const busy = !!S.busy;
   let h = `<h2 id="set-pawnio">${esc(t("底层驱动（PawnIO）"))}</h2><div class="panel">`;
+  if (S.guard) return h + `<div class="note info">${esc(t("这次机灵先不读取硬件，所以没有检查底层驱动。在总览里点“照常检查”之后再看。"))}</div></div>`;
   if (!r) return h + (S.r0Err ? `<div class="note bad">${esc(S.r0Err)}</div>` : `<div class="muted">${esc(t("正在检查…"))}</div>`) + `</div>`;
   h += `<div class="note ${R0_NOTE[r.state] ?? "info"}">${esc(r.message)}</div>
     <p class="meta">${t("CPU 温度和实时功耗、内存条 SPD 里的时序表、内存控制器正在跑的实时时序、主板风扇转速，Windows 不允许普通程序读取，需要一个签名过的内核驱动。 这里用的是 <b>PawnIO</b>：开源（GPL-2.0），有微软签名，作者 namazso，LibreHardwareMonitor、Fan Control 等开源监控软件也在用它。 它不会被 Windows Defender 和“易受攻击的驱动程序阻止列表”拦截（老的 WinRing0 会）。")}</p>
@@ -6392,7 +6434,7 @@ function render() {
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
   const fresh = main.cloneNode(false) as HTMLElement;
-  fresh.innerHTML = pages[S.page]();
+  fresh.innerHTML = S.guard && S.page !== "settings" ? pageGuard(S.guard) : pages[S.page]();
   addJumps(fresh);
   keyboardReach(fresh);
   // keep <details> the user opened or closed that way across re-renders
@@ -6604,6 +6646,7 @@ document.addEventListener("click", async (ev) => {
     case "load-log": void loadLog(); break;
     case "r0-install": void r0Install(); break;
     case "update-check": void checkUpdate(); break;
+    case "guard-go": void guardGo(); break;
     case "update-install": void installUpdate(); break;
     case "update-notes": void showUpdateNotes(); break;
     case "r0-uninstall": void r0Uninstall(); break;
@@ -8346,6 +8389,8 @@ function goPage(p: Page) {
   lastTab[groupOf(p)] = p;
   $("#main").scrollTop = 0;
   if (S.page === "settings") { void loadLog(); void loadR0(); void loadShm(); }
+  // the page isn't shown, so nothing is read for it
+  if (S.guard) return render();
   if (from === "monitor" && S.page !== "monitor") monitorLeave();
   if (S.page === "monitor" && from !== "monitor") void monitorEnter();
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();
@@ -8448,10 +8493,15 @@ function goPage(p: Page) {
   } catch { /* shown as unknown */ }
   // the scans don't wait for the PC's summary: it takes 0.3-0.5 s, and a Windows service that hangs
   // while it is read would have kept every scan from starting
-  scanAll();
-  void loadSys();
+  S.guard = await invoke<Guard | null>("startup_held").catch(() => null);
+  if (S.guard) render();
+  else {
+    scanAll();
+    void loadSys();
+  }
   // back from the tray, from minimized or to this virtual desktop: the backend sent no samples meanwhile, its history has them
   const back = () => {
+    if (S.guard) return;
     rescanIfStale();
     void refreshFans();
     refreshSafety();

@@ -340,6 +340,9 @@ tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparen
 .problems { margin: 10px 0 0; padding-left: 18px; color: var(--bad); line-height: 1.7; }
 .disk.warn .problems { color: var(--warn); }
 .panel.wipe-head { margin-bottom: 14px; }
+.panel.guard { margin-top: 12px; border-left: 4px solid #f0a500; max-width: 760px; }
+.panel.guard p { margin: 0 0 10px; }
+.panel.guard .toolbar { margin: 16px 0 2px; }
 .panel.disk.wipe .tbl { margin: 12px 0 6px; }
 .wipe-top { overflow-wrap: anywhere; }
 .note.wiped { margin: 12px 0 0; }

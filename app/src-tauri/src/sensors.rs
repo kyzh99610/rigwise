@@ -359,6 +359,10 @@ pub fn start(app: &AppHandle) {
 
 /// Spawn the sampler thread if it isn't running; it quits by itself once nobody wants it.
 fn ensure_running(app: &AppHandle) {
+    // after a start that ended in a blue screen nothing is read until the user says so
+    if crate::startup_guard::holding() {
+        return;
+    }
     if ctl(|c| !std::mem::replace(&mut c.running, true)) {
         let app = app.clone();
         std::thread::spawn(move || run(app));
@@ -1102,6 +1106,7 @@ impl Ring0Mon {
             self.why = tr!("已在设置里关闭底层驱动功能");
             return;
         }
+        crate::startup_guard::step("pawnio");
         let complete = self.cpu.is_some()
             && (self.fans.is_some() || !self.fan_err.is_empty())
             && (self.dimms.is_some() || !self.dimm_err.is_empty())
@@ -1535,6 +1540,7 @@ fn emi_core_owner(numbers: &[u32], lps: &[(u32, u32)]) -> HashMap<u32, u32> {
 
 impl Sampler {
     fn new(clocks: Arc<Mutex<HashMap<u32, u32>>>) -> Self {
+        crate::startup_guard::step("counters");
         let mut q = pdh::Query::new();
         if let Some(q) = q.as_mut() {
             let pi = r"\Processor Information(*)";
@@ -1832,6 +1838,7 @@ impl Sampler {
             // a desktop's firmware can have the same interface, and even the first question runs the
             // maker's own ACPI code, whether PawnIO is on or not
             if crate::hw::is_laptop() {
+                crate::startup_guard::step("laptop_fans");
                 self.laptop_fans = LaptopFans::open();
             }
         }
@@ -2103,6 +2110,7 @@ impl Sampler {
 
         // ---- graphics
         let skip_gpu = ask.light && self.battery;
+        crate::startup_guard::step("nvidia");
         let nv = if skip_gpu { vec![] } else { nvml::live() };
         for gpu in &nv {
             let g = tr!("显卡 · {name}", name = gpu.name);
@@ -2158,8 +2166,10 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
+        crate::startup_guard::step("amd");
         let mut cards = if skip_gpu { vec![] } else { adlx::live() };
         if !skip_gpu {
+            crate::startup_guard::step("intel");
             cards.extend(crate::igcl::live());
         }
         // ADLX's power for an integrated GPU is the whole chip, the same thing as the CPU package
@@ -2322,6 +2332,7 @@ impl Sampler {
         let mut names: Vec<&String> = dr.keys().collect();
         names.sort();
         if self.tick % 5 == 1 {
+            crate::startup_guard::step("disk_temps");
             for n in &names {
                 if let Some(i) = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()) {
                     self.disk_temps.insert(i, disk::drive_temps(i));

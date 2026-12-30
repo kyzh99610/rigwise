@@ -147,7 +147,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - Integrated Intel graphics are left out of the live readings until somebody has compared them, and the library isn't even started without an Intel graphics card in the PC (`has_card`, told from the device names, without asking the driver; looked at again with the usual one-minute retry, so a new card is found).
   Beside a card they keep their place in the list (`card_key`) but are asked for nothing after the driver has called them integrated.
   From 0.8.37 to 0.9.8 the monitor started the library on every PC with Intel's driver, half a second after the window came up, and threw away what it said about integrated graphics; none of the test PCs with Intel integrated graphics had run that before the release.
-  It was the first suspect for the stop error on an ASUS D700MER (i5-14400, 2026-12-29); the likely cause is the disk query (“Disks” in [care.md](care.md)).
+  It was the first suspect for the stop error on an ASUS D700MER (i5-14400, 2026-12-29); the cause is the query its Intel storage driver got (“Disks” in [care.md](care.md)).
 - Opening the library loads Level Zero, whose loader opens the DLLs `ZE_ENABLE_ALT_DRIVERS` names ("for development/debug only", driver_discovery_win.cpp): an elevated RigWise drops every ZE_, ZEL_, ZES_ and ZET_ variable at start.
 - While a graphics driver is installed the library is closed (`close_for_driver_swap`), because the package replaces ControlLib.dll; unlike NVIDIA's it really leaves the process and opens again afterwards (`live_igcl`).
   When no card has answered five times in a row, or none was found a minute ago, it is opened anew: Windows Update put a driver on by itself while RigWise ran.
