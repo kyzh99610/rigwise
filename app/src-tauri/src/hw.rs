@@ -1353,6 +1353,13 @@ pub fn number_twins(cards: &[(String, Option<u32>)]) -> Vec<String> {
         .collect()
 }
 
+/// Which of these adapters are only another name for a card that is in the list itself: no place on the PCI
+/// bus, but the name of one that has it. A program's virtual display looks like that (`accel::virtual_display`
+/// tells most of them already).
+pub fn mirrors(cards: &[(String, Option<u32>)]) -> Vec<bool> {
+    cards.iter().map(|(name, bus)| bus.is_none() && cards.iter().any(|(n, b)| b.is_some() && n == name)).collect()
+}
+
 fn gpu_maker(vendor: u32) -> &'static str {
     match vendor {
         0x10DE => "NVIDIA",
@@ -1418,7 +1425,7 @@ pub(crate) fn gpus() -> Vec<GpuInfo> {
     let wmi_gpus = w.as_ref().map(system::gpus).unwrap_or_default();
     let mut nv = nvml::gpus();
     let mut out = vec![];
-    let mut seen = vec![];
+    let (mut seen, mut found) = (vec![], vec![]);
     let Ok(f) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
     let mut i = 0;
     while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
@@ -1433,9 +1440,14 @@ pub(crate) fn gpus() -> Vec<GpuInfo> {
             continue; // the same adapter listed twice; two identical cards have different LUIDs
         }
         seen.push(luid);
+        if !crate::accel::virtual_display(d.AdapterLuid) {
+            found.push((d, name, crate::accel::pci_bus(d.AdapterLuid)));
+        }
+    }
+    let mirror = mirrors(&found.iter().map(|x| (x.1.clone(), x.2)).collect::<Vec<_>>());
+    for ((d, name, bus), _) in found.into_iter().zip(mirror).filter(|x| !x.1) {
         let vendor = gpu_maker(d.VendorId);
         // identical cards share a name: pair them with Windows' device list and NVML by PCI bus
-        let bus = crate::accel::pci_bus(d.AdapterLuid);
         let w = bus
             .and_then(|b| wmi_gpus.iter().find(|g| g.name == name && crate::pcie::bus_number(&g.pnp) == Some(b)))
             .or_else(|| wmi_gpus.iter().find(|g| g.name == name));
@@ -1730,6 +1742,24 @@ fn parse_kp41(xml: &str, modern: bool) -> Restarts {
     out
 }
 
+/// The oldest of these events that wasn't a shutdown: when Windows recorded it (local time) and the
+/// blue screen's stop code by name ("" = none, a freeze or a power cut). A PC that was turned off with
+/// the power button held counts: that is how a freeze ends.
+pub(crate) fn first_unclean(xml: &str) -> Option<(String, String)> {
+    let modern = modern_standby().unwrap_or(true);
+    let events: Vec<&str> = xml.split("<Event ").skip(1).collect();
+    events.into_iter().rev().find_map(|ev| {
+        let r = parse_kp41(&format!("<Event {ev}"), modern);
+        let t = r.last.or(r.held_last).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        (r.n + r.held > 0).then(|| (t, r.stops.first().map(|s| stop_text(s.1)).unwrap_or_default()))
+    })
+}
+
+/// "0x50 PAGE_FAULT_IN_NONPAGED_AREA"
+fn stop_text(code: u64) -> String {
+    stop_name(code).map(|n| format!("0x{code:X} {n}")).unwrap_or_else(|| format!("0x{code:X}"))
+}
+
 /// Unclean restarts in the last 30 days from the System log (readable without admin rights).
 fn unexpected_restarts(o: &mut Os) {
     let q = "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
@@ -1751,7 +1781,7 @@ fn unexpected_restarts(o: &mut Os) {
             time: t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string(),
             code,
             params,
-            name: stop_name(code).map(|n| format!("0x{code:X} {n}")).unwrap_or_else(|| format!("0x{code:X}")),
+            name: stop_text(code),
             bit_flip: bit_flip(code, &params),
         })
         .collect();
@@ -2845,6 +2875,9 @@ mod tests {
         assert_eq!(names, ["RTX 5060 Ti #3", "AMD Radeon(TM) Graphics", "RTX 5060 Ti #1", "RTX 5060 Ti #2"]);
         // a card without a bus number goes last; different cards keep their names
         assert_eq!(super::number_twins(&[c("A", None), c("A", Some(5)), c("B", None)]), ["A #2", "A #1", "B"]);
+        // one card, listed again for the virtual displays it draws; a card without a bus of its own stays
+        assert_eq!(super::mirrors(&[c("A", None), c("A", Some(5)), c("A", None), c("B", None), c("A", Some(6))]), [true, false, true, false, false]);
+        assert_eq!(super::mirrors(&[c("A", None), c("A", None)]), [false, false]);
     }
 
     #[test]

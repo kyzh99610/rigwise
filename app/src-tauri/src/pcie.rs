@@ -365,24 +365,81 @@ pub fn lane_sharers(instance: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Link of the NVMe controller a disk sits on, from the disk's instance id ("SCSI\DISK&VEN_NVME…").
-/// Only when the disk's parent is itself an NVMe controller (class 01, subclass 08): behind Intel
-/// VMD / RST or AMD RAID the parent is the RAID controller, whose link says nothing about the SSD.
+fn nvme_class(base: Option<u32>, sub: Option<u32>) -> bool {
+    (base, sub) == (Some(1), Some(8))
+}
+
+/// The NVMe controller a disk hangs on. Only the direct parent counts: behind Intel VMD / RST or AMD RAID
+/// it is the RAID controller, whose link says nothing about the SSD.
+fn nvme_parent(disk_instance: &str) -> Option<u32> {
+    if disk_instance.is_empty() {
+        return None;
+    }
+    let p = parent(node(disk_instance)?)?;
+    nvme_class(prop_u32(p, BASE_CLASS), prop_u32(p, SUB_CLASS)).then_some(p)
+}
+
+/// Link of the NVMe controller a disk sits on, from the disk's instance id ("SCSI\\DISK&VEN_NVME…").
 pub fn of_nvme_disk(disk_instance: &str) -> Option<Link> {
-    let d = node(disk_instance)?;
-    let mut p = 0u32;
-    if unsafe { CM_Get_Parent(&mut p, d, 0) } != CR_SUCCESS {
+    link_of(nvme_parent(disk_instance)?)
+}
+
+/// The interface paths of the disks that are there. Nothing is opened.
+pub fn disk_interfaces() -> Vec<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW};
+    use windows::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
+    // the list can grow between the two calls
+    for _ in 0..3 {
+        let mut len = 0u32;
+        if unsafe { CM_Get_Device_Interface_List_SizeW(&mut len, &GUID_DEVINTERFACE_DISK, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) } != CR_SUCCESS {
+            break;
+        }
+        let mut buf = vec![0u16; len as usize + 256];
+        if unsafe { CM_Get_Device_Interface_ListW(&GUID_DEVINTERFACE_DISK, PCWSTR::null(), &mut buf, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) } == CR_SUCCESS {
+            let mut v: Vec<String> = buf.split(|c| *c == 0).take_while(|p| !p.is_empty()).map(String::from_utf16_lossy).collect();
+            v.sort();
+            return v;
+        }
+    }
+    vec![]
+}
+
+/// The instance id of the device behind an interface path.
+pub fn interface_instance(path: &str) -> Option<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::CM_Get_Device_Interface_PropertyW;
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROP_TYPE_STRING};
+    let (mut ty, mut buf) = (DEVPROPTYPE(0), [0u16; 512]);
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    let r = unsafe { CM_Get_Device_Interface_PropertyW(&windows::core::HSTRING::from(path), &DEVPKEY_Device_InstanceId, &mut ty, Some(buf.as_mut_ptr() as *mut u8), &mut size, 0) };
+    if r != CR_SUCCESS || ty != DEVPROP_TYPE_STRING {
         return None;
     }
-    if prop_u32(p, BASE_CLASS) != Some(1) || prop_u32(p, SUB_CLASS) != Some(8) {
-        return None;
+    Some(String::from_utf16_lossy(buf.split(|c| *c == 0).next()?)).filter(|s| !s.is_empty())
+}
+
+/// The driver (its service name) of the device a disk hangs on directly: the storage controller, or the
+/// USB bridge. Only properties Windows keeps are read, the disk isn't opened.
+pub fn disk_driver(disk_instance: &str) -> Option<String> {
+    use windows::Win32::Devices::Properties::DEVPKEY_Device_Service;
+    if disk_instance.is_empty() {
+        return None; // CM_Locate_DevNode would give the root of the tree
     }
-    link_of(p)
+    prop_text(parent(node(disk_instance)?)?, &DEVPKEY_Device_Service)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_nvme_controller_is_one() {
+        assert!(nvme_class(Some(1), Some(8)));
+        assert!(!nvme_class(Some(1), Some(4))); // RAID
+        assert!(!nvme_class(Some(1), Some(6))); // SATA
+        assert!(!nvme_class(Some(12), Some(3))); // USB
+        assert!(!nvme_class(None, None));
+        assert!(of_nvme_disk("").is_none() && disk_driver("").is_none());
+    }
 
     /// `cargo test --lib live_mem_ranges -- --ignored --nocapture`: every display adapter's ranges.
     #[test]

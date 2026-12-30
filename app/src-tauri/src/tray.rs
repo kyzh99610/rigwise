@@ -257,6 +257,9 @@ fn hide_flyout(app: &AppHandle) {
 }
 
 fn open_flyout(app: &AppHandle) {
+    if crate::startup_guard::holding() {
+        return; // nothing is measured, there is nothing to show
+    }
     hover(|h| h.shown = true);
     sensors::set_flyout(app, true);
     if app.get_webview_window(FLYOUT).is_some() {

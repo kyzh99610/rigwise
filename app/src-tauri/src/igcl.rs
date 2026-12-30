@@ -274,7 +274,7 @@ struct Lib {
 struct Card {
     h: Handle,
     name: String,
-    integrated: bool,
+    key: String,
     bus: u32,
     pci: PciProps,
     /// the card's own memory, and its ctl_mem_type_t
@@ -353,6 +353,14 @@ unsafe fn handles(f: FnEnum, of: Handle) -> Vec<Handle> {
     v
 }
 
+/// The key of a card's readings, by its place in the driver's list. Integrated graphics keep their place
+/// (the card behind them is "arc1", as it was before they were left out) but are asked nothing more.
+fn card_key(next: &mut usize, flags: u32) -> Option<String> {
+    let index = *next;
+    *next += 1;
+    (flags & INTEGRATED == 0).then(|| format!("arc{index}"))
+}
+
 fn load() -> Option<Lib> {
     let lib = unsafe { LoadLibraryExW(&HSTRING::from("ControlLib.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
     let opened = unsafe { open(lib) };
@@ -380,6 +388,7 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
         let domains: Option<FnEnum> = sym(lib, "ctlEnumPowerDomains");
         let limits: Option<FnGet<PowerLimits>> = sym(lib, "ctlPowerGetLimits");
         let mut cards = vec![];
+        let mut next = 0;
         for h in handles(devices, api) {
             let mut luid = 0u64;
             let mut p: AdapterProps = std::mem::zeroed();
@@ -390,6 +399,7 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
             if props(h, &mut p) != OK || p.device_type != GRAPHICS || p.vendor != 0x8086 {
                 continue;
             }
+            let Some(key) = card_key(&mut next, p.flags) else { continue };
             let mut pci = PciProps { size: size::<PciProps>(), ..Default::default() };
             pci.address.size = size::<PciAddress>();
             pci.max.size = size::<PciSpeed>();
@@ -414,7 +424,7 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
             cards.push(Card {
                 h,
                 name: String::from_utf8_lossy(&name).trim().to_string(),
-                integrated: p.flags & INTEGRATED != 0,
+                key,
                 bus: p.bdf[0] as u32,
                 pci,
                 memory: own.map(|o| o.0),
@@ -447,6 +457,15 @@ impl Drop for Lib {
     }
 }
 
+/// Whether these Intel display devices (names as Windows has them) include a graphics card. Only then
+/// is the library started: it says nothing RigWise shows about integrated graphics, and starting it
+/// (Level Zero included) goes to the graphics driver. An i5-14400 with UHD Graphics 730 (Windows 11
+/// 26300.10253) stopped with 0x139 about a second after RigWise's window came up, when the monitor
+/// takes its first reading; whether this library did it isn't known (2026-12-29).
+fn has_card(names: &[String]) -> bool {
+    names.iter().any(|n| crate::display::integrated(n, "Intel") == Some(false))
+}
+
 /// The library, loaded at the first call. None at once while a driver install holds it closed.
 fn lib() -> Option<MutexGuard<'static, Slot>> {
     let mut g = STATE.try_lock().or_else(|e| match e {
@@ -471,7 +490,8 @@ fn lib() -> Option<MutexGuard<'static, Slot>> {
         Slot::Open(l) => l.silent >= LOST,
     } {
         *g = Slot::New;
-        *g = load().map_or_else(|| Slot::None(Instant::now()), |l| Slot::Open(Box::new(l)));
+        let opened = if has_card(&crate::system::intel_display_devices()) { load() } else { None };
+        *g = opened.map_or_else(|| Slot::None(Instant::now()), |l| Slot::Open(Box::new(l)));
     }
     Some(g)
 }
@@ -504,9 +524,9 @@ fn reading(l: &Lib, c: &Card) -> Option<Telemetry> {
 pub fn live() -> Vec<CardLive> {
     with(|l| {
         let (mut out, mut answered) = (vec![], false);
-        for i in (0..l.cards.len()).filter(|i| !l.cards[*i].integrated).collect::<Vec<_>>() {
+        for i in 0..l.cards.len() {
             let c = &l.cards[i];
-            let mut v = CardLive { key: format!("arc{i}"), vendor: "Intel", name: c.name.clone(), power_limit: c.power_limit, ..Default::default() };
+            let mut v = CardLive { key: c.key.clone(), vendor: "Intel", name: c.name.clone(), power_limit: c.power_limit, ..Default::default() };
             if let (Some(f), Some(m)) = (l.mem_state, c.memory) {
                 let mut s = MemState { size: size::<MemState>(), ..Default::default() };
                 if unsafe { f(m, &mut s) } == OK && s.total > 0 && s.free <= s.total {
@@ -593,6 +613,40 @@ mod tests {
     use super::*;
     use std::mem::offset_of;
 
+    #[test]
+    fn integrated_graphics_alone_never_start_the_library() {
+        let has = |v: &[&str]| has_card(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(!has(&[]));
+        assert!(!has(&["Intel(R) UHD Graphics 730"]));
+        assert!(!has(&["Intel(R) UHD Graphics 770"]));
+        assert!(!has(&["Intel(R) Arc(TM) Graphics"]));
+        assert!(!has(&["Intel(R) Arc(TM) 140V GPU (16GB)"]));
+        assert!(!has(&["Microsoft Basic Display Adapter"]));
+        assert!(has(&["Intel(R) Arc(TM) B580 Graphics"]));
+        assert!(has(&["Intel(R) Arc(TM) Pro B50 Graphics"]));
+        assert!(has(&["Intel(R) UHD Graphics 770", "Intel(R) Arc(TM) A770 Graphics"]));
+    }
+
+    /// How long the look for an Intel card takes: the monitor does it once a minute.
+    #[test]
+    #[ignore]
+    fn live_has_card() {
+        for _ in 0..4 {
+            let t = Instant::now();
+            let names = crate::system::intel_display_devices();
+            println!("{names:?} card {} in {:.1} ms", has_card(&names), t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    #[test]
+    fn integrated_graphics_keep_their_place_in_the_list() {
+        let mut next = 0;
+        assert_eq!(card_key(&mut next, INTEGRATED | 2), None);
+        assert_eq!(card_key(&mut next, 0).as_deref(), Some("arc1"));
+        assert_eq!(card_key(&mut next, 2).as_deref(), Some("arc2"));
+        assert_eq!(card_key(&mut next, INTEGRATED), None);
+    }
+
     /// Sizes and offsets as igcl_api.h (v306) gives them with Microsoft's compiler for x64.
     #[test]
     fn layout() {
@@ -649,7 +703,7 @@ mod tests {
         let shown = with(|l| {
             println!("opened in {:?}", t0.elapsed());
             for c in &l.cards {
-                println!("{} integrated {} bus {} telemetry version {} limit {:?} W", c.name, c.integrated, c.bus, c.version, c.power_limit);
+                println!("{} {} bus {} telemetry version {} limit {:?} W", c.name, c.key, c.bus, c.version, c.power_limit);
                 println!("  pci: max gen {} x{}, rebar supported {} enabled {}", c.pci.max.generation, c.pci.max.width, c.pci.rebar_supported, c.pci.rebar_enabled);
                 let Some(t) = reading(l, c) else { println!("  no telemetry"); continue };
                 let all = [

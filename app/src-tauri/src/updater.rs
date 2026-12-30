@@ -71,6 +71,9 @@ pub struct Status {
     pub page: String,
     pub percent: f64,
     pub message: String,
+    /// With "ready": why no antivirus looked at the installer, "" = one did (trust.rs `scan`). The
+    /// window asks about it before it installs.
+    pub unscanned: String,
     /// Local time of the last finished check.
     pub checked: String,
     /// Set on the first start after RigWise updated itself: the version it updated to.
@@ -87,6 +90,7 @@ struct Ready {
     sig: String,
     sha256: String,
     notes: String,
+    unscanned: String,
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -115,11 +119,20 @@ pub fn status() -> Status {
 /// The texts of a settled state in the language of the moment: `message` was made when the state
 /// was reached, and after a language switch the window reloads while this status stays. (A
 /// failure's message is the error itself and stays as it was.)
+/// The status line of a downloaded version; `unscanned` as in `Status`.
+fn ready_message(version: &str, unscanned: &str) -> String {
+    if unscanned.is_empty() {
+        tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version)
+    } else {
+        tr!("新版本 {version} 已下载好，机灵的更新签名正确，但没查过病毒：{why}", version, why = unscanned)
+    }
+}
+
 fn localized(mut s: Status) -> Status {
     let version = s.version.clone();
     match s.phase.as_str() {
         "up_to_date" => s.message = tr!("已经是最新版本"),
-        "ready" => s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version),
+        "ready" => s.message = ready_message(&version, &s.unscanned),
         "manual" => s.message = tr!("新版本 {version} 已发布，但它没有机灵的更新签名，不能自动安装。请到发布页手动下载。", version),
         _ => {}
     }
@@ -225,8 +238,10 @@ fn running_exe_signature() -> Option<verify::SigInfo> {
     std::env::current_exe().ok().map(|p| verify::authenticode(&p))
 }
 
-/// Every check on a downloaded installer. Returns the lines for the log.
-fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) -> Result<Vec<String>, String> {
+/// Every check on a downloaded installer. Returns the lines for the log, and why no antivirus looked
+/// at it ("" = one did, or the scan is off): RigWise's own signature on the file still holds then, so
+/// it is kept and the user decides (`install`).
+fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) -> Result<(Vec<String>, String), String> {
     let mut lines = Vec::new();
     let data = fs::read(path).map_err(|e| tr!("读取安装包失败：{e}", e))?;
     verify_bytes(&data, sig, &name_of(path), version, sha256, PUBLIC_KEY)?;
@@ -240,14 +255,18 @@ fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) 
         SigState::Valid => tr!("✔ 数字签名有效：{signer}", signer = auth.signer),
         _ => tr!("ℹ 安装包没有代码签名证书（机灵目前的版本都还没有）"),
     });
+    let mut unscanned = String::new();
     if scan && settings::load().defender_scan {
-        let s = verify::defender_scan(path);
-        if s.state == verify::ScanState::Threat {
-            return Err(s.detail);
+        match crate::trust::scan(path) {
+            crate::trust::Scan::Fine(line) => lines.push(line),
+            crate::trust::Scan::Threat(d) => return Err(d),
+            crate::trust::Scan::NotScanned(why) => {
+                lines.push(format!("⚠ {why}"));
+                unscanned = why;
+            }
         }
-        lines.push(s.detail);
     }
-    Ok(lines)
+    Ok((lines, unscanned))
 }
 
 // ------------------------------------------------------------------ GitHub
@@ -468,12 +487,13 @@ fn back_to_ready(app: Option<&AppHandle>) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .filter(|r| r.path.is_file())
-        .map(|r| (r.version.clone(), r.notes.clone()));
-    let Some((version, notes)) = ready else { return false };
+        .map(|r| (r.version.clone(), r.notes.clone(), r.unscanned.clone()));
+    let Some((version, notes, unscanned)) = ready else { return false };
     set(app, |s| {
         s.phase = "ready".into();
         s.percent = 100.0;
-        s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version = version.clone());
+        s.message = ready_message(&version, &unscanned);
+        s.unscanned = unscanned;
         s.version = version;
         s.notes = notes;
     });
@@ -511,12 +531,13 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|r| r.version == version && r.path.is_file());
+        // one that no antivirus could look at is scanned again with every check
+        .is_some_and(|r| r.version == version && r.path.is_file() && r.unscanned.is_empty());
     if ready_already {
         set(app, |s| {
             s.phase = "ready".into();
+            s.message = ready_message(&version, &s.unscanned);
             s.version = version.clone();
-            s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version);
             s.checked = now();
         });
         return Ok(());
@@ -579,25 +600,27 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         crate::defender::wait_until_done();
         set(app, |s| s.message = checking);
     }
-    match verify_file(&path, &sig, &version, &installer.sha256, true) {
-        Ok(lines) => {
+    let unscanned = match verify_file(&path, &sig, &version, &installer.sha256, true) {
+        Ok((lines, unscanned)) => {
             for l in &lines {
                 log(&tr!("机灵 {version}：{line}", version, line = l));
             }
+            unscanned
         }
         Err(e) => {
             let _ = fs::remove_file(&path);
             log(&tr!("机灵 {version} 的安装包没通过检查，已删除：{e}", version, e));
             return Err(tr!("新版本 {version} 的安装包没通过安全检查，已删除：{e}", version, e));
         }
-    }
+    };
     *READY.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone(), notes: rel.notes.clone() });
+        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone(), notes: rel.notes.clone(), unscanned: unscanned.clone() });
     remove_downloads(&[&name]);
     set(app, |s| {
         s.phase = "ready".into();
         s.percent = 100.0;
-        s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version);
+        s.message = ready_message(&version, &unscanned);
+        s.unscanned = unscanned;
         s.checked = now();
     });
     Ok(())
@@ -661,7 +684,9 @@ fn newer_than(ready: &str, timeout: Duration) -> Result<Option<String>, String> 
 /// has been replaced since (the 8700G's 0.8.3 held 0.8.5 while 0.8.6–0.8.8 came out, and the user
 /// went through two restarts and two UAC prompts). Then nothing is installed and `Ok(Some(text))`
 /// says that the newer one is being downloaded.
-pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
+///
+/// `unscanned_ok`: the user was told that no antivirus looked at the installer and wants it anyway.
+pub fn install(app: &AppHandle, unscanned_ok: bool) -> Result<Option<String>, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
     install_supported()?;
@@ -685,7 +710,12 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
             Err(e) => log(&tr!("安装前没能确认最新版本（{e}），安装已下载的 {version}", e, version = have)),
         }
     }
-    let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut held = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(why) = held.as_ref().map(|r| r.unscanned.clone()).filter(|w| !w.is_empty() && !unscanned_ok) {
+        return Err(tr!("没有安装：{why}，所以没查过这个安装包有没有病毒。请再点一次“重启并更新”，确认后再装", why));
+    }
+    let ready = held.take();
+    drop(held);
     let Some(r) = ready else {
         return Err(tr!("还没有下载好的新版本"));
     };
@@ -941,13 +971,13 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
     fn release_workflow_signs_updates() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let text = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-        let wf: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let wf = crate::yaml::Yaml::parse(&text).unwrap();
         let sign = &wf["jobs"]["sign"];
-        assert_eq!(sign["environment"].as_str(), Some("release"));
-        assert_eq!(sign["if"].as_str(), Some("github.ref_type == 'tag'"));
-        let run: String = sign["steps"].as_sequence().unwrap().iter().filter_map(|s| s["run"].as_str()).collect();
+        assert_eq!(sign["environment"].text(), "release");
+        assert_eq!(sign["if"].text(), "github.ref_type == 'tag'");
+        let run: String = sign["steps"].items().iter().map(|s| s["run"].text()).collect();
         assert!(run.contains("app/scripts/sign-update.py sign") && run.contains("app/src-tauri/update-public-key.txt"));
-        let needs: Vec<&str> = wf["jobs"]["draft-release"]["needs"].as_sequence().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        let needs: Vec<&str> = wf["jobs"]["draft-release"]["needs"].items().iter().map(|v| v.text()).collect();
         assert!(needs.contains(&"sign"));
         assert_eq!(text.matches("secrets.UPDATE_SIGNING_KEY").count(), 1, "only the sign job may read the key");
         assert!(root.join("app/scripts/sign-update.py").is_file());
@@ -1000,7 +1030,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         let path = dir.join("RigWise_9.8.5_x64-setup.exe");
         fs::write(&path, TEST_FILE).unwrap();
         *READY.lock().unwrap() =
-            Some(Ready { version: "9.8.5".into(), path: path.clone(), sig: TEST_SIG.into(), sha256: String::new(), notes: "notes 9.8.5".into() });
+            Some(Ready { version: "9.8.5".into(), path: path.clone(), sig: TEST_SIG.into(), sha256: String::new(), notes: "notes 9.8.5".into(), unscanned: String::new() });
         set(None, |s| {
             s.phase = "downloading".into();
             s.version = "9.8.7".into();

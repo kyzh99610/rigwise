@@ -19,9 +19,10 @@ use crate::conpty;
 use crate::office::{self, How, Office};
 use crate::progress::Reporter;
 use crate::settings::Settings;
-use crate::trust::{self, SignerCheck};
+use crate::trust::{self, SignerCheck, Stop};
 use crate::util::{self, log, sub_dir};
-use crate::verify::{self, ScanState, SigState};
+use crate::verify::{self, SigState};
+use crate::yaml::Yaml;
 
 pub(crate) const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 pub(crate) const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -350,6 +351,8 @@ pub struct ItemResult {
 
 /// `kind` "signer": the publisher changed, `value` is the installer's SHA-256 to approve.
 /// `kind` "wait": the version is newer than the waiting time, `value` is the version.
+/// `kind` "unscanned": no antivirus looked at the installer, `value` is its SHA-256 (trust.rs `scanned`).
+/// `kind` "unsigned": no signature says who made it, `value` is `trust::ANY_VERSION`.
 #[derive(Serialize, Clone, Debug)]
 pub struct ItemAction {
     pub kind: String,
@@ -2387,13 +2390,8 @@ struct InstallerInfo {
     url: String,
 }
 
-fn ystr(v: &serde_yaml::Value) -> String {
-    match v {
-        serde_yaml::Value::String(s) => s.clone(),
-        serde_yaml::Value::Number(n) => n.to_string(),
-        serde_yaml::Value::Bool(b) => b.to_string(),
-        _ => String::new(),
-    }
+fn ystr(v: &Yaml) -> String {
+    v.text().to_string()
 }
 
 /// winget saves an .msixbundle as "….msix" when its manifest says `InstallerType: msix`, and Windows
@@ -2447,10 +2445,10 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
     let file = name_bundle(file.ok_or_else(|| tr!("下载目录里找不到安装包"))?);
     let yaml = yaml.ok_or_else(|| tr!("下载目录里找不到官方清单（manifest）"))?;
     let txt = fs::read_to_string(&yaml).map_err(|e| e.to_string())?;
-    let root: serde_yaml::Value = serde_yaml::from_str(&txt).map_err(|e| tr!("清单格式错误：{e}", e))?;
-    let inst = root["Installers"].get(0).cloned().unwrap_or(serde_yaml::Value::Null);
+    let root = Yaml::parse(&txt).map_err(|e| tr!("清单格式错误：{e}", e))?;
+    let inst = root["Installers"].items().first().cloned().unwrap_or_default();
     // installer-level value, falling back to the manifest root (winget's inheritance rule)
-    let get = |k: &str| -> serde_yaml::Value {
+    let get = |k: &str| -> Yaml {
         let v = &inst[k];
         if v.is_null() { root[k].clone() } else { v.clone() }
     };
@@ -2472,36 +2470,26 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
         url: ystr(&get("InstallerUrl")),
         ..Default::default()
     };
-    if let Some(seq) = get("InstallerSuccessCodes").as_sequence() {
-        info.success_codes = seq.iter().filter_map(|v| v.as_i64()).collect();
-    }
-    if let Some(seq) = get("ExpectedReturnCodes").as_sequence() {
-        for e in seq {
-            let code = e["InstallerReturnCode"].as_i64();
-            let resp = ystr(&e["ReturnResponse"]);
-            if let Some(c) = code {
-                if resp.starts_with("reboot") {
-                    info.reboot_codes.push(c);
-                }
-            }
+    info.success_codes = get("InstallerSuccessCodes").items().iter().filter_map(Yaml::int).collect();
+    for e in get("ExpectedReturnCodes").items() {
+        if e["ReturnResponse"].text().starts_with("reboot") {
+            info.reboot_codes.extend(e["InstallerReturnCode"].int());
         }
     }
     let pc = ystr(&get("ProductCode"));
     if !pc.is_empty() {
         info.product_codes.push(pc);
     }
-    if let Some(seq) = get("AppsAndFeaturesEntries").as_sequence() {
-        for e in seq {
-            let pc = ystr(&e["ProductCode"]);
-            if !pc.is_empty() {
-                info.product_codes.push(pc);
-            }
-            if info.itype == "exe" {
-                // "exe" wrappers often declare the real type here (e.g. inno)
-                let t = ystr(&e["InstallerType"]).to_lowercase();
-                if !t.is_empty() {
-                    info.itype = format!("exe:{t}");
-                }
+    for e in get("AppsAndFeaturesEntries").items() {
+        let pc = ystr(&e["ProductCode"]);
+        if !pc.is_empty() {
+            info.product_codes.push(pc);
+        }
+        if info.itype == "exe" {
+            // "exe" wrappers often declare the real type here (e.g. inno)
+            let t = ystr(&e["InstallerType"]).to_lowercase();
+            if !t.is_empty() {
+                info.itype = format!("exe:{t}");
             }
         }
     }
@@ -3748,12 +3736,17 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
             SigState::Unknown => res.checks.push(tr!("⚠ 这种文件没法检查数字签名")),
         }
         // (b2) the same publisher as the installed program or the last update (trust.rs)
+        let mut nameless = false;
         if inst.itype.eq_ignore_ascii_case("zip") {
             res.checks.push(tr!("ℹ 压缩包没法比对签名者"));
+            nameless = sig.state != SigState::Valid;
         } else {
             match trust::compare(&trust::expected_signers(&u.id, arp), &sig.state, &sig.signer) {
                 SignerCheck::Same(_) => res.checks.push(tr!("✔ 和已装的版本是同一个签名者")),
-                SignerCheck::NoReference => res.checks.push(tr!("ℹ 已装的版本没有数字签名（或找不到它的文件），没法比对签名者")),
+                SignerCheck::NoReference => {
+                    res.checks.push(tr!("ℹ 已装的版本没有数字签名（或找不到它的文件），没法比对签名者"));
+                    nameless = sig.state != SigState::Valid;
+                }
                 SignerCheck::Changed { expected, actual } => {
                     let old = expected.join(" / ");
                     if let Some((from, source)) = trust::known_rename(&u.id, &expected, &sig) {
@@ -3782,22 +3775,35 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 signed_by = Some(sig.signer.clone());
             }
         }
+        // only the list winget keeps vouches for this file, and that list is made from whatever the
+        // maker's site served: the user says once per program that this is normal for it
+        if nameless {
+            if trust::unsigned_approved(&u.id) {
+                res.checks.push(tr!("ℹ 没有签名能说明它是谁做的，你已确认信任这个软件"));
+            } else {
+                res.message = tr!("还没有安装：没有数字签名能说明这个安装包是谁做的，已装的版本也没有签名可以比对，只知道它和 winget 官方清单登记的是同一个文件");
+                res.checks.push(tr!("ℹ 不少免费的小软件一直没有签名。信得过它就点“仍然安装”，以后更新它不再为这个问你"));
+                res.action = Some(ItemAction { kind: "unsigned".into(), value: trust::ANY_VERSION.into(), same_kind: String::new() });
+                log(&tr!("{id}：{message}", id = u.id, message = res.message));
+                rep.send(item, "hold", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return Prepared::done(res, work);
+            }
+        }
         if stop() {
             return Prepared::stopped(res, work, rep);
         }
         // (c) Defender
         if s.defender_scan {
             rep.send(item, "verify", &verify::scan_message(&inst.file));
-            let scan = verify::defender_scan(&inst.file);
-            match scan.state {
-                ScanState::Clean => res.checks.push(format!("✔ {}", scan.detail)),
-                ScanState::Threat => {
-                    res.message = tr!("{detail}，已拒绝安装", detail = scan.detail);
-                    rep.send(item, "error", &res.message);
+            match trust::scanned(&inst.file, &u.id, &hash) {
+                Ok(line) => res.checks.push(line),
+                Err(stopped) => {
+                    stopped.put(&mut res, item, rep);
+                    log(&tr!("{id}：{message}", id = u.id, message = res.message));
                     let _ = fs::remove_dir_all(&work);
                     return Prepared::done(res, work);
                 }
-                ScanState::Unavailable => res.checks.push(format!("⚠ {}", scan.detail)),
             }
         }
         if stop() {
@@ -4290,10 +4296,16 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
     let approved = trust::new_version_approved(&u.id, &u.available);
     let (inst, sig) = match fetch_checked(&u.id, Some(&u.available), "", &signers, approved, s, rep, item, &work) {
         Ok(x) => x,
-        Err(e) => {
+        Err(stopped) => {
             let _ = fs::remove_dir_all(&work);
             remove_winget_temp(&u.id);
-            return fail(res, tr!("{e}。旧版本没有动", e));
+            let stopped = match stopped {
+                Stop::No(e) => Stop::No(tr!("{e}。旧版本没有动", e)),
+                Stop::Ask(e, a) => Stop::Ask(tr!("{e}。旧版本没有动", e), a),
+            };
+            stopped.put(&mut res, item, rep);
+            log(&tr!("{id}：{message}", id = u.id, message = res.message));
+            return res;
         }
     };
     if !installer_kind_changed(&inst, arp) {
@@ -4479,7 +4491,7 @@ fn install_new_scoped(ids: &[&str], name: &str, signer: &str, scope: &str, s: &S
 /// `signers`, Defender. `version`: that version instead of winget's newest; `scope`: the installer
 /// for that scope ("machine" / "user"), "" for winget's choice.
 #[allow(clippy::too_many_arguments)]
-fn fetch_checked(id: &str, version: Option<&str>, scope: &str, signers: &[String], approved: bool, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
+fn fetch_checked(id: &str, version: Option<&str>, scope: &str, signers: &[String], approved: bool, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), Stop> {
     rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
     let dir = work.to_string_lossy().to_string();
     let source = winget_source(id);
@@ -4500,10 +4512,10 @@ fn fetch_checked(id: &str, version: Option<&str>, scope: &str, signers: &[String
         // (Crucial.StorageExecutive 11.11.112025.00 on 2026-12-17): say so, as for updates
         if o.code_u32() == Some(HASH_MISMATCH) && source == "winget" {
             if let Some(v) = listed_version(id) {
-                return Err(hash_mismatch_text(id, &v));
+                return Err(hash_mismatch_text(id, &v).into());
             }
         }
-        return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout, id)));
+        return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout, id)).into());
     }
     let inst = read_download(work)?;
     // the waiting time, as for updates (trust.rs); like updates, not for Microsoft Store packages,
@@ -4512,40 +4524,37 @@ fn fetch_checked(id: &str, version: Option<&str>, scope: &str, signers: &[String
         let (hours, from_catalog) = trust::release_age_hours(id, &inst.version);
         let days = s.release_wait_days();
         if let Some(left) = trust::days_left(hours, days) {
-            return Err(if !from_catalog {
+            return Err(Stop::No(if !from_catalog {
                 tr!("先不装：没查到最新版 {v} 是什么时候发布的，就从这台电脑第一次看到它算起，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, days, left)
             } else if hours < 48 {
                 tr!("先不装：最新版 {v} 才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, hours, days, left)
             } else {
                 tr!("先不装：最新版 {v} 才发布 {age} 天，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, age = hours / 24, days, left)
-            });
+            }));
         }
     }
     rep.send(item, "verify", &tr!("正在检查安装包：哈希、数字签名、病毒扫描…"));
     let hash = verify::sha256_file(&inst.file)?;
     if inst.sha256.is_empty() || hash != inst.sha256 {
-        return Err(tr!("安装包哈希和官方清单不一致（{hash}），已拒绝安装", hash = &hash[..12.min(hash.len())]));
+        return Err(tr!("安装包哈希和官方清单不一致（{hash}），已拒绝安装", hash = &hash[..12.min(hash.len())]).into());
     }
     let sig = verify::authenticode(&inst.file);
     if sig.state != SigState::Valid {
-        return Err(tr!("已拒绝安装：安装包没有有效的数字签名（应该由“{expected}”签名）", expected = expected.clone()));
+        return Err(tr!("已拒绝安装：安装包没有有效的数字签名（应该由“{expected}”签名）", expected = expected.clone()).into());
     }
     if !signers.iter().any(|x| trust::same_publisher(&sig.signer, x)) {
-        return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected, actual = sig.signer));
+        return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected, actual = sig.signer).into());
     }
     if s.defender_scan {
         rep.send(item, "verify", &verify::scan_message(&inst.file));
-        let scan = verify::defender_scan(&inst.file);
-        if scan.state == ScanState::Threat {
-            return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
-        }
+        trust::scanned(&inst.file, id, &hash)?;
     }
     Ok((inst, sig))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn install_new_in(id: &str, name: &str, signer: &str, scope: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
-    let (inst, sig) = fetch_checked(id, None, scope, &[signer.to_string()], false, s, rep, item, work)?;
+    let (inst, sig) = fetch_checked(id, None, scope, &[signer.to_string()], false, s, rep, item, work).map_err(|e| trust::hold(id, e))?;
     let reboot = install_checked(id, &inst, rep, item, work, keep)?;
     trust::remember_publisher(id, &sig.signer, &inst.version);
     if reboot {
@@ -4642,7 +4651,7 @@ mod tests {
         let r = super::fetch_checked(id, None, &scope, &[signer.to_string()], false, &s, &rep, id, &work);
         match &r {
             Ok((i, sig)) => println!("{id}: {} {} · {} · sha256 ok · signer {:?} · silent {:?}", i.version, i.itype, i.file.display(), sig.signer, i.silent),
-            Err(e) => println!("{id}: {e}"),
+            Err(e) => println!("{id}: {e:?}"),
         }
         let _ = std::fs::remove_dir_all(&work);
         assert!(r.is_ok());

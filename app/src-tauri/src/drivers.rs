@@ -16,7 +16,8 @@ use crate::system::{self, var_str, wmi_date, wmi_rows, Gpu, ProblemDevice};
 use crate::intelcat;
 use crate::vendortools;
 use crate::util::{self, fmt_size, log, sub_dir};
-use crate::verify::{self, ScanState, SigState};
+use crate::trust;
+use crate::verify::{self, SigState};
 use crate::wu::{self, WinUpdate};
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1767,11 +1768,13 @@ pub fn get_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> Result<ReadyN
         .unwrap_or_else(|| "nvidia-driver.exe".into());
     let file = dir.join(util::safe_name(&fname));
     rep.send(item, "download", &tr!("正在从 NVIDIA 官网下载 {version}（约 1 GB）…", version = st.latest));
-    if let Err(e) = patiently(item, rep, || download_checked(&st.download_url, &file, item, rep, is_nvidia_url)) {
-        r.message = e;
-        rep.send(item, "error", &r.message);
-        let _ = fs::remove_dir_all(&dir);
-        return Err(r);
+    if !trust::kept(&file, item) {
+        if let Err(e) = patiently(item, rep, || download_checked(&st.download_url, &file, item, rep, is_nvidia_url)) {
+            r.message = e;
+            rep.send(item, "error", &r.message);
+            let _ = fs::remove_dir_all(&dir);
+            return Err(r);
+        }
     }
     r.checks.push(tr!("✔ 从 NVIDIA 官方服务器下载：{host}", host = url_host(&st.download_url)));
 
@@ -1786,16 +1789,16 @@ pub fn get_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> Result<ReadyN
     r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if s.defender_scan {
         rep.send(item, "verify", &verify::scan_message(&file));
-        let scan = verify::defender_scan(&file);
-        match scan.state {
-            ScanState::Clean => r.checks.push(format!("✔ {}", scan.detail)),
-            ScanState::Threat => {
-                r.message = tr!("{detail}，已拒绝安装", detail = scan.detail);
-                rep.send(item, "error", &r.message);
-                let _ = fs::remove_dir_all(&dir);
+        match trust::scanned(&file, item, "") {
+            Ok(line) => r.checks.push(line),
+            Err(stopped) => {
+                // held: the file stays for the answer (about 1 GB); the junk page counts it until then
+                if matches!(stopped, trust::Stop::No(_)) {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+                stopped.put(&mut r, item, rep);
                 return Err(r);
             }
-            ScanState::Unavailable => r.checks.push(format!("⚠ {}", scan.detail)),
         }
     }
     rep.send(item, "ready", &ready_message());

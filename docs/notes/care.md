@@ -143,6 +143,16 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 
 ## Disks (disk.rs)
 
+- **What a disk may be asked depends on the driver of its controller** (`disk::may_ask`, checked in the lowest functions, `nvme_data` and `property_temp`, so no caller gets round it): StorNVMe gets NVMe queries and the temperature property, `storahci`, `atapi`, `UASPStor` and `USBSTOR` only the temperature property, every other driver and one that couldn't be read nothing.
+  The driver is the service of the disk's direct PnP parent, found from the disk number through the disk interfaces (`disk_instances`, 0.2 ms, 13900KS, 2026-12-29); Windows' bus type doesn't tell, it says NVMe behind Intel's VMD too.
+  The reason: Intel's RST / VMD driver iaStorVD writes past the end of Windows' buffer when it gets IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceProtocolSpecificProperty (50), and Windows stops moments later with 0x139, first parameter 0x1D, in whatever driver frees memory next.
+  Reported for iaStorVD 20.0.0.1038 to 20.3.0.1004 by the makers of other monitoring tools ([FanControl #4281](https://github.com/Rem0o/FanControl.Releases/issues/4281), [Intel community](https://community.intel.com/t/intel-rst-vmd-20-2-6-1025-kernel-pool-corruption-0x139-param-1-0x1d-triggered-by-a-single-nvme-identify-controller-request/145184)); Intel had neither confirmed nor fixed it on 2026-12-29.
+  Up to 0.9.8 RigWise sent that query to every disk on the monitor's first sample, half a second after its window came up: an ASUS D700MER (i5-14400) stopped three times on 2026-12-29 right after RigWise opened, twice with exactly this code and once with 0x50; its NVMe SSD (Solidigm SSDPFKNU512GZ) is on iaStorVD 20.1.0.1015.
+  No dump of that PC was read, so the match of driver, code and moment is what there is.
+  Never send such a query to a disk on Intel's driver to see what happens, not on a test PC either.
+- An NVMe drive or RAID volume on Intel's driver (`Disk::alone`) is also kept from smartctl and `Get-StorageReliabilityCounter`, which ask the same way; the page says why it shows no health data.
+  smartctl's own search (`--scan-open`) opens every disk, so with such a disk in the PC the others are named to it one by one (`named_to_smartctl`).
+  A SATA drive on the same driver is asked with ATA commands and stays in.
 - `disk.rs` (smartctl, plus native NVMe SMART via IOCTL_STORAGE_QUERY_PROPERTY, no admin needed (also the identify-controller data, `disk::nvme_identify`: the drive's own firmware revision and serial, because Get-PhysicalDisk gave the 13900KS's Netac NVMe SSD 1TB an empty FirmwareVersion and the namespace EUI-64 "0000_0000_…" as its serial, 2026-12-17;
   the serial is what smartctl's output is matched by (elevated on the 13900KS, 2026-12-17: smartctl 7.5's data reached the Netac drive), the firmware what the defect check below compares;
   the health log's thermal throttling counters, bytes 216–231, light / heavy transitions and seconds, are a note on the card (`disk::thermal_notes`), read through Windows' NVMe driver even when smartctl supplies the rest, because smartctl prints them only as text and not in its JSON: the 13900KS's Netac drive throttled once, 40 s, 2026-12-17;
@@ -190,3 +200,34 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Unchecked: signatures and manuals of the other eight, the GC PRO, GA PRO and G70 PRO ones among them.
   Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
   A version the list doesn't have, another model and drives behind USB get no guide.
+## Wiping a whole drive (wipe.rs)
+
+- 清空整块硬盘, at the bottom of 硬盘健康, takes every partition off one drive, the EFI, reserved and recovery ones too, which Explorer's Format leaves (the maintainer's wish for spare SSDs out of test PCs, 2026-12-28).
+- The list is read only on a click, because looking into a sleeping hard disk wakes it.
+- Windows does the work through MSFT_Disk in `ROOT\Microsoft\Windows\Storage`: `Clear` with RemoveData and RemoveOEM (without RemoveOEM a recovery partition makes it fail with 41007), then if asked `Initialize`, `CreatePartition` and MSFT_Volume's `Format`.
+  The methods are called on the object's own path, which holds the device path, not the disk number.
+- A drive gets one NTFS volume on GPT; a stick or card up to 2 TB gets exFAT on MBR, which cameras read.
+  The new volume gets its letter only after the format: Explorer asks to format a drive that shows up without a file system.
+  An empty stick or card counts as set up (MBR) for Windows, so `Initialize` is called only when the partition style is 0.
+- Every volume is locked first (FSCTL_LOCK_VOLUME, 8 s of tries) and dismounted only once all locks are had; when one is refused, nothing has changed.
+- After `Clear` the partition list is read again; the page says what that shows, not what the call returned.
+  The first 64 KB are also read from the disk itself before and after (`kept`): a defective 2 TB microSD card, which takes every write and stores none, answered `Clear` without an error on the 13900KS (2026-12-28), and its partition table and 60 of 60 places read before were unchanged.
+  The page then says that nothing was wiped; such a card can't be emptied by software.
+  Not known: whether another defective card shows the change until it is plugged in again.
+- 彻底擦除 has an NVMe drive destroy its data itself through IOCTL_STORAGE_REINITIALIZE_MEDIA (Windows 11, data disks only; Microsoft gives no guarantee of what the drive does).
+  Offered only when the drive's identify data name crypto erase or block erase (SANICAP, bits 0 and 1).
+  It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same; a drive that stays silent for two minutes is judged by those places alone, and the page says so (`verdict`).
+  Not offered when another disk has the same controller serial number: a sanitize takes every namespace of the drive.
+  SATA and USB drives have no such documented way from a running Windows: the page points to the maker's tool.
+- Checked on the 13900KS (2026-12-28): the list, that its only drive is refused, and that Windows knows every parameter handed to the methods (`live_wipe_parameters`).
+  Really wiped there: a 6 GB virtual disk (`live_wipe_vhd`), as an old Windows disk with four partitions and as an MBR one, made into one NTFS or exFAT volume (6 s) or left empty (3 s); a file could be written to the new volume, and a disk with an open file was refused after 8 s with nothing changed.
+  A real SSD too, with its owner's yes: a Samsung 980 PRO 2 TB in a USB enclosure (ROG Strix Arion, "ESD-S1C"), as it came (exFAT), as an old Windows disk with four partitions, locked with BitLocker and as an MBR disk: 7 to 8 s with a new volume, 3 s without; no Explorer window came up, and a second enclosure of the same kind and Windows' own disk stayed as they were.
+  A disk locked with BitLocker shows its partition without a file system, so the page says that its content can't be read.
+  Also a 16 GB USB stick (6 to 12 s), a 128 GB microSD card in a reader (3 to 7 s), both from and to the empty state and with one exFAT volume, and a WD_BLACK SN850X 2 TB without partitions in the second enclosure, whose NTFS format took 25 s.
+  The button in the real window: the owner cleared the 16 GB stick with it on the 13900KS (elevated test build, 2026-12-29), 15 s from the click to an empty exFAT drive with its old letter, while the start-up scans were still running.
+  Never tried so far: 彻底擦除, Windows 10.
+- Two faults only that real run showed: MSFT_Partition's DriveLetter is a CIM char16 and arrives as text, not as a number, so no letter was known; and CreatePartition and Format answer with the new object, a failure with an MSFT_StorageExtendedStatus, which system.rs' `Row` can't hold, so the answer is read into `Answer`, the return value alone.
+- Two enclosures of one kind have the same name, size and even UniqueId in Windows; path and serial number differ, and the key uses those.
+  So that the user can tell them apart, the page names the drive inside (`disk::inside_enclosure`, smartctl through the enclosure's bridge, elevated only), and when two are still the same the question shows the serial number.
+- The partition on an MBR disk is made with type 7, which NTFS and exFAT have.
+

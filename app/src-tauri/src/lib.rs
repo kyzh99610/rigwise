@@ -3,6 +3,7 @@
 #[macro_use]
 mod i18n;
 mod crashlog;
+mod startup_guard;
 mod tray;
 mod instance;
 mod elevation;
@@ -28,6 +29,7 @@ mod repair;
 mod wu;
 mod wuerr;
 mod wufix;
+mod yaml;
 mod hw;
 mod igcl;
 mod nvml;
@@ -82,6 +84,7 @@ mod oldgpu;
 mod lighting;
 mod feedback;
 mod defender;
+mod wipe;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -127,6 +130,7 @@ fn begin(state: &AppState, what: String) -> Result<BusyGuard, String> {
         return Err(tr!("正在{cur}，请等它完成再操作", cur));
     }
     *b = Some(what);
+    trust::take_held(); // left by a job whose window didn't ask for it
     Ok(BusyGuard(state.busy.clone()))
 }
 
@@ -232,6 +236,37 @@ async fn reboot_now(state: State<'_, AppState>) -> Result<(), String> {
     blocking(system::reboot_now).await?
 }
 
+/// What the settings have RigWise measure by itself.
+fn start_measuring(app: &AppHandle) {
+    let s = settings::load();
+    if s.shared_memory {
+        sensors::set_shared(app, true);
+    }
+    if s.background_monitor {
+        sensors::set_background(app, true);
+    }
+}
+
+fn sweep_bench_leftovers() {
+    std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
+}
+
+/// Why this start reads no hardware by itself (startup_guard.rs); None = a normal one.
+#[tauri::command]
+fn startup_held() -> Option<startup_guard::Held> {
+    startup_guard::held()
+}
+
+/// 照常检查: the user wants the readings and scans after all.
+#[tauri::command]
+fn startup_go_on(app: AppHandle) {
+    if startup_guard::holding() {
+        startup_guard::go_on();
+        sweep_bench_leftovers();
+        start_measuring(&app);
+    }
+}
+
 /// Installers running now (other programs' too), named in the restart question.
 #[tauri::command]
 async fn installers_running() -> Result<Vec<String>, String> {
@@ -246,7 +281,8 @@ fn is_admin() -> bool {
 #[tauri::command]
 fn relaunch_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     idle(&state)?;
-    // the elevated copy has to take the single-instance lock itself
+    // the elevated copy watches its own start
+    startup_guard::finish();
     instance::release();
     let child = match elevation::relaunch_elevated() {
         Ok(c) => c,
@@ -298,12 +334,12 @@ async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
 }
 
 #[tauri::command]
-async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+async fn update_install(app: AppHandle, state: State<'_, AppState>, unscanned_ok: Option<bool>) -> Result<Option<String>, String> {
     // held from the click to the exit: the last check with GitHub (up to 8 s), a UAC prompt and the
     // 300 ms before RigWise quits must not let a clean, an install or a repair start and be cut off
     idle(&state)?;
     let guard = begin(&state, tr!("安装机灵的更新"))?;
-    let res = blocking(move || updater::install(&app)).await?;
+    let res = blocking(move || updater::install(&app, unscanned_ok.unwrap_or(false))).await?;
     if matches!(res, Ok(None)) {
         std::mem::forget(guard); // the installer runs and RigWise exits: nothing may start any more
     }
@@ -326,6 +362,18 @@ fn busy_state(state: State<'_, AppState>) -> Option<String> {
 #[tauri::command]
 fn get_settings() -> settings::Settings {
     settings::load()
+}
+
+/// The settings file was broken or couldn't be opened (settings.rs `Trouble`): the window says so until
+/// the user has read it.
+#[tauri::command]
+fn settings_trouble() -> Option<settings::Trouble> {
+    settings::trouble()
+}
+
+#[tauri::command]
+fn settings_trouble_seen() {
+    settings::trouble_seen()
 }
 
 #[tauri::command]
@@ -431,15 +479,25 @@ async fn scan_apps(state: State<'_, AppState>) -> Result<apps::AppScan, String> 
 }
 
 /// The user's decision on an update that was held back (trust.rs): "signer" approves one installer
-/// by SHA-256 although its publisher changed, "wait" installs a version before the waiting time is over.
+/// by SHA-256 although its publisher changed, "wait" installs a version before the waiting time is over,
+/// "unscanned" approves one installer no antivirus could look at, "unsigned" a program whose installers
+/// carry no signature.
 #[tauri::command]
 fn approve_install(kind: String, id: String, value: String) -> Result<(), String> {
     trust::approve(&kind, &id, &value)?;
     util::log(&match kind.as_str() {
         "signer" => tr!("用户确认：{id} 的签名者变了也安装这个安装包（SHA-256 {value}）", id, value),
+        "unscanned" => tr!("用户确认：{id} 没查过病毒也安装这个安装包（SHA-256 {value}）", id, value),
+        "unsigned" => tr!("用户确认：{id} 的安装包没有签名也信任它", id),
         _ => tr!("用户确认：{id} {value} 不等了，现在就装", id, value),
     });
     Ok(())
+}
+
+/// What the command that just failed is waiting for, if it stopped to ask (trust.rs `Held`).
+#[tauri::command]
+fn held_install() -> Option<trust::Held> {
+    trust::take_held()
 }
 
 /// What `close_blockers` did. `result`: the update is finished with it, because the new version was
@@ -676,6 +734,7 @@ struct InstallOutcome {
 async fn scan_drivers(state: State<'_, AppState>, repeat: Option<bool>) -> Result<drivers::DriverScan, String> {
     let cache = state.drivers.clone();
     blocking(move || {
+        startup_guard::step("drivers");
         let mut r = drivers::scan(&settings::load());
         // the BIOS lookup may have learnt the running BIOS's AGESA from its maker's notes: an earlier
         // hardware read judged AMD's fixes without it
@@ -1144,7 +1203,31 @@ fn open_windows_security(page: String) {
 
 #[tauri::command]
 async fn scan_disks(app: AppHandle) -> Result<disk::DiskScan, String> {
-    blocking(move || disk::scan(&Reporter::new(&app, "disks"))).await
+    blocking(move || {
+        startup_guard::step("disk_health");
+        disk::scan(&Reporter::new(&app, "disks"))
+    })
+    .await
+}
+
+/// 清空整块硬盘 (wipe.rs): every disk with what is on it, and why some can't be wiped. Changes nothing.
+#[tauri::command]
+async fn scan_wipe() -> Result<Vec<wipe::WipeDisk>, String> {
+    blocking(wipe::list).await?
+}
+
+/// Takes everything off one disk. `confirmed`: the user has read what is on it, ticked that all of it may
+/// go, and clicked 清空.
+#[tauri::command]
+async fn wipe_disk(app: AppHandle, state: State<'_, AppState>, key: String, confirmed: bool, destroy: bool, volume: bool) -> Result<wipe::Wiped, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("清空硬盘"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        wipe::wipe(&key, confirmed, destroy, volume, &Reporter::new(&app, "wipe"))
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -1694,6 +1777,7 @@ static HW: Mutex<Option<hw::HwInfo>> = Mutex::new(None);
 #[tauri::command]
 async fn hw_info() -> Result<hw::HwInfo, String> {
     blocking(|| {
+        startup_guard::step("hardware");
         let h = hw::info();
         if let Ok(mut g) = HW.lock() {
             *g = Some(h.clone());
@@ -2365,11 +2449,19 @@ pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     crashlog::install();
+    settings::start();
     i18n::init();
     if setup_helper {
         // no window to come: an error goes into the log, never into a box setup would wait for
         crashlog::window_is_up();
+        // The setup helper queries driver status too. Respect an earlier suspension.
+        ring0::startup_check();
         std::process::exit(install_pawnio_for_setup());
+    }
+    // Did the PC go down right after RigWise was opened last time? Then this start reads nothing.
+    if startup_guard::recover(args.iter().skip(1).any(|a| a == "--safe-mode")) {
+        instance::release();
+        return;
     }
     // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
     // on here with normal rights (the exe itself is asInvoker, see elevation.rs). The elevated copy
@@ -2401,12 +2493,16 @@ pub fn run() {
     if let Some(old) = owner_was {
         util::log(&format!("Default owner of new files set to Administrators (was {old})"));
     }
+    // from here on this start is watched: before the drives, the window, the sensors and the scans
+    startup_guard::arm();
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
     // the first start after RigWise updated itself: note it and remove the downloaded installer
     updater::after_start();
     // a disk benchmark interrupted by closing the window leaves its test file behind
-    std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
+    if !startup_guard::holding() {
+        sweep_bench_leftovers();
+    }
     // An elevated and a normal window cannot share one WebView2 data folder (the elevated window
     // comes up blank while the other one is still around), so the admin instance gets its own.
     // A development build runs beside the installed app, and WebView2 refuses a data folder that
@@ -2458,6 +2554,7 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             approve_install,
+            held_install,
             close_blockers,
             close_opened,
             restart_blocked_services,
@@ -2476,6 +2573,8 @@ pub fn run() {
             quit_now,
             between_steps,
             get_settings,
+            settings_trouble,
+            settings_trouble_seen,
             save_settings,
             shared_memory_status,
             scan_startup,
@@ -2530,6 +2629,8 @@ pub fn run() {
             offline_scan_start,
             open_windows_security,
             scan_disks,
+            scan_wipe,
+            wipe_disk,
             install_smartctl,
             open_vendor_tool,
             install_vendor_tool,
@@ -2560,6 +2661,8 @@ pub fn run() {
             export_report,
             feedback_report,
             save_feedback_report,
+            startup_held,
+            startup_go_on,
             sensors_start,
             sensors_stop,
             sensors_reset,
@@ -2589,6 +2692,7 @@ pub fn run() {
         ])
         .setup(|app| {
             crashlog::window_is_up();
+            startup_guard::window_up();
             // first: the window stays hidden until it fits the screen
             fit_main_window(app);
             if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {
@@ -2599,12 +2703,8 @@ pub fn run() {
             // the installer asks a running RigWise to quit before it replaces it
             elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             updater::start(app.handle().clone());
-            let s = settings::load();
-            if s.shared_memory {
-                sensors::set_shared(app.handle(), true);
-            }
-            if s.background_monitor {
-                sensors::set_background(app.handle(), true);
+            if !startup_guard::holding() {
+                start_measuring(app.handle());
             }
             Ok(())
         })
@@ -2635,6 +2735,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 sensors::finish_log();
                 ring0::clean_exit();
+                startup_guard::finish();
                 instance::release();
             }
         });

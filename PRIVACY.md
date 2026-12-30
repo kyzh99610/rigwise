@@ -11,13 +11,13 @@ It connects to the network only for the features below. When it goes online by i
 - every time RigWise opens, it runs one full scan (software, drivers, Windows Update, BIOS and so on: the "checking" rows of the table);
 - when the window has stayed open for more than 6 hours (minimized to the tray, for example), it scans again when you come back to it;
 - when the Microsoft Update Catalog refuses lookups, it tries again after 4, 8 and 16 minutes;
-- it checks for a new RigWise version every 6 hours by default (this can be turned off).
+- a minute after RigWise opens and then every 6 hours, it checks for a new version of itself and downloads it in the background (on by default; you can turn it off).
 
-These scans only read information; they never download or install an update and never start a virus scan. Downloads, installs and virus scans happen only after you click the matching button.
+These scans only read information; they never download or install an update and never start a virus scan. Downloads, installs and virus scans start only after you click the matching button. RigWise's own new version is the one exception: it is downloaded in the background, and Microsoft Defender scans that file. It is installed only when you select **Restart and update**.
 
 | When | Where | What the other side sees |
 |---|---|---|
-| Checking for a new RigWise version (automatic every 6 hours by default; turn it off in Settings → About and updates) | api.github.com, github.com, and GitHub's download servers (githubusercontent.com) | Your IP address and the RigWise version |
+| Checking for a new RigWise version and downloading it (automatic by default; turn it off in Settings → About and updates) | api.github.com, github.com, and GitHub's download servers (githubusercontent.com) | Your IP address and the RigWise version |
 | Checking and installing software updates (also the apps on the driver page's peripheral cards and the drive makers' tools on the disk page) | The official winget source and the Microsoft Store (both Microsoft) and the publisher's download server; api.github.com (the date a version entered Microsoft's winget catalog: sends the package ID and version); when a download doesn't match the catalog's checksum, also raw.githubusercontent.com (that version's catalog manifest) and the publisher's server (the installer's first byte, for its last-modified date and whether a web page comes back instead; the file itself isn't downloaded) | Your IP address and the programs and versions you update |
 | Checking and installing drivers and Windows updates | Windows Update; the Microsoft Update Catalog (catalog.update.microsoft.com, searched by your devices' hardware IDs; its files come from Microsoft's download servers under windowsupdate.com and microsoft.com); NVIDIA (gfwsl.geforce.com for the latest driver, download.nvidia.com) | Your IP address; Microsoft and NVIDIA see hardware IDs such as your graphics card model |
 | Checking and installing Intel drivers and software (on PCs with Intel hardware) | dsadata.intel.com (the driver catalog Intel Driver & Support Assistant itself uses, downloaded whole, no hardware details sent), downloadmirror.intel.com (the drivers you choose to install) | Your IP address; Intel sees which driver package you download |
@@ -45,13 +45,13 @@ Data kept on your PC (settings, logs, registry backups, install records, the res
 - 每次打开机灵，它会自动做一次完整扫描（软件、驱动、Windows 更新、BIOS 等，也就是下表里“检查”的那几行）；
 - 窗口一直开着超过 6 小时（比如最小化到托盘），你再回到窗口时会自动重新扫描一次；
 - 微软更新目录拒绝查询时，会在 4、8、16 分钟后自动再查；
-- 默认每 6 小时检查一次机灵自己的新版本（可以关掉）。
+- 打开机灵一分钟后，以及之后每 6 小时，检查机灵自己的新版本，有的话在后台下载好（默认开着，可以关掉）。
 
-这些扫描只读取信息，不会下载或安装任何更新，也不会自己开始查病毒。下载、安装和查病毒只在你点了对应的按钮之后才会发生。
+这些扫描只读取信息，不会下载或安装任何更新，也不会自己开始查病毒。下载、安装和查病毒要等你点了对应的按钮才会开始。只有机灵自己的新版本例外：它会在后台下载，下载好的文件由 Microsoft Defender 扫描一遍；要等你点“重启并更新”才会安装。
 
 | 什么时候 | 连接到哪里 | 对方能看到什么 |
 |---|---|---|
-| 检查机灵自己的新版本（默认自动，每 6 小时一次；可在 设置 → 关于和更新 关掉） | api.github.com、github.com，以及 GitHub 的下载服务器（githubusercontent.com） | 你的 IP 地址和机灵的版本号 |
+| 检查并下载机灵自己的新版本（默认自动；可在 设置 → 关于和更新 关掉） | api.github.com、github.com，以及 GitHub 的下载服务器（githubusercontent.com） | 你的 IP 地址和机灵的版本号 |
 | 检查和安装软件更新（也包括驱动页外设卡片上的配套软件和硬盘页上的硬盘厂商工具） | winget 官方源和微软商店（都是微软的），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号）；下载的文件和官方记录的校验值对不上时，还会从 raw.githubusercontent.com 读这个版本的官方清单，并向软件官网要安装包的第一个字节，看它最后修改的日期、给的是不是网页（不下载整个文件） | 你的 IP 地址，你要更新的软件和版本 |
 | 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索；文件从微软在 windowsupdate.com 和 microsoft.com 下的下载服务器下载）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
 | 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |

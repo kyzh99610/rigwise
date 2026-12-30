@@ -40,6 +40,24 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `relaunch_admin` likewise gives up the lock before it starts the elevated copy, and takes it back if UAC is declined.
 - Not `tauri-plugin-single-instance`: it checks too late, doesn't work across elevation, and would swallow the relaunched copy.
 
+## After a start that ended in a blue screen (startup_guard.rs)
+
+- From before anything is read until two minutes after the window came up, `startup-pending.txt` stands in the data folder (flushed to disk) with the version, the boot, the time and the steps begun so far (`startup_guard::step`, each written before it runs).
+  It goes away then, on a clean exit and on a hand-over to the elevated copy, which watches its own start.
+- If it is still there at the next start and Windows recorded an unexpected restart since then (Kernel-Power 41, `hw::first_unclean`), RigWise opens held back: no monitor, no shared memory, no scan, no hover panel, PawnIO as if suspended.
+  Every page but 设置 shows what happened (time, stop code, the last four steps) and 照常检查, which starts everything as usual and watches that like a start.
+  Until then `startup-held.json` keeps every later start held back too; the updater goes on, so a fix can arrive.
+  A step is a hint only: damaged kernel memory shows seconds later, in another driver.
+- A RigWise that was ended or crashed by itself while Windows ran on is no reason, nor is an orderly shutdown.
+  Records that can't be read count as a crash, and the page says that it isn't known.
+- If the PC went down in a held-back start as well, a message box asks before anything opens: only the window itself (WebView2, the graphics driver) is left then.
+- `RigWise.exe --safe-mode` opens held back without a crash.
+  0.9.8 and older know neither the file nor the argument.
+- A data folder that can't be written to doesn't keep RigWise from opening: a full drive is what it may be needed for.
+- Development builds use `startup-pending-dev.txt` and `startup-held-dev.json`.
+- Tried with the hidden debug copy on the 13900KS (2026-12-29) with a file dated before that PC's blue screen of 2026-12-15: held back with 0x50, went on after 照常检查, started as usual after being ended by force, and recognised a second crash.
+  The message box itself and a real crash haven't been seen.
+
 ## Elevation and installer (elevation.rs, hooks.nsh)
 
 - Elevation and installer: `elevation.rs` (UAC at start via ShellExecuteEx "runas" only when TokenElevationType is Limited;
@@ -108,6 +126,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Whether a USB port is inside the case can't be told from the firmware's "visible" flag (DEVPKEY_Device_PhysicalDeviceLocation) alone: right for ten known devices on the 13900KS's ASUS board, but an ASRock X670E Taichi Carrara calls its onboard Bluetooth, sound and LED controller visible too (2026-12-23).
   Its panel value (front, back) is useless on both.
 - Debug builds: `RIGWISE_PROBLEM_PRETEND=<instance id>` lists a working device as failed with code 43, to see the text (checked on both pages with the BALTEUS Qi); `live_usb_place` prints the place of every problem device and every USB device.
+
+## A settings file that can't be read (settings.rs)
+
+- Until 2026-12-29 a broken `settings.json`, or one another program had open, gave the defaults without a word: new versions downloaded again, low-level reading on again, every hidden update back in the list.
+- Now every save also writes `settings.last-good.json`, and a file that can't be read gives, in this order, the settings this run read last, that copy, or the defaults with `auto_update`, `ring0` and `shared_memory` off (`cautious`): the user may have switched them off, and nothing says so any more.
+- `settings::start` runs once per start, before the language is read: it puts a broken file right, keeps what it held as `settings.broken.json`, and brings the copy up to date with a file an older version wrote or somebody edited.
+- A file that only can't be opened (tried three times, 40 ms apart) is left as it is, and the notice goes away by itself once it opens again.
+- The notice is a file (`settings-notice.json`) until the user clicks 知道了, because the copy that finds the broken file may hand over to an elevated one before its window opens; `renderBanners` shows it on every page.
+- Checked on the 13900KS (2026-12-30): unit tests with empty, zero-filled, cut-off and locked files, and the page test `settings`, and a hidden debug copy started with a good, a zero-filled and a cut-off file without a copy; not seen after a real crash.
 
 ## Settings with two copies open
 

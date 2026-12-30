@@ -144,7 +144,10 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - A value counts only in the unit expected for it, and a counter that stands at 0 isn't taken for one: the B580 (driver 32.0.101.6252) says it has the whole card's energy and gives 0 J for ever, so no whole-card power is shown.
 - Power and load are the growth of the energy and activity counters over their own time stamp; the first reading after opening has neither.
 - The card has a PCIe switch of its own (8086:E2FF / E2F0), and Windows records Gen1 x1 for the chip behind it: the slot link, its maximum and Resizable BAR come from `igcl::bus`, found by PCI bus number.
-- Integrated Intel graphics are left out of the live readings until somebody has compared them.
+- Integrated Intel graphics are left out of the live readings until somebody has compared them, and the library isn't even started without an Intel graphics card in the PC (`has_card`, told from the device names, without asking the driver; looked at again with the usual one-minute retry, so a new card is found).
+  Beside a card they keep their place in the list (`card_key`) but are asked for nothing after the driver has called them integrated.
+  From 0.8.37 to 0.9.8 the monitor started the library on every PC with Intel's driver, half a second after the window came up, and threw away what it said about integrated graphics; none of the test PCs with Intel integrated graphics had run that before the release.
+  It was the first suspect for the stop error on an ASUS D700MER (i5-14400, 2026-12-29); the cause is the query its Intel storage driver got (“Disks” in [care.md](care.md)).
 - Opening the library loads Level Zero, whose loader opens the DLLs `ZE_ENABLE_ALT_DRIVERS` names ("for development/debug only", driver_discovery_win.cpp): an elevated RigWise drops every ZE_, ZEL_, ZES_ and ZET_ variable at start.
 - While a graphics driver is installed the library is closed (`close_for_driver_swap`), because the package replaces ControlLib.dll; unlike NVIDIA's it really leaves the process and opens again afterwards (`live_igcl`).
   When no card has answered five times in a row, or none was found a minute ago, it is opened anew: Windows Update put a driver on by itself while RigWise ran.
@@ -161,6 +164,11 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   The telemetry tables have a STEPPING_VERSION (PUNIT, 4 bits), but by its description it only groups steppings that run the same firmware, A1 and B0 for example; it wasn't read.
   There is no "ASIC quality". What comes closest is the voltage curve (ctlOverclockReadVFCurve, a getter): 880 MHz at 670 mV, 1660/720, 1980/770, 2230/820, 2460/870, 2640/920, 2830/970, 2950/1020, 3070/1070 and 3070/1120, the same for stock and live. Whether another B580 has other values isn't known.
   zesDeviceEnumFirmwares names the card's firmware: GFX "BMG__21.1182", OptionROM "OPROM CODE VERSION:2304240000_OPROM DATA VERSION:2302740000".
+- A program's virtual display (MuMu, ToDesk, Parsec) is no graphics card: DXGI lists it with a LUID of its own but under the name and ids of the card that draws for it.
+  On a 5800X3D PC with one RTX 4070 Ti the overview gave the Resizable BAR advice three times and named both displays before the card (a user's screenshot, 0.9.8, 2026-12-28).
+  `accel::virtual_display` tells it by D3DKMT_ADAPTERTYPE's IndirectDisplayDevice, `hw::mirrors` by its missing PCI bus beside a card of the same name; the hardware page and the monitor (`sensors::adapters`) leave it out.
+  Windows' own list (`system::gpus`) has it as `ROOT\…` or `SWD\…` with its own name: the overview leaves it out (`real_cards`), the driver page puts it last.
+  Checked with made-up lists and on the 13900KS, which has no virtual display; still to be looked at on a PC that has one.
 - A card without a driver of its own is on the page too (`hw::cards_without_driver`, `without_driver`): DXGI gives it 1414:008C, the numbers of the software renderer every PC has, so it comes from Windows' device list, by its PCI ids, with "not installed" and nothing that couldn't be read.
 
 ## AMD cards (adlx.rs)

@@ -52,8 +52,15 @@ const FULL = make.all(true, MARK);
 ["unused", "fixed", "crash"].forEach((level, i) => Object.assign(FULL.scan_startup.items[i], { hint: { level, text: MARK } }));
 FULL.scan_startup.items[1].kind = "store";
 const EMPTY = make.all(false);
+// a normal start: case `guard` has the other kind
+FULL.startup_held = EMPTY.startup_held = null;
+// nothing stopped to ask (the case `held` does)
+FULL.held_install = EMPTY.held_install = null;
+// the settings file is fine (the case `settings` breaks it)
+FULL.settings_trouble = EMPTY.settings_trouble = null;
 const DISK = { ...structuredClone(FULL.scan_disks.disks[0]), model: "Sample SSD", health: "good", problems: [], notes: [], link_note: "" };
-const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
+// (the order of a union's members, and so the first one, changes with any type added to the page)
+const FINE = { ...EMPTY, safety_status: { ...EMPTY.safety_status, verdict: "protected" }, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
 /** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
 const ARMOURY = {
   installed: true, version: "6.7.8.0", checked: "2026-01-01 00:00", days: 14, services: [{ name: "SampleService", what: "Sample", state: "running" }],
@@ -101,7 +108,7 @@ async function open(answers, { lang = "zh-CN", fail = [] } = {}) {
   await cdp("Page.navigate", { url });
   for (let i = 0; i < 200; i++) {
     await sleep(50);
-    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("scan_drivers") && !document.querySelector("#main .spin")`).catch(() => false)) return;
+    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("${answers.startup_held ? "startup_held" : "scan_drivers"}") && !document.querySelector("#main .spin")`).catch(() => false)) return;
   }
   throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
 }
@@ -1019,6 +1026,171 @@ const CASES = {
 
   /** 系统精简: one button and one question for everything that is ticked; ticked is what the backend
    *  says, OneDrive that holds the user's folders can't be ticked, and what isn't known is said */
+  /** after a start that ended in a blue screen nothing is read or scanned until the user says so */
+  async guard(out) {
+    const a = structuredClone(FINE);
+    const held = { when: "2026-01-02 03:04", stop: "0x139 SAMPLE_STOP", unsure: false, version: "1.2.3", steps: ["ONE", "TWO", "THREE", "FOUR", "FIVE"], again: false, manual: false };
+    a.startup_held = held;
+    a.startup_go_on = null;
+    const text = () => js(`document.querySelector("#main").innerText`);
+    // the window may ask for what isn't hardware: settings, language, its own version and log
+    const reads = () => js(`__calls.filter((c) => /^(scan_|hw_|sensors_|get_system|ring0_diag|ring0_refresh|bench|stress|crash|safety|list_drives|memory|space|store|wu_)/.test(c)).join()`);
+    await open(a);
+    await sleep(300);
+    for (const s of ["1.2.3", "0x139 SAMPLE_STOP", "2026-01-02 03:04", "TWO、THREE、FOUR、FIVE", "先不读取硬件"]) if (!(await text()).includes(s)) out.push(`the page doesn't say: ${s}`);
+    if ((await text()).includes("ONE、")) out.push("more than the last four steps are listed");
+    const pages = await js(`[...document.querySelectorAll("#nav [data-page]")].map((x) => x.dataset.page)`);
+    for (const p of pages) {
+      await js(`(async () => { document.querySelector('#nav [data-page="${p}"]').click(); await new Promise((r) => setTimeout(r, 40)); })()`);
+      const has = await js(`!!document.querySelector('#main [data-act="guard-go"]')`);
+      if (has === (p === "settings")) out.push(`${p}: ${has ? "the settings can't be reached" : "the page opens as if nothing had happened"}`);
+    }
+    await js(`(async () => { for (const [k, c] of [["F5", false], ["r", true], ["2", true], ["Tab", true]]) { document.dispatchEvent(new KeyboardEvent("keydown", { key: k, ctrlKey: c, bubbles: true })); await new Promise((r) => setTimeout(r, 40)); }
+      window.dispatchEvent(new Event("focus")); await new Promise((r) => setTimeout(r, 100)); })()`);
+    if (await reads()) out.push(`read although the user hasn't said so: ${await reads()}`);
+    await go("settings");
+    if (!(await text()).includes("没有检查底层驱动") || (await js(`!!document.querySelector('#main [data-act="r0-diag"], #main [data-act="r0-install"]')`))) out.push("the settings show the low-level driver as if it had been looked at");
+    await go("home");
+    await js(`document.querySelector('#main [data-act="guard-go"]').click()`);
+    if (!(await js(`__until(() => __calls.includes("startup_go_on") && __calls.includes("scan_drivers") && __calls.includes("hw_info") && __calls.includes("scan_disks") && __calls.includes("get_system_info") && !document.querySelector("#main .spin"))`))) out.push(`照常检查 doesn't start the scans: ${await reads()}`);
+    if (await js(`!!document.querySelector('#main [data-act="guard-go"]')`)) out.push("the notice stays after 照常检查");
+    // how the other cases are told
+    for (const [name, more, says, not] of [
+      ["a freeze", { stop: "" }, "死机、断电", "蓝屏了"],
+      ["unread records", { stop: "", when: "", unsure: true, version: "" }, "读不出来", "蓝屏了"],
+      ["again", { again: true }, "多半不是机灵读取硬件", "SAMPLE NOTHING"],
+      ["safe mode", { stop: "", when: "", version: "", steps: [], manual: true }, "--safe-mode", "没有正常关机"],
+    ]) {
+      await open({ ...a, startup_held: { ...held, ...more } });
+      const s = await text();
+      if (!s.includes(says) || s.includes(not) || /\{\w+\}|undefined|null/.test(s)) out.push(`${name}: ${s}`);
+    }
+    if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "de"]) {
+      await open(a, { lang });
+      fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `guard-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    }
+  },
+
+  /** a settings file that couldn't be read: every page says what counts instead, until the user has read it */
+  async settings(out) {
+    for (const [kind, says, not] of [
+      ["restored", "上一次保存好的设置", "WHY"], ["reset", "已经回到默认", "WHY"], ["unread", "先用上一次保存好的设置", "坏了"], ["unread_reset", "先按默认设置运行", "坏了"],
+    ]) {
+      await open({ ...structuredClone(FINE), settings_trouble: { kind, why: "WHY" }, settings_trouble_seen: null });
+      const note = () => js(`document.querySelector('#banners [data-act="settings-seen"]')?.closest(".banner").innerText ?? ""`);
+      const s = await note();
+      if (!s.includes(says) || s.includes(not) || (kind.startsWith("unread") && !s.includes("WHY"))) out.push(`${kind}: the note says "${s}"`);
+      await js(`document.querySelector('#banners [data-act="nav"][data-page="settings"]').click()`);
+      await sleep(80);
+      if (!(await js(`!!document.querySelector('#main input[data-setting="auto_update"]')`))) out.push(`${kind}: 打开设置 doesn't open the settings`);
+      if (!(await note())) out.push(`${kind}: the note is gone before it was read`);
+      await js(`document.querySelector('#banners [data-act="settings-seen"]').click()`);
+      await sleep(50);
+      if ((await note()) || !(await js(`__calls.includes("settings_trouble_seen")`))) out.push(`${kind}: 知道了 doesn't put it away`);
+    }
+  },
+
+  /** an install that stopped to ask: every place shows the question, passes the answer on with exactly what
+   *  it is for, and does the same install again; a no installs nothing */
+  async held(out) {
+    const sha = "ab".repeat(32);
+    const res = (id, kind) => ({ id, name: `NAME ${id}`, ok: false, verified: false, reboot: false, message: "NOT YET", checks: [], action: { kind, value: kind === "unsigned" ? "any" : sha, same_kind: "" } });
+    /** Clicks `sel`, answers the dialogs with `picks`, and gives each dialog's text and the installs after it. */
+    const run = async (sel, picks, wait) => js(`(async () => {
+      const said = [], from = __args.length;
+      document.querySelector(${JSON.stringify(sel)}).click();
+      for (const p of ${JSON.stringify(picks)}) {
+        if (!(await __until(() => document.querySelector(".modal"), 3000))) { said.push("no dialog"); break; }
+        said.push(document.querySelector(".modal").innerText);
+        document.querySelector('.modal [data-m="' + p + '"]').click();
+        await __until(() => !document.querySelector(".modal"));
+      }
+      ${wait ? `await __until(() => __args.slice(from).some(([c]) => c === "${wait}"), 3000);` : ""}
+      await new Promise((r) => setTimeout(r, 150));
+      return { said, did: __args.slice(from).filter(([c]) => /^(approve_install|update_apps|install_|catalog_install|armoury_repair|update_install)/.test(c)), left: document.querySelector(".modal")?.innerText ?? "" };
+    })()`);
+    const want = (what, r, words, did) => {
+      if (r.said.length !== words.length || !words.every((w, i) => r.said[i].includes(w))) out.push(`${what}: the dialogs say ${JSON.stringify(r.said)}`);
+      const got = r.did.map(([c, x]) => [c, x]);
+      if (JSON.stringify(got.map((x) => x[0])) !== JSON.stringify(did.map((x) => x[0])) || !did.every(([, x], i) => Object.entries(x).every(([k, v]) => JSON.stringify(got[i][1]?.[k]) === JSON.stringify(v)))) out.push(`${what}: did ${JSON.stringify(got)}`);
+      if (r.left) out.push(`${what}: a dialog is left open: ${r.left}`);
+    };
+    const ok = (id) => ({ id, name: id, ok: true, verified: true, reboot: false, message: "", checks: [] });
+
+    // software: a file nothing scanned, a program nobody signs
+    for (const [kind, words] of [["unscanned", "没有查过"], ["unsigned", "没有数字签名能说明"]]) {
+      const a = structuredClone(FINE);
+      a.scan_apps.updates = [{ ...structuredClone(FULL.scan_apps.updates[0]), id: "one", name: "one", ignored: false }];
+      a.update_apps = [res("one", kind)];
+      await open(a);
+      await go("apps");
+      await run('#main [data-act="update-apps"]', ["ok"], "update_apps");
+      await sleep(200);
+      const row = await js(`({ n: document.querySelectorAll('#main [data-act="item-allow"][data-kind="${kind}"]').length, text: document.querySelector('#main [data-act="item-allow"]')?.innerText, toast: [...document.querySelectorAll(".toast")].map((x) => x.className + x.innerText).join() })`);
+      if (!row.n || row.text !== "仍然安装") out.push(`apps, ${kind}: the button is ${JSON.stringify(row)}`);
+      want(`apps, ${kind}, no`, await run('#main [data-act="item-allow"]', ["cancel"]), [words], []);
+      await change(`(a) => { a.update_apps = [${JSON.stringify(ok("one"))}]; }`);
+      want(`apps, ${kind}`, await run('#main [data-act="item-allow"]', ["ok"], "update_apps"), [words], [["approve_install", { kind, id: "one", value: kind === "unsigned" ? "any" : sha }], ["update_apps", { ids: ["one"] }]]);
+    }
+
+    // drivers: the one that waited goes in alone, without the question before every driver install, and
+    // the other results stay
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", instead: "", devices: [{ instance: id, name: id, current: "1.0" }] });
+    const a = structuredClone(FINE);
+    a.scan_drivers.gpus = [{ ...structuredClone(FULL.scan_drivers.gpus[0]), vendor: "nvidia", update_available: true }];
+    a.scan_catalog_drivers.drivers = [cat("one")];
+    a.install_drivers = { confirm: null, restore_point: "", results: [res("nvidia", "unscanned"), res("one", "unscanned")] };
+    await open(a);
+    await go("drivers");
+    await run('#main [data-act="install-drivers"]', ["ok"], "install_drivers");
+    await sleep(200);
+    if (!(await js(`[...document.querySelectorAll(".toast")].some((x) => x.innerText.includes("2 个等你决定") && !x.classList.contains("bad"))`))) out.push("drivers: the message doesn't say that two are waiting");
+    for (const [id, args] of [["nvidia", { nvidia: true, catalog: [], ids: [] }], ["one", { nvidia: false, catalog: ["one"], ids: [] }]]) {
+      await change(`(a) => { a.install_drivers.results = [${JSON.stringify(ok(id))}]; }`);
+      want(`drivers, ${id}`, await run(`#main [data-act="item-allow"][data-id="${id}"]`, ["ok"], "install_drivers"), ["没有查过"], [["approve_install", { kind: "unscanned", id, value: sha }], ["install_drivers", args]]);
+      await sleep(150);
+    }
+    if ((await js(`document.querySelectorAll("#main .status.ok").length`)) < 2) out.push("drivers: the result of the first one is gone after the second");
+
+    // a repair's package from Microsoft's catalog
+    const w = structuredClone(FINE);
+    const f = structuredClone(FULL.wu_history.failing[0]);
+    Object.assign(f, { kb: "KB5000001", title: "TITLE", store_app: false, driver: false, device: null, restart_pending: false });
+    f.explain.family = "store";
+    w.wu_history.failing = [f];
+    w.wu_fix = { confirm: null, restore_point: "", results: [{ ...res("KB5000001", "unscanned"), name: "TITLE" }] };
+    w.catalog_install = { confirm: null, restore_point: "", results: [ok("KB5000001")] };
+    await open(w);
+    await go("winupdate");
+    await run('#main [data-act="wu-fix"]', ["ok"], "wu_fix");
+    await js(`__until(() => document.querySelector('#main [data-act="fix-allow"]'))`);
+    want("winupdate", await run('#main [data-act="fix-allow"]', ["ok"], "catalog_install"), ["没有查过"], [["approve_install", { kind: "unscanned", id: "KB5000001", value: sha }], ["catalog_install", { kb: "KB5000001", title: "TITLE" }]]);
+    if (await js(`!!document.querySelector('#main [data-act="fix-allow"]')`)) out.push("winupdate: the question stays after the package went in");
+
+    // a command that answers with text only
+    const held = { kind: "unscanned", id: "Maker.Tool", value: sha };
+    const v = structuredClone(FINE);
+    v.scan_drivers.vendor_links = [{ ...structuredClone(FULL.scan_drivers.vendor_links[0]), tool: "intel-dsa", installed: false, can_install: true, can_open: false }];
+    v.held_install = held;
+    await open(v, { fail: ["install_vendor_tool"] });
+    await go("drivers");
+    want("a maker's tool", await run('#main [data-act="vendor-install"]', ["ok", "ok"], "approve_install"), ["Intel", "没有查过"], [["install_vendor_tool", {}], ["approve_install", held], ["install_vendor_tool", {}]]);
+    await open({ ...v, held_install: null }, { fail: ["install_vendor_tool"] });
+    await go("drivers");
+    want("a maker's tool that just failed", await run('#main [data-act="vendor-install"]', ["ok"], "install_vendor_tool"), ["Intel"], [["install_vendor_tool", {}]]);
+
+    // RigWise's own update
+    for (const why of ["", "WHY"]) {
+      const u = structuredClone(FINE);
+      u.update_status = { ...structuredClone(FULL.update_status), phase: "ready", version: "9.9.10", cannot_install: "", notes: "", unscanned: why };
+      u.update_install = null;
+      await open(u);
+      const r = await run('[data-act="update-install"]', ["ok"], "update_install");
+      if (r.said[0]?.includes("没查过病毒") !== !!why) out.push(`RigWise's own update (${why || "scanned"}): the dialog says ${r.said[0]}`);
+      if (JSON.stringify(r.did) !== JSON.stringify([["update_install", { unscannedOk: !!why }]])) out.push(`RigWise's own update: did ${JSON.stringify(r.did)}`);
+    }
+  },
+
   async debloat(out) {
     const app = (id, more = {}) => ({ id, name: `App ${id}`, what: "Sample", version: "1.0.0.0", size: 1048576, group: "go", opened: false, on: true, block: "", warn: "", admin: false, ...more });
     const a = structuredClone(FINE);
@@ -1096,6 +1268,111 @@ const CASES = {
 
   /** an SSD's own temperature sensors stand under its temperature, on the disk page and in the live
    *  monitor, with a word on which value counts; a drive without any shows only its temperature */
+  // 清空整块硬盘: only what can go is offered, the question says what is lost, and nothing goes without the tick
+  async wipe(out) {
+    const part = (kind, more = {}) => ({ kind, letter: "", label: "", fs: "", size: 104857600, used: null, top: [], more: 0, ...more });
+    const disk = (key, more = {}) => ({ key, number: 1, model: `Disk ${key}`, serial: `SN-${key}`, bus: "NVMe", removable: false, size: 512110190592, parts: [], block: "", programs: 0, thorough: "yes", ...more });
+    const a = structuredClone(FINE);
+    a.scan_wipe = [
+      disk("old", { programs: 2, parts: [part("efi"), part("reserved"), part("windows", { letter: "E:", label: "Old", fs: "NTFS", size: 5e11, used: 2e11, top: ["Users", "Windows"], more: 3 }), part("recovery")] }),
+      disk("usb", { number: 2, bus: "USB", removable: true, thorough: "not_nvme", parts: [part("data", { letter: "F:", fs: "", size: 6e10 })] }),
+      disk("mine", { number: 0, block: "SAMPLE REASON" }),
+    ];
+    a.wipe_disk = { ok: true, messages: ["SAMPLE DONE"] };
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const list = () => js(`(async () => { document.querySelector('#main [data-act="scan-wipe"]').click(); await __until(() => __calls.includes("scan_wipe") && !document.querySelector("#main .spin")); await new Promise((r) => setTimeout(r, 60)); })()`);
+    const ask = (key) => js(`(async () => { document.querySelector('#main [data-act="wipe-disk"][data-id="${key}"]').click(); await __until(() => document.querySelector(".modal"));
+      const m = document.querySelector(".modal"); return { s: m.innerText, focus: document.activeElement?.dataset.m, off: m.querySelector('[data-m="ok"]').disabled, picks: [...m.querySelectorAll("[data-pick]")].map((x) => (x.disabled ? "off" : x.checked ? "on" : "no")).join() }; })()`);
+    const pick = (i) => js(`document.querySelector('.modal [data-pick="${i}"]').click(); document.querySelector('.modal [data-m="ok"]').disabled`);
+    const answer = (m) => js(`(async () => { document.querySelector('.modal [data-m="${m}"]').click(); await new Promise((r) => setTimeout(r, 150)); })()`);
+    const sent = () => js(`__args.filter((x) => x[0] === "wipe_disk").map((x) => x[1])`);
+
+    await open(a);
+    await go("disks");
+    if (await js(`__calls.includes("scan_wipe")`)) out.push("the disks are looked through before the user asked for it");
+    await list();
+    const page = await text();
+    for (const s of ["Disk old", "装着一个 Windows", "有 2 个程序装在这块硬盘上", "Users、Windows 等 5 项", "Windows 读不出里面有什么", "SAMPLE REASON", "小分区一共占着"]) if (!page.includes(s)) out.push(`the page doesn't say: ${s}`);
+    const offered = await js(`[...document.querySelectorAll('#main [data-act="wipe-disk"]')].map((x) => x.dataset.id).join()`);
+    if (offered !== "old,usb") out.push(`offered: ${offered}`);
+
+    // the question: Cancel has the focus, 清空 waits for the tick that all of it may go
+    const q = await ask("old");
+    for (const s of ["Disk old", "全部 4 个分区", "E: Old", "Users、Windows 等 5 项", "找不回来", "有 2 个程序"]) if (!q.s.includes(s)) out.push(`the question doesn't say: ${s}`);
+    if (q.focus === "ok" || !q.off || q.picks !== "on,no,no") out.push(`the question starts with ${JSON.stringify({ ...q, s: "" })}`);
+    if (!(await pick(1))) out.push("清空 can be clicked without the tick that all of it may go");
+    if (await pick(2)) out.push("清空 stays off although everything is ticked");
+    if (!(await pick(2))) out.push("清空 stays on when the tick is taken away again");
+    await answer("cancel");
+    if ((await sent()).length) out.push("cancelled, but the backend was asked to wipe");
+
+    await ask("old");
+    await pick(0);
+    await pick(1);
+    await pick(2);
+    await answer("ok");
+    const usb = await ask("usb");
+    if (usb.picks !== "on,off,no") out.push(`a USB disk's question starts with ${usb.picks}`);
+    if (!usb.s.includes("exFAT")) out.push("the question doesn't say how a stick is formatted");
+    await pick(2);
+    await answer("ok");
+    const want = [{ key: "old", confirmed: true, destroy: true, volume: false }, { key: "usb", confirmed: true, destroy: false, volume: true }];
+    if (JSON.stringify(await sent()) !== JSON.stringify(want)) out.push(`the backend was sent ${JSON.stringify(await sent())}`);
+    if (!(await js(`__until(() => /SAMPLE DONE/.test(document.querySelector("#main").innerText) && __calls.filter((c) => c === "scan_wipe").length > 2)`))) out.push("the result isn't shown, or the list isn't read again");
+
+    // USB enclosures of one kind: the drive inside is named, and of two equal ones the serial number too
+    const box = { bus: "USB", model: "SAMPLE BOX", thorough: "not_nvme" };
+    await change(`(x) => { x.scan_wipe = ${JSON.stringify([disk("a", { ...box, inside: "Drive One" }), disk("b", { ...box, inside: "Drive Two" }), disk("c", { ...box, inside: "Drive Two" }), a.scan_wipe[1], a.scan_wipe[2]])}; }`);
+    await list();
+    if (!(await text()).includes("装在 USB 硬盘盒 SAMPLE BOX 里")) out.push("a USB enclosure isn't named beside the drive inside");
+    const [one, two] = [await ask("a"), (await answer("cancel"), await ask("b"))];
+    if (!one.s.includes("Drive One") || one.s.includes("SN-a")) out.push("the question for a drive in an enclosure is wrong");
+    if (!two.s.includes("Drive Two") || !two.s.includes("SN-b")) out.push("the question doesn't tell two equal drives apart");
+    await answer("cancel");
+
+    // refused, nothing to offer, no list, no administrator rights
+    await change(`(x) => { __fail.add("wipe_disk"); }`);
+    await ask("usb");
+    await pick(2);
+    await answer("ok");
+    if (!(await js(`__until(() => /没有清空：/.test(document.querySelector("#main").innerText))`))) out.push("a refusal isn't shown");
+    await change(`(x) => { x.scan_wipe = x.scan_wipe.slice(-1); }`);
+    await list();
+    if (!(await text()).includes("现在没有能清空的硬盘")) out.push("with only the system disk the page doesn't say how to connect another one");
+    await change(`(x) => { __fail.add("scan_wipe"); }`);
+    await list();
+    if (!(await text()).includes("scan_wipe failed") || (await js(`!!document.querySelector('#main [data-act="wipe-disk"]')`))) out.push("a list that couldn't be read isn't named");
+    await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
+    await go("disks");
+    await list();
+    if (!(await ask("old")).s.includes("需要管理员权限")) out.push("without administrator rights the question comes anyway");
+    await answer("cancel");
+    if ((await sent()).length) out.push("without administrator rights the backend was asked to wipe");
+
+    // long names and every language's words fit, on the page and in the question
+    a.scan_wipe[0].model = "Sample Long Model Name NVMe PCIe Gen5 x4 Solid State Drive 4096GB";
+    a.scan_wipe[0].parts[2].top = Array.from({ length: 8 }, (_, i) => `A folder with a long name ${i}`);
+    for (const lang of ["zh-CN", "de", "ru", "ja"]) {
+      await open(a, { lang });
+      for (const [width, height] of [[1240, 820], [900, 600]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await go("disks");
+        await list();
+        for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}: ${x}`);
+        await ask("old");
+        if (process.env.RIGWISE_SHOTS) for (const y of ["modal", "page"]) {
+          if (y === "page") { await answer("cancel"); await js(`document.querySelector('#main [data-act="scan-wipe"]').scrollIntoView()`); }
+          fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `wipe-${lang}-${width}-${y}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+          if (y === "page") await ask("old");
+        }
+        for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}, question: ${x}`);
+        if (await js(`(() => { const r = document.querySelector('.modal [data-m="ok"]').getBoundingClientRect(); return r.bottom > innerHeight || r.top < 0; })()`)) out.push(`${lang}@${width}: the question's buttons are out of sight`);
+        await answer("cancel");
+      }
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  },
+
   async drives(out) {
     for (const temps of [[{ n: 1, c: 76 }, { n: 3, c: 47 }], []]) {
       const a = structuredClone(FINE);
@@ -1817,11 +2094,12 @@ const CASES = {
   async layout(out) {
     const seen = new Map();
     for (const lang of layoutIn) {
-      await open(make.all(true), { lang });
-      for (const [width, height] of [[1240, 820], [900, 600]]) {
+      // the made-up answers hold the start back: that page first, then all the others
+      for (const guard of [true, false]) for (const [width, height] of [[1240, 820], [900, 600]]) {
+        if (width === 1240) await open(guard ? make.all(true) : { ...make.all(true), startup_held: null }, { lang });
         await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-        for (const p of VIEWS) {
-          await go(p);
+        for (const p of guard ? ["guard"] : VIEWS) {
+          if (!guard) await go(p);
           for (const x of await js(LAYOUT)) {
             const k = `${p}: ${x}`;
             seen.set(k, [...(seen.get(k) ?? []), `${lang}@${width}`]);

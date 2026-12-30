@@ -92,11 +92,16 @@ pub fn err_text(code: u32) -> String {
     tr!("{what}（{code}）", what, code)
 }
 
-struct Handle(isize);
+// Hold the crash marker until CloseHandle has returned, including failed loads,
+// short status queries, and private modules outside the shared cache.
+struct Handle {
+    raw: isize,
+    _active: ActiveRead,
+}
 
 impl Handle {
     fn h(&self) -> windows::Win32::Foundation::HANDLE {
-        windows::Win32::Foundation::HANDLE(self.0 as *mut _)
+        windows::Win32::Foundation::HANDLE(self.raw as *mut _)
     }
 }
 
@@ -111,6 +116,11 @@ impl Drop for Handle {
 fn open_device() -> Result<Handle, u32> {
     use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    // One gate for version, readiness, setup, cached and private module opens.
+    if !enabled() || !util::is_admin() {
+        return Err(5);
+    }
+    let active = ActiveRead::begin()?;
     let mut last = 2;
     for p in [r"\\?\GLOBALROOT\Device\PawnIO", r"\\.\PawnIO"] {
         let path = windows::core::HSTRING::from(p);
@@ -125,7 +135,7 @@ fn open_device() -> Result<Handle, u32> {
                 None,
             )
         } {
-            Ok(h) => return Ok(Handle(h.0 as isize)),
+            Ok(h) => return Ok(Handle { raw: h.0 as isize, _active: active }),
             Err(e) => last = last_code(&e),
         }
     }
@@ -202,7 +212,7 @@ static ENABLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0
 
 pub fn enabled() -> bool {
     use std::sync::atomic::Ordering;
-    if suspended().is_some() {
+    if suspended().is_some() || crate::startup_guard::holding() {
         return false;
     }
     match ENABLED.load(Ordering::Relaxed) {
@@ -249,7 +259,6 @@ pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
     })();
     match &r {
         Ok(_) => {
-            mark_active();
             util::log(&tr!("PawnIO：已加载 {m} 模块", m = kind.name()));
         }
         Err(c) if last_err != Some(*c) => util::log(&tr!("PawnIO 加载 {m} 失败：{e}", m = kind.name(), e = err_text(*c))),
@@ -270,7 +279,6 @@ pub fn module_own(kind: Mod) -> Result<Module, String> {
     let err = |c| tr!("{m} 模块：{e}", m = kind.name(), e = err_text(c));
     let h = open_device().map_err(err)?;
     ioctl(&h, IOCTL_LOAD, kind.blob(), &mut []).map_err(err)?;
-    mark_active();
     Ok(Module { h, lock: Mutex::new(()) })
 }
 
@@ -279,12 +287,11 @@ pub fn close_all() {
     if let Ok(mut g) = MODS.lock() {
         *g = None;
     }
-    clear_active();
 }
 
 // ------------------------------------------------------------------ crash guard
 //
-// While this process holds PawnIO modules, `ring0-active-<pid>.txt` sits in the data folder
+// Before the first device open and while this process holds any PawnIO handles, `ring0-active-<pid>.txt` sits in the data folder
 // (written through to disk, so it survives a hard reset). It is removed on a clean exit and whenever
 // the modules are closed. A leftover file at the next start means the app never got to clean up. If
 // Windows also restarted without a clean shutdown after the file was written (Kernel-Power 41 or
@@ -319,43 +326,69 @@ fn suspend_file() -> PathBuf {
     util::data_dir().join("ring0-suspended.txt")
 }
 
-fn boot_time() -> i64 {
+pub(crate) fn boot_time() -> i64 {
     chrono::Utc::now().timestamp() - (unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000) as i64
 }
 
 fn write_marker(since: i64, last: i64) -> std::io::Result<()> {
-    use std::io::Write;
     let pid = std::process::id();
     let text = format!("boot={}\nsince={since}\nlast={last}\npid={pid}\n", boot_time());
-    let mut f = std::fs::File::create(active_file(pid))?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()
+    util::write_atomic(&active_file(pid), text)
 }
 
-fn mark_active() {
-    use std::sync::atomic::Ordering;
-    if ACTIVE.swap(true, Ordering::SeqCst) {
-        return;
+const MARK_FAILED: u32 = 29; // ERROR_WRITE_FAULT
+static READERS: Mutex<usize> = Mutex::new(0);
+struct ActiveRead;
+
+impl ActiveRead {
+    fn begin() -> Result<Self, u32> {
+        // An atomic "started" flag alone lets a second thread reach the driver
+        // before the first thread has finished flushing the marker.
+        let mut readers = READERS.lock().unwrap_or_else(|e| e.into_inner());
+        if *readers == 0 {
+            mark_active().map_err(|e| {
+                util::log(&tr!("PawnIO：写安全标记失败：{e}", e));
+                MARK_FAILED
+            })?;
+        } else {
+            touch_active();
+        }
+        *readers += 1;
+        Ok(Self)
     }
-    // a live test cleans up too when it ends: the marker it left in the real data folder made the next
-    // start blame PawnIO if the PC crashed within minutes (`live_ring0_open` on the 9800X3D / X870E
-    // Taichi OCF, 2026-12-24; older live tests had no clean-up either). A crash still leaves it.
+}
+
+impl Drop for ActiveRead {
+    fn drop(&mut self) {
+        let mut readers = READERS.lock().unwrap_or_else(|e| e.into_inner());
+        *readers -= 1;
+        if *readers == 0 {
+            clear_active();
+        }
+    }
+}
+
+fn mark_active() -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
+    // Test binaries can leave modules cached until process exit. Register only once
+    // even if a process makes many short status queries.
     #[cfg(test)]
     {
+        static REGISTER: std::sync::Once = std::sync::Once::new();
         unsafe extern "C" {
             fn atexit(at_exit: extern "C" fn()) -> i32;
         }
         extern "C" fn at_exit() {
             clear_active();
         }
-        unsafe { atexit(at_exit) };
+        REGISTER.call_once(|| { unsafe { atexit(at_exit) }; });
     }
     let now = chrono::Utc::now().timestamp();
+    write_marker(now, now)?;
     SINCE.store(now, Ordering::SeqCst);
     LAST_TOUCH.store(now, Ordering::SeqCst);
-    if let Err(e) = write_marker(now, now) {
-        util::log(&tr!("PawnIO：写安全标记失败：{e}", e));
-    }
+    ACTIVE.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 /// A driver call is about to run: refresh `last` in the marker if it is a minute old.
@@ -381,6 +414,8 @@ fn clear_active() {
 /// Clean exit of the app: drop the modules and the marker.
 pub fn clean_exit() {
     close_all();
+    // The process is exiting. The sampler can still own references to cached handles.
+    clear_active();
 }
 
 fn set_suspended(reason: Option<String>) {
@@ -479,6 +514,12 @@ fn parse_event_time(xml: &str) -> Option<String> {
     Some(t.unwrap_or_default())
 }
 
+/// Is Windows still running since a marker was written? A PC that crashes right after signing in and
+/// restarts quickly has two boots within the clock's tolerance, so a marker older than this boot is stale.
+pub(crate) fn same_session(previous: Option<i64>, since: Option<i64>, boot: i64) -> bool {
+    previous.is_some_and(|b| b.abs_diff(boot) <= 120) && since.is_some_and(|s| s >= boot)
+}
+
 /// Run once at start, before anything touches PawnIO.
 pub fn startup_check() {
     if let Ok(t) = std::fs::read_to_string(suspend_file()) {
@@ -495,7 +536,7 @@ pub fn startup_check() {
         }
         let text = std::fs::read_to_string(e.path()).unwrap_or_default();
         let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.trim().parse::<i64>().ok());
-        let same_boot = field("boot").is_some_and(|b| (b - boot).abs() <= 120);
+        let same_boot = same_session(field("boot"), field("since"), boot);
         if same_boot && process_alive(pid) {
             continue; // another copy of the app is using the driver right now
         }
@@ -693,6 +734,31 @@ fn ver_num(v: &str) -> u32 {
     (p.first().copied().unwrap_or(0) << 16) | (p.get(1).copied().unwrap_or(0) << 8) | p.get(2).copied().unwrap_or(0)
 }
 
+/// Only the registry may be queried while the driver is off. In particular,
+/// IOCTL_VERSION during the hardware scan is itself a driver operation.
+fn probe_status(s: &mut Status, paused: bool, probe: impl FnOnce() -> Result<u32, u32>) {
+    let state = if paused {
+        "suspended"
+    } else if !s.installed {
+        "not_installed"
+    } else if !s.enabled {
+        "disabled"
+    } else if !s.admin {
+        "need_admin"
+    } else {
+        match probe() {
+            Ok(v) => {
+                s.driver_version = format!("{}.{}.{}", v >> 16, (v >> 8) & 0xFF, v & 0xFF);
+                if v < ver_num("2.1.0") { "old_version" } else { "ready" }
+            }
+            Err(5) => "need_admin",
+            Err(MARK_FAILED) => "error",
+            Err(_) => "stopped",
+        }
+    };
+    s.state = state.into();
+}
+
 pub fn status() -> Status {
     let mut s = Status { admin: util::is_admin(), enabled: enabled(), ..Default::default() };
     if let Some(k) = reg_uninstall() {
@@ -702,37 +768,14 @@ pub fn status() -> Status {
     } else if driver_service_exists() {
         s.installed = true;
     }
-    match open_device() {
-        Ok(h) => {
-            let mut out = [0u8; 4];
-            if ioctl(&h, IOCTL_VERSION, &[], &mut out).is_ok() {
-                let v = u32::from_le_bytes(out);
-                s.driver_version = format!("{}.{}.{}", v >> 16, (v >> 8) & 0xFF, v & 0xFF);
-                s.installed = true;
-            }
+    probe_status(&mut s, suspended().is_some() || crate::startup_guard::holding(), || {
+        let h = open_device()?;
+        let mut out = [0u8; 4];
+        if ioctl(&h, IOCTL_VERSION, &[], &mut out)? != out.len() {
+            return Err(13); // ERROR_INVALID_DATA
         }
-        Err(code) => {
-            s.state = if !s.installed {
-                "not_installed".into()
-            } else if code == 5 {
-                "need_admin".into()
-            } else {
-                "stopped".into()
-            };
-        }
-    }
-    if s.state.is_empty() {
-        let v = if s.driver_version.is_empty() { &s.version } else { &s.driver_version };
-        s.state = if suspended().is_some() {
-            "suspended".into()
-        } else if !s.enabled {
-            "disabled".into()
-        } else if ver_num(v) < ver_num("2.1.0") {
-            "old_version".into()
-        } else {
-            "ready".into()
-        };
-    }
+        Ok(u32::from_le_bytes(out))
+    });
     if s.state == "ready" {
         if let Ok(g) = MODS.lock() {
             if let Some(m) = g.as_ref() {
@@ -755,6 +798,7 @@ pub fn status() -> Status {
         "stopped" => tr!("PawnIO 已安装但没有运行，通常重启一次电脑就好；仍不行的话重新安装。"),
         "old_version" => tr!("PawnIO {v} 版本太旧，内置的模块需要 2.1 或更新的版本。请先在 Windows 设置 → 应用里卸载旧版，再点“下载并安装 PawnIO”。", v = s.version),
         "disabled" => tr!("PawnIO 已安装，但你在设置里关闭了底层驱动功能。"),
+        "error" => tr!("PawnIO：写安全标记失败：{e}", e = std::io::Error::from_raw_os_error(MARK_FAILED as i32)),
         "suspended" => format!(
             "{}\n{}",
             suspended().unwrap_or_default(),
@@ -909,6 +953,12 @@ fn run_elevated(exe: &Path, args: &[&str]) -> Result<i32, String> {
 pub fn install(rep: &Reporter) -> Result<String, String> {
     let item = "pawnio";
     let st = status();
+    if matches!(st.state.as_str(), "suspended" | "error") {
+        return Err(st.message);
+    }
+    if !st.enabled {
+        return Err(tr!("已在设置里关闭底层驱动功能"));
+    }
     if st.state == "ready" {
         return Ok(tr!("PawnIO {v} 已经装好了", v = st.driver_version));
     }
@@ -1186,6 +1236,43 @@ mod tests {
     }
 
     #[test]
+    fn status_does_not_touch_a_blocked_driver() {
+        for (installed, enabled, paused, admin, want) in [
+            (true, false, true, true, "suspended"),
+            (true, true, true, true, "suspended"),
+            (true, false, false, true, "disabled"),
+            (false, true, false, true, "not_installed"),
+            (true, true, false, false, "need_admin"),
+        ] {
+            let mut s = super::Status { installed, enabled, admin, ..Default::default() };
+            super::probe_status(&mut s, paused, || panic!("unexpected PawnIO open"));
+            assert_eq!(s.state, want);
+            assert!(s.driver_version.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failed_probe_is_never_ready() {
+        let mut s = super::Status { installed: true, enabled: true, admin: true, ..Default::default() };
+        for (result, want) in [
+            (Err(super::MARK_FAILED), "error"), (Err(5), "need_admin"), (Err(2), "stopped"),
+            (Ok(0x020000), "old_version"), (Ok(0x020200), "ready"),
+        ] {
+            super::probe_status(&mut s, false, || result);
+            assert_eq!(s.state, want);
+        }
+        assert_eq!(s.driver_version, "2.2.0");
+    }
+
+    #[test]
+    fn fast_reboot_is_not_the_same_session() {
+        assert!(!super::same_session(Some(1000), Some(1020), 1060));
+        assert!(!super::same_session(Some(i64::MIN), Some(1200), 1060));
+        assert!(!super::same_session(Some(1000), None, 1060));
+        assert!(super::same_session(Some(1000), Some(1200), 1001));
+    }
+
+    #[test]
     fn codes() {
         // CTL_CODE(41394, fn, METHOD_BUFFERED, FILE_ANY_ACCESS)
         let ctl = |f: u32| (41394u32 << 16) | (f << 2);
@@ -1226,8 +1313,20 @@ mod tests {
     #[test]
     #[ignore]
     fn marks_itself_active() {
-        super::mark_active();
-        println!("marked {}", super::active_file(std::process::id()).exists());
+        // No real device. Failure to persist a marker must fail the first read.
+        let path = super::active_file(std::process::id());
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(super::ActiveRead::begin().err(), Some(super::MARK_FAILED));
+        std::fs::remove_dir(&path).unwrap();
+        let first = super::ActiveRead::begin().unwrap();
+        let second = super::ActiveRead::begin().unwrap();
+        assert!(path.is_file());
+        drop(first);
+        assert!(path.is_file());
+        drop(second);
+        assert!(!path.exists());
+        std::mem::forget(super::ActiveRead::begin().unwrap());
+        println!("marked {}", path.exists());
     }
 
     /// … and is run here on its own, with a data folder of its own.
@@ -1241,7 +1340,7 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        assert!(text.contains("marked true"), "{text}");
+        assert!(out.status.success() && text.contains("marked true"), "{text} {}", String::from_utf8_lossy(&out.stderr));
         let left: Vec<_> = std::fs::read_dir(dir.join("RigWise")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("ring0-active-")).collect();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(left.is_empty(), "{left:?}");

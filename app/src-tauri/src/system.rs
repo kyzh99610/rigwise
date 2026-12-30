@@ -8,7 +8,7 @@ use wmi::{Variant, WMIConnection};
 
 use crate::util::{self, data_dir, fmt_size, log};
 
-type Row = HashMap<String, Variant>;
+pub(crate) type Row = HashMap<String, Variant>;
 
 pub fn var_str(v: Option<&Variant>) -> String {
     match v {
@@ -213,7 +213,23 @@ pub fn gpus_numbered(w: &WMIConnection) -> Vec<Gpu> {
     let bus: Vec<Option<u32>> = list.iter().map(|g| crate::pcie::bus_number(&g.pnp)).collect();
     let names: Vec<String> = list.iter().map(|g| g.name.clone()).collect();
     let numbered = crate::hw::number_twins(&names.iter().cloned().zip(bus.iter().copied()).collect::<Vec<_>>());
-    twin_order(&names, &bus).into_iter().map(|i| Gpu { name: numbered[i].clone(), ..list[i].clone() }).collect()
+    let mut out: Vec<Gpu> = twin_order(&names, &bus).into_iter().map(|i| Gpu { name: numbered[i].clone(), ..list[i].clone() }).collect();
+    // the cards first, programs' virtual displays below them
+    out.sort_by_key(|g| virtual_card(&g.pnp));
+    out
+}
+
+/// A program's virtual display (MuMu, ToDesk, Parsec …), by its PnP id: made up, not plugged in. Windows' own
+/// basic display driver is `ROOT\` too and stands for a real card.
+fn virtual_card(pnp: &str) -> bool {
+    let p = pnp.to_ascii_uppercase();
+    (p.starts_with(r"ROOT\") || p.starts_with(r"SWD\")) && !p.starts_with(r"ROOT\BASICDISPLAY")
+}
+
+/// The cards for the overview: without virtual displays, unless there is nothing else (a virtual PC).
+fn real_cards(list: Vec<Gpu>) -> Vec<Gpu> {
+    let any = list.iter().any(|g| !virtual_card(&g.pnp));
+    list.into_iter().filter(|g| !any || !virtual_card(&g.pnp)).collect()
 }
 
 /// Display order: Windows' order, except that cards sharing a name stand where the first of them
@@ -874,7 +890,7 @@ pub fn system_info() -> Result<SystemInfo, String> {
         memory: fmt_size(mem),
         board: format!("{} {}", g(&bb, "Manufacturer"), g(&bb, "Product")).trim().to_string(),
         bios: format!("{} {}", g(&bios, "Manufacturer"), g(&bios, "SMBIOSBIOSVersion")).trim().to_string(),
-        gpus: gpus_numbered(&w),
+        gpus: real_cards(gpus_numbered(&w)),
         problems_unread: problems.is_err(),
         problem_devices: problems.unwrap_or_default(),
         is_admin: util::is_admin(),
@@ -1305,6 +1321,18 @@ pub fn enable_system_restore() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// One card and two programs' virtual displays, as on a 5800X3D PC with MuMu and ToDesk (2026-12-28).
+    #[test]
+    fn virtual_displays_are_no_cards() {
+        let g = |name: &str, pnp: &str| Gpu { name: name.into(), vendor: "other".into(), device_id: String::new(), pnp: pnp.into(), driver_version: String::new(), friendly_version: String::new(), driver_date: String::new() };
+        let names = |l: Vec<Gpu>| l.into_iter().map(|g| g.name).collect::<Vec<_>>();
+        let virt = [g("MuMu Virtual Display Adapter", r"ROOT\DISPLAY\0000"), g("Todesk Virtual Display Adapter", r"SWD\Sample\1")];
+        let card = g("NVIDIA GeForce RTX 4070 Ti", r"PCI\VEN_10DE&DEV_2782&SUBSYS_1&REV_A1\4&1");
+        assert_eq!(names(real_cards(vec![virt[0].clone(), virt[1].clone(), card])), ["NVIDIA GeForce RTX 4070 Ti"]);
+        assert_eq!(names(real_cards(virt.to_vec())).len(), 2, "nothing else: they are shown");
+        assert!(!virtual_card(r"ROOT\BasicDisplay\0000") && !virtual_card(r"USB\VID_17E9&PID_6000\1") && !virtual_card(r"ACPI\QCOM0C36\0"));
+    }
+
     #[test]
     fn waits_for_windows_own_install() {
         use super::{wait_while, Wait};

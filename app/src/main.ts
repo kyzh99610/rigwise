@@ -44,7 +44,7 @@ type RelaunchApp = { id: string; name: string; running: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string; offline?: boolean };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean; gone?: boolean };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace" | "unscanned" | "unsigned"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean; gone?: boolean };
 /** A running program of the old version that kept an update out, or one the installer opened by itself (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string; loader?: boolean };
 /** A startup item an update or uninstall switched on (startup.rs `Switched`); again: it was off before. */
@@ -152,6 +152,10 @@ type Orphans = {
 type ArmouryCrash = { name: string; count: number; last: string; known: boolean; dotnet: boolean; active: boolean };
 type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; connected: boolean; lights: boolean; message: string };
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
+/** What a command that stopped to ask waits for (trust.rs `Held`). */
+type Held = { kind: string; id: string; value: string };
+/** the settings file was broken or couldn't be opened (settings.rs) */
+type SettingsTrouble = { kind: "restored" | "reset" | "unread" | "unread_reset"; why: string };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
@@ -199,6 +203,12 @@ type Disk = {
 };
 /** The maker's firmware tools a drive still needs, in order (ssdfw.rs); no steps: it has the newest listed. */
 type FwGuide = { model: string; newest: string; steps: { from: string; to: string; row: string; date: string; url: string }[]; checked: string };
+type WipePart = { kind: "efi" | "reserved" | "recovery" | "windows" | "data" | "linux" | "other"; letter: string; label: string; fs: string; size: number; used: number | null; top: string[]; more: number };
+type WipeDisk = {
+  key: string; number: number; model: string; inside: string; serial: string; bus: string; removable: boolean; size: number; parts: WipePart[]; block: string; programs: number;
+  thorough: "yes" | "not_nvme" | "no_command" | "old_windows";
+};
+type Wiped = { ok: boolean; messages: string[] };
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string; error?: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
@@ -208,6 +218,8 @@ type Settings = {
 type UpdateStatus = {
   current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
   version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
+  /** with a download ready: why no antivirus looked at it, "" = one did */
+  unscanned: string;
   /** a check runs now (with a download ready, `phase` stays "ready" meanwhile) */
   checking?: boolean;
 };
@@ -258,15 +270,20 @@ type StartupOutcome = { confirm: string | null; restore_point: string; results: 
 type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string; stopping?: boolean };
 
 // ------------------------------------------------------------------ state
+interface Guard { when: string; stop: string; unsure: boolean; version: string; steps: string[]; again: boolean; manual: boolean }
+
 const S = {
   page: "home" as Page,
   sys: null as SysInfo | null, sysErr: "", admin: false,
   settings: null as Settings | null, settingsErr: "",
+  settingsTrouble: null as SettingsTrouble | null,
   /** as last read from the file or written to it: tells what was changed in this window */
   settingsFile: null as Settings | null,
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
+  /** this start reads nothing by itself: the PC went down after the last one */
+  guard: null as Guard | null,
   crash: null as CrashFiles | null, crashErr: "",
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
@@ -306,9 +323,12 @@ const S = {
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
   fixStatus: {} as Record<string, Status>, fixLog: [] as string[], fixTitle: "",
+  /** a Windows update's package that waits for an answer: no antivirus could look at it */
+  fixHeld: null as (Held & { title: string }) | null,
   codeQuery: "", codeResult: null as ErrInfo | null, codeMissing: false,
 
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
+  wipe: null as WipeDisk[] | null, wipeLoading: false, wipeErr: "", wiped: null as Wiped | null,
 
   repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[], repFrom: "repair" as Page,
 
@@ -644,28 +664,31 @@ async function openVendorTool(tool: string) {
   }
 }
 
-async function installVendorTool(tool: string) {
-  const r = await modal({
+async function installVendorTool(tool: string, again = false) {
+  const r = again ? "ok" : await modal({
     title: t("安装 Intel 驱动与支持助理"),
     body: t("Intel 驱动与支持助理（DSA）是 Intel 官方的免费工具：扫描这台电脑上的 Intel 硬件（芯片组、核显、无线网卡、蓝牙等），列出 Intel 官网上更新的驱动，由你决定装哪个。它会在后台运行一个服务来检查更新。\n\n机灵会从 winget 官方源下载它，核对哈希、确认是 Intel 的数字签名、用 Defender 扫描，然后安装（需要管理员权限）。"),
     ok: t("安装"),
   });
   if (r !== "ok") return;
   startJob("drivers", t("安装 Intel 驱动与支持助理"), null, []);
+  let failed = false;
   try {
     toast(await invoke<string>("install_vendor_tool", { tool }), "ok");
   } catch (e) {
+    failed = true;
     toast(errText(e), "bad");
   } finally {
     await endJob();
     void scanDrivers(true);
   }
+  if (failed && !again) await askHeld(t("Intel 驱动与支持助理"), () => installVendorTool(tool, true));
 }
 
 /** "等你决定" with the button that approves an update the safety checks held back. */
 function allowHtml(id: string, act: NonNullable<ItemResult["action"]>) {
   return `<span class="status warn">${esc(t("等你决定"))}</span>
-       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : act.kind === "replace" ? t("卸载旧版并装上新版") : t("现在就装"))}</button>${
+       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "replace" ? t("卸载旧版并装上新版") : act.kind === "wait" ? t("现在就装") : t("仍然安装"))}</button>${
          act.kind === "replace" && act.same_kind
            ? `<button class="btn sm" style="margin-top:6px" data-act="item-pin" data-id="${esc(id)}" data-value="${esc(act.same_kind)}">${esc(t("先更新到 {v}", { v: act.same_kind }))}</button>`
            : ""}`;
@@ -677,7 +700,7 @@ const heldAction = (id: string) => S.appResults.find((x) => x.id === id && x.act
  *  so after a rescan offers a newer one the old approval would not cover it. */
 const heldFor = (u: AppUpdate) => {
   const a = heldAction(u.id);
-  return a && (a.kind === "signer" || a.value === u.available) ? a : undefined;
+  return a && (a.kind === "signer" || a.kind === "unscanned" || a.kind === "unsigned" || a.value === u.available) ? a : undefined;
 };
 
 /** `live`: the item is queued or being installed again right now (shown instead of the old outcome). */
@@ -744,7 +767,7 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "", act?: { label: string;
 
 /** `countdown`: the body is `countdown.body(n)`, n counting down once a second from the moment the
  *  dialog shows (not while it waits behind another one); at 0 it answers "extra". */
-type Pick_ = { label: string; desc: string; on: boolean; off?: boolean };
+type Pick_ = { label: string; desc: string; on: boolean; off?: boolean; must?: boolean };
 type ModalOpts = {
   title: string;
   body: string;
@@ -757,7 +780,8 @@ type ModalOpts = {
   pre?: string;
   /** `pre` breaks long lines instead of scrolling sideways */
   wrap?: boolean;
-  /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked */
+  /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked, or
+   *  every one that is a `must` */
   picks?: Pick_[];
   wide?: boolean;
 };
@@ -779,16 +803,19 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
     const before = document.activeElement as HTMLElement | null;
     root.innerHTML = `<div class="modal-bg"><div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
       ${o.pre !== undefined ? `<pre class="out modal-pre${o.wrap ? " wrap" : ""}" tabindex="0">${esc(o.pre)}</pre>` : ""}
-      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
+      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}${x.must ? " must" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
     const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-m]")];
     const okButton = buttons.find((b) => b.dataset.m === "ok");
     const boxes = [...root.querySelectorAll<HTMLInputElement>("[data-pick]")];
+    const must = o.picks?.filter((x) => x.must) ?? [];
+    const ready = () => must.length ? must.every((x) => x.on) : boxes.some((x) => x.checked);
+    if (okButton && must.length) okButton.disabled = !ready();
     boxes.forEach((b) => b.addEventListener("change", () => {
       o.picks![Number(b.dataset.pick)].on = b.checked;
-      if (okButton) okButton.disabled = !boxes.some((x) => x.checked);
+      if (okButton) okButton.disabled = !ready();
     }));
     let left = o.countdown?.secs ?? 0;
     const body = root.querySelector<HTMLElement>(".body");
@@ -1255,7 +1282,7 @@ async function cleanLights() {
   void refreshReboot();
 }
 
-async function runArmouryRepair(what: string, items: { id: string; name: string }[]) {
+async function runArmouryRepair(what: string, items: { id: string; name: string }[], again = false) {
   const ids = items.map((l) => l.id);
   S.armouryResults = [];
   const out = await callWithRestore(
@@ -1271,6 +1298,7 @@ async function runArmouryRepair(what: string, items: { id: string; name: string 
   }
   await loadArmoury();
   void refreshReboot();
+  if (!again && out?.results.some((x) => !x.ok)) await askHeld(what, () => runArmouryRepair(what, items, true));
 }
 
 /** "14:05" (24-hour clock, read the same way in every language). */
@@ -1305,6 +1333,43 @@ const checkedAt = (at: number, loading: boolean) =>
  *  full scan is older than this, it scans again by itself (scans only read). Not while something runs,
  *  and not while the startup page has changes the user hasn't applied yet. */
 const STALE_MS = 6 * 3600 * 1000;
+/** Shown in place of every page but 设置 after a start that ended in a blue screen or a freeze: nothing is
+ *  read and nothing scanned until the user says so. */
+function pageGuard(g: Guard) {
+  const version = g.version || t("（版本不明）");
+  const what = g.manual ? t("这次是用安全模式（--safe-mode）打开的。")
+    : g.unsure ? t("上次打开机灵 {version} 之后电脑重启过，但 Windows 的记录读不出来，不知道是不是正常关机。", { version })
+    : g.stop ? t("上次打开机灵 {version} 之后不久，Windows 蓝屏了：{stop}（{when}）。", { version, stop: g.stop, when: g.when })
+    : t("上次打开机灵 {version} 之后不久，电脑死机、断电或者被强制关机了（{when}）。", { version, when: g.when });
+  const steps = g.steps.slice(-4);
+  return `<h1>${esc(g.manual ? t("安全模式") : t("上次打开机灵后，电脑没有正常关机"))}</h1>
+  <div class="panel guard">
+    <p>${esc(what)}</p>
+    <p><b>${esc(t("所以这次机灵先不读取硬件，也没有开始扫描。"))}</b></p>
+    ${g.again ? `<p>${esc(t("那一次机灵也没有读取硬件，所以原因多半不是机灵读取硬件，更可能是别的驱动或硬件。"))}</p>` : ""}
+    ${steps.length ? `<p class="meta">${esc(t("出事之前最后开始的几步：{steps}。蓝屏常常晚几秒才出现，所以这只是线索，不一定就是原因。", { steps: steps.join(t("、")) }))}</p>` : ""}
+    <p class="meta">${esc(t("建议先看看机灵有没有新版本，再点“照常检查”。万一电脑又蓝屏，下次打开还是会先停在这里。"))}</p>
+    <div class="toolbar"><button class="btn primary" data-act="guard-go">${esc(t("照常检查"))}</button>
+      <button class="btn" data-act="settings-at" data-id="set-about">${esc(t("看看有没有新版本"))}</button>
+      <button class="btn" data-act="open-folder" data-id="logs">${esc(t("打开日志文件夹"))}</button></div>
+  </div>`;
+}
+
+async function guardGo() {
+  if (!S.guard) return;
+  try {
+    await invoke("startup_go_on");
+  } catch (e) {
+    toast(errText(e), "bad");
+    return;
+  }
+  S.guard = null;
+  S.r0 = null;
+  scanAll();
+  void loadSys();
+  goPage(S.page);
+}
+
 function rescanIfStale() {
   if (!S.scannedAt || Date.now() - S.scannedAt < STALE_MS || S.busy || stPending().length) return;
   if (S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading) return;
@@ -1409,6 +1474,24 @@ async function scanDisks(after = false) {
     S.disksLoading = false;
     if (S.disksAgain) { S.disksAgain = false; void scanDisks(); }
     else render();
+  }
+}
+
+/** 清空整块硬盘: every disk with what is on it. Only on a click: it wakes disks that sleep. */
+async function scanWipe() {
+  if (S.wipeLoading) return;
+  S.wipeLoading = true;
+  S.wipeErr = "";
+  render();
+  try {
+    S.wipe = await invoke<WipeDisk[]>("scan_wipe");
+  } catch (e) {
+    // no list is better than one that may be wrong by now
+    S.wipe = null;
+    S.wipeErr = errText(e);
+  } finally {
+    S.wipeLoading = false;
+    render();
   }
 }
 
@@ -1878,30 +1961,65 @@ function bareName(name: string, id: string) {
 
 async function allowHeldUpdate(id: string, kind: string, value: string) {
   if (kind === "replace") return replaceApp(id);
-  const name = S.appResults.find((x) => x.id === id)?.name ?? S.apps?.updates.find((x) => x.id === id)?.name ?? id;
-  const body = kind === "signer"
-    ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
-    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
-  const r = await modal({ title: kind === "signer" ? t("仍然安装？") : t("现在就装？"), body, ok: kind === "signer" ? t("仍然安装") : t("现在就装") });
-  if (r !== "ok") return;
-  try {
-    await invoke("approve_install", { kind, id, value });
-  } catch (e) {
-    return toast(errText(e), "bad");
-  }
+  const drv = S.drvResults.find((x) => x.id === id && x.action);
+  const name = (drv ?? S.appResults.find((x) => x.id === id))?.name ?? S.apps?.updates.find((x) => x.id === id)?.name ?? id;
+  if (!(await approveHeld({ kind, id, value }, name))) return;
+  if (drv) return void installDriverAgain(id);
+  if (kind === "unscanned" && replaceHeld.has(id)) return replaceApp(id, true);
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   if ((await confirmInUse([u]))?.length) await runAppUpdates([u], true);
 }
 
+/** Programs whose 卸载旧版并装上新版 stopped before it began, because nothing had scanned the new installer. */
+const replaceHeld = new Set<string>();
+
+/** Install the driver whose package waited for an answer; its row keeps the others' results. */
+async function installDriverAgain(id: string) {
+  const nv = nvUpdate();
+  const intel = S.drv?.intel_offers?.find((o) => `intel:${o.package_id}` === id && o.can_install)?.instance;
+  const amd = S.drv?.amd_offers?.find((o) => o.id === id && o.can_install)?.id;
+  if (id === "nvidia" && nv) return installDrivers(undefined, undefined, new Set([nvKey(nv)]), true);
+  if (intel ?? amd) return installDrivers(undefined, intel ?? amd, new Set(), true);
+  if (S.cat?.drivers.some((x) => x.guid === id)) return installDrivers(id, undefined, new Set(), true);
+  toast(t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), "bad");
+}
+
+/** A command that answers with text only failed: when it stopped to ask (trust.rs `Held`), ask, then do
+ *  it again. */
+async function askHeld(name: string, again: () => Promise<unknown>) {
+  const h = await invoke<Held | null>("held_install").catch(() => null);
+  if (h && (await approveHeld(h, name))) await again();
+}
+
+/** Say what is missing and ask; true = the user wants it anyway, and the backend knows. */
+async function approveHeld({ kind, id, value }: Held, name: string) {
+  const body = kind === "unscanned"
+    ? t("没有查过 {name} 的安装包有没有病毒：Defender 没能扫描它，机灵也没看到有别的杀毒软件在保护这台电脑。\n\n确认后机灵会先再扫描一次，还是扫不了就直接安装。其他检查照常进行，只放行这一个安装包。", { name: bareName(name, id) })
+    : kind === "unsigned"
+    ? t("{name} 的安装包没有数字签名能说明是谁做的，已装的版本也没有签名可以比对。\n\n机灵只知道它和 winget 官方清单登记的是同一个文件；要是它的官网被人动了手脚，这一项查不出来。不少免费的小软件一直没有签名，所以不一定有问题。\n\n确认后，以后更新 {name} 不再为这个问你，其他检查照常进行。", { name: bareName(name, id) })
+    : kind === "signer"
+    ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
+    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
+  const r = await modal({ title: kind === "wait" ? t("现在就装？") : t("仍然安装？"), body, ok: kind === "wait" ? t("现在就装") : t("仍然安装") });
+  if (r !== "ok") return false;
+  try {
+    await invoke("approve_install", { kind, id, value });
+    return true;
+  } catch (e) {
+    toast(errText(e), "bad");
+    return false;
+  }
+}
+
 /** 卸载旧版并装上新版: the new version comes in another kind of installer, which winget won't put
  *  over the old one (apps.rs `replace`). */
-async function replaceApp(id: string) {
+async function replaceApp(id: string, again = false) {
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   if (!S.admin) return askAdmin(t("卸载旧版并装上新版"));
   const name = bareName(u.name, id);
-  const r = await modal({
+  const r = again ? "ok" : await modal({
     title: t("卸载旧版并装上新版？"),
     body: t("{name} {v} 换成了另一种安装包，没法在旧版 {old} 上直接升级。机灵会：\n\n1. 先下载 {v}，做完全部检查（官方哈希、和已装版本同一个厂商的数字签名、病毒扫描）；\n2. 都通过后，打开旧版自己的卸载程序：请在它的窗口里按提示卸载（设置一般会保留，有的卸载程序会问你）；\n3. 旧版卸掉以后，装上新版。\n\n旧版没卸掉（取消了或失败了）就不装新版，旧版照常能用。请先关掉 {name}，保存好工作。", { name, v: u.available, old: u.installed }),
     ok: t("卸载旧版并装上新版"),
@@ -1911,7 +2029,9 @@ async function replaceApp(id: string) {
   try {
     const res = await invoke<ItemResult>("replace_app", { id });
     S.appResults = [...S.appResults.filter((x) => x.id !== id), res];
-    toast(res.message, res.ok ? (res.verified ? "ok" : "") : "bad");
+    if (res.action) replaceHeld.add(id);
+    else replaceHeld.delete(id);
+    toast(res.message, res.action || (res.ok && !res.verified) ? "" : res.ok ? "ok" : "bad");
   } catch (e) {
     if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载旧版并装上新版"));
     else toast(errText(e), "bad");
@@ -2060,7 +2180,7 @@ function twins(list: string[], mark = (x: string, n: number) => `${x} ×${n}`): 
  *  maker's package of a row on the Intel / AMD card (Intel: a device id, with every device the
  *  package covers; AMD: "amd:chipset"). `asked`: exactly these were agreed to in 一起处理's dialog
  *  (`driverPicks`), so nothing is asked again and nothing a rescan ticked since is added. */
-async function installDrivers(only?: string, vendorId?: string, asked?: Set<string>): Promise<Said> {
+async function installDrivers(only?: string, vendorId?: string, asked?: Set<string>, merge = false): Promise<Said> {
   if (!S.drv) return;
   const single = !!(only || vendorId);
   const list = single ? [] : S.drv.wu_drivers.filter((d) => (asked ? asked.has(d.id) : S.drvSel.has(d.id)));
@@ -2140,7 +2260,7 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
     const gone = out.confirm ? [] : all.filter((id) => !got.has(id));
     out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[], gone: true })));
     namedByScan(out.results, names);
-    S.drvResults = out.results;
+    S.drvResults = merge ? [...S.drvResults.filter((x) => !out.results.some((y) => y.id === x.id)), ...out.results] : out.results;
     S.drvNote = out.restore_point;
     // installed catalog drivers leave the list and the device cards now, not after the rescan
     const done = new Set(out.results.filter((x) => x.ok).map((x) => x.id));
@@ -2148,8 +2268,9 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
     for (const g of done) S.catSel.delete(g);
     const c = resultCounts(out.results);
     const ok = out.results.filter((x) => x.ok).length;
-    said = { text: countsThen(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
-    toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
+    const head = c.held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", c) : t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed });
+    said = { text: countsThen(head, c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
+    toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone || c.held ? "" : "ok");
     void scanDrivers(true);
     refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
@@ -2564,7 +2685,8 @@ function showFixResult(title: string, out: InstallOutcome | null) {
   S.fixTitle = title;
   S.fixLog = r ? [r.message, ...r.checks] : [];
   if (out.restore_point) S.fixLog.unshift(`✔ ${out.restore_point}`);
-  if (r) toast(r.ok ? r.message : t("没修好，详情见页面上方"), r.ok ? "ok" : "bad");
+  S.fixHeld = r?.action ? { kind: r.action.kind, value: r.action.value, id: r.id, title: r.name } : null;
+  if (r) toast(r.ok || r.action ? r.message : t("没修好，详情见页面上方"), r.ok ? "ok" : r.action ? "" : "bad");
 }
 
 async function wuFix(f: Failing) {
@@ -2592,10 +2714,10 @@ async function wuFix(f: Failing) {
   refreshJunk();
 }
 
-async function catalogInstall(kb: string, title: string) {
+async function catalogInstall(kb: string, title: string, again = false) {
   if (!kb) return toast(t("需要 KB 编号才能从微软目录下载：在查询框里错误代码后面加上 KB 编号（例如 0x800f081f KB5143899）再查一次"));
   if (!S.admin) return askAdmin(t("安装更新"));
-  const r = await modal({
+  const r = again ? "ok" : await modal({
     title: t("从微软官方目录安装 {kb}", { kb }),
     body: t("会从 catalog.update.microsoft.com（微软官方更新目录）下载这个更新的完整安装包，核对文件哈希和微软数字签名，再用 DISM 安装。\n\n适合 Windows 更新反复失败的时候用。安装包可能有好几 GB，安装要 10–40 分钟。"),
     ok: t("开始"),
@@ -2612,6 +2734,12 @@ async function catalogInstall(kb: string, title: string) {
   void scanWu(true);
   void scanDrivers(true); // it holds the list of updates on offer
   refreshJunk();
+}
+
+/** 仍然安装 below a repair whose package no antivirus could look at. */
+async function allowFix() {
+  const h = S.fixHeld;
+  if (h && (await approveHeld(h, h.id))) await catalogInstall(h.id, h.title, true);
 }
 
 // title/body are translated where shown
@@ -2633,6 +2761,7 @@ async function wuAction(action: string) {
   startJob("wufix", title, null, []);
   try {
     const checks = await invoke<string[]>("wu_action", { action });
+    S.fixHeld = null;
     S.fixTitle = title;
     S.fixLog = checks;
     toast(t("{what}完成", { what: title }), "ok");
@@ -2863,6 +2992,96 @@ async function runRepair(tool: string): Promise<boolean> {
   return true;
 }
 
+const wipeName = (d: WipeDisk) => d.inside || d.model || t("未知硬盘");
+const PART_KIND: Record<WipePart["kind"], string> = {
+  efi: tk("启动分区"), reserved: tk("保留分区"), recovery: tk("恢复分区"), windows: tk("装着 Windows"), data: tk("数据"), linux: tk("Linux 分区"), other: tk("其他分区"),
+};
+
+/** One of those a Windows setup makes for itself. */
+const smallPart = (p: WipePart) => ["efi", "reserved", "recovery"].includes(p.kind);
+/** What is on a partition, in a few words. "" = one of the small ones Windows makes for itself. */
+function partContent(p: WipePart, most = 8): string {
+  if (smallPart(p)) return "";
+  if (!p.fs) return t("Windows 读不出里面有什么，不代表它是空的");
+  if (!p.top.length) return p.used != null && p.used > 1 << 30 ? t("没看到文件夹，但里面占了 {size}", { size: fmtSize(p.used) }) : t("没看到文件");
+  const names = p.top.slice(0, most), all = p.top.length + p.more;
+  return all > names.length ? t("{list} 等 {n} 项", { list: names.join(t("、")), n: all }) : names.join(t("、"));
+}
+
+/** The one question before a disk is wiped: what is on it, what happens to it afterwards, and a tick that
+ *  all of it may go, without which the button stays off. */
+async function wipeDisk(key: string) {
+  if (!S.admin) return askAdmin(t("清空硬盘"));
+  if (refuseWhileBusy()) return;
+  const d = S.wipe?.find((x) => x.key === key && !x.block);
+  if (!d) return;
+  const size = fmtSize(d.size);
+  const line = (p: WipePart) => [`${[p.letter, p.label].filter(Boolean).join(" ")}`.trim(), t(PART_KIND[p.kind]), fmtSize(p.size), partContent(p, 4)].filter(Boolean).join(" · ");
+  const small = d.parts.filter(smallPart);
+  // two of the same: only the serial number tells them apart
+  const twin = S.wipe!.some((x) => x !== d && x.size === d.size && wipeName(x) === wipeName(d));
+  const picks: Pick_[] = [
+    { label: t("清空后格式化成一个空盘"), desc: d.removable ? t("做成一整个 exFAT 分区，电脑、相机和手机都能用。") : t("做成一整个 NTFS 分区，马上就能存文件。要拿它装 Windows 就别勾：安装程序会自己分区。"), on: true },
+    {
+      label: t("彻底擦除：让硬盘自己销毁数据"), on: false, off: d.thorough !== "yes",
+      desc: d.thorough === "yes" ? t("要卖掉或送人时勾上，可能要几分钟。擦完机灵会抽查，但没法保证百分之百干净。不勾就只删分区，用恢复软件还可能找回一部分内容。")
+        : d.thorough === "old_windows" ? t("要 Windows 11 才能用。只删分区的话，用恢复软件还可能找回一部分内容。")
+        : d.thorough === "no_command" ? t("这块硬盘没说自己支持，请用硬盘厂商的工具。只删分区的话，用恢复软件还可能找回一部分内容。")
+        : t("只支持直接插在主板上的 NVMe 固态硬盘，这块请用硬盘厂商的工具。只删分区的话，用恢复软件还可能找回一部分内容。"),
+    },
+    { label: t("这块硬盘上的东西我都不要了"), desc: `${t("请再核对一遍型号和容量：{model}，{size}。", { model: wipeName(d), size })}${twin && d.serial ? ` ${t("接着另一块一样的硬盘，请看清楚序列号：{serial}", { serial: d.serial })}` : ""}`, on: false, must: true },
+  ];
+  const body = [
+    d.parts.length ? `${t("会删掉这块硬盘上的全部 {n} 个分区：", { n: d.parts.length })}\n${[...d.parts.filter((p) => !smallPart(p)).map(line), small.length ? `${small.map((p) => t(PART_KIND[p.kind])).join(t("、"))} · ${fmtSize(small.reduce((n, p) => n + p.size, 0))}` : ""].filter(Boolean).map((x) => `• ${x}`).join("\n")}` : t("这块硬盘上现在没有分区。"),
+    d.programs ? `⚠ ${t("这台电脑上有 {n} 个程序装在这块硬盘上，清空后它们就打不开了。", { n: d.programs })}` : "",
+    t("⚠ 删掉的东西找不回来，机灵也没有备份。清空的时候不要关机，也不要拔掉它。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("清空 {model}（{size}）？", { model: wipeName(d), size }), body, picks, ok: t("清空"), danger: true, wide: true })) !== "ok") return;
+  if (refuseWhileBusy()) return;
+  S.wiped = null;
+  startJob("wipe", t("清空硬盘"), null, []);
+  try {
+    S.wiped = await invoke<Wiped>("wipe_disk", { key, confirmed: true, destroy: picks[1].on && !picks[1].off, volume: picks[0].on });
+    toast(S.wiped.ok ? t("清空完成") : t("清空了，但有一步没成功，原因见列表上面"), S.wiped.ok ? "ok" : "bad");
+  } catch (e) {
+    S.wiped = { ok: false, messages: [t("没有清空：{e}", { e: errText(e) })] };
+    toast(t("没有清空，原因见列表上面"), "bad");
+  } finally {
+    await endJob();
+    void scanWipe();
+    void scanDisks(true);
+  }
+}
+
+function wipeHtml(): string {
+  const busy = !!S.busy, l = S.wipe;
+  const can = l?.filter((d) => !d.block) ?? [], not = l?.filter((d) => d.block) ?? [];
+  let h = `<h2>${esc(t("清空整块硬盘"))}</h2><div class="panel wipe-head">
+    <div class="tool"><div class="grow"><div>${esc(t("一次删掉一块硬盘上的所有分区，连 Windows 留下的启动、保留和恢复小分区也一起删，容量就完整了。适合清理拆下来的旧系统盘、移动硬盘和 U盘。"))}</div>
+      <div class="meta">${esc(t("正在用的 Windows 所在的硬盘不能选。点“查看”只会读取，不会动任何东西。"))}</div></div>
+      <button class="btn" data-act="scan-wipe" ${S.wipeLoading || busy ? "disabled" : ""}>${S.wipeLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("查看能清空的硬盘"))}</button></div>`;
+  if (S.wiped) h += `<div class="note ${S.wiped.ok ? "ok" : "bad"} wiped">${S.wiped.messages.map((m) => `<div>${esc(m)}</div>`).join("")}</div>`;
+  if (S.wipeErr) h += `<div class="note bad wiped">${esc(S.wipeErr)}</div>`;
+  if (l && !can.length) h += `<div class="note info wiped">${esc(t("现在没有能清空的硬盘。把要清空的硬盘装进硬盘盒用 USB 接上，或者关机后装到空的 M.2 或 SATA 接口上，再点“重新查看”。"))}</div>`;
+  h += "</div>";
+  for (const d of can) {
+    const small = d.parts.filter(smallPart).reduce((n, p) => n + p.size, 0);
+    const warn = [d.parts.some((p) => p.kind === "windows") ? t("这块硬盘上装着一个 Windows，清空后它就没了。") : "", d.programs ? t("这台电脑上有 {n} 个程序装在这块硬盘上，清空后它们就打不开了。", { n: d.programs }) : ""].filter(Boolean);
+    h += `<div class="panel disk wipe"><div class="disk-head"><div class="grow"><div class="big">${esc(wipeName(d))}</div>${d.inside ? `<div class="meta">${esc(t("装在 USB 硬盘盒 {model} 里", { model: d.model }))}</div>` : ""}
+        <div class="chips">${[d.bus, fmtSize(d.size), t("磁盘 {n}", { n: d.number })].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div></div>
+        <button class="btn danger" data-act="wipe-disk" data-id="${esc(d.key)}" ${busy || S.wipeLoading ? "disabled" : ""}>${esc(t("清空…"))}</button></div>
+      ${warn.length ? `<ul class="problems">${warn.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${d.parts.length ? `<div class="tbl"><table><tr><th>${esc(t("分区"))}</th><th class="nowrap">${esc(t("大小"))}</th><th class="nowrap">${esc(t("已用"))}</th><th style="width:46%">${esc(t("里面有什么"))}</th></tr>${d.parts
+        .map((p) => `<tr><td><div class="name">${esc([p.letter, p.label].filter(Boolean).join(" ") || t(PART_KIND[p.kind]))}</div>${p.letter || p.label ? `<div class="meta">${esc(t(PART_KIND[p.kind]))}</div>` : ""}</td>
+          <td class="nowrap">${fmtSize(p.size)}</td><td class="nowrap">${p.used == null ? "—" : fmtSize(p.used)}</td><td class="wipe-top">${esc(partContent(p) || t("Windows 自己用的小分区"))}</td></tr>`)
+        .join("")}</table></div>` : `<div class="meta">${esc(t("这块硬盘上现在没有分区。"))}</div>`}
+      ${small && d.parts.length > 1 ? `<div class="meta">${esc(t("小分区一共占着 {size}，清空后会并回来。", { size: fmtSize(small) }))}</div>` : ""}
+      ${d.serial ? `<div class="meta muted">${esc(t("序列号 {serial}", { serial: d.serial }))}</div>` : ""}</div>`;
+  }
+  if (not.length) h += `<div class="panel"><div class="name">${esc(t("不能清空的"))}</div>${not.map((d) => `<div class="tool"><div class="grow"><div>${esc(wipeName(d))} · ${fmtSize(d.size)}</div><div class="meta">${esc(d.block)}</div></div></div>`).join("")}</div>`;
+  return h;
+}
+
 async function installSmartctl() {
   const r = await modal({
     title: t("安装 smartmontools"),
@@ -2933,6 +3152,21 @@ async function loadSettings() {
     gotSettings(await invoke<Settings>("get_settings"));
     S.settingsErr = "";
   } catch (e) { S.settingsErr = errText(e); }
+  S.settingsTrouble = await invoke<SettingsTrouble | null>("settings_trouble").catch(() => null);
+}
+
+/** What became of the settings when their file couldn't be read. */
+function settingsNote(x: SettingsTrouble) {
+  return x.kind === "restored" ? t("设置文件坏了，已经换回上一次保存好的设置。最近改过设置的话，请看一眼对不对。")
+    : x.kind === "unread" ? t("设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。", { why: x.why })
+    : x.kind === "unread_reset" ? t("设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。", { why: x.why })
+    : t("设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。");
+}
+
+async function settingsSeen() {
+  S.settingsTrouble = null;
+  renderBanners();
+  await invoke("settings_trouble_seen").catch(() => {});
 }
 
 /** Saves what was changed in this window. Another copy of RigWise (a development build beside the installed
@@ -3357,6 +3591,7 @@ function findables(): Find[] {
   part("winupdate", t("重置更新组件"), "reset");
   part("winupdate", t("重装当前 Windows（保留文件和应用）"), "reinstall recovery");
   for (const r of Object.values(REPAIRS)) part("repair", t(r.title), t(r.body));
+  part("disks", t("清空整块硬盘"), "wipe erase format partition diskpart clean");
   part("bench", t("内存检测"), "memtest ram");
   part("bench", t("CPU 烤机 + 计算校验"), "prime95 stress");
   part("hardware", t("检查结果与建议"));
@@ -3465,9 +3700,12 @@ function renderBanners() {
   if (S.rebootPending)
     h += `<div class="banner warn"><b>${esc(t("需要重启"))}</b><span class="grow">${esc(t("有更新或修复要重启电脑后才能完成。"))}</span>
       <button class="btn sm" data-act="reboot">${esc(t("立即重启"))}</button></div>`;
+  if (S.settingsTrouble)
+    h += `<div class="banner warn"><b>${esc(t("设置"))}</b><span class="grow">${esc(settingsNote(S.settingsTrouble))}</span>
+      ${S.page === "settings" ? "" : `<button class="btn sm" data-act="nav" data-page="settings">${esc(t("打开设置"))}</button>`}<button class="btn sm" data-act="settings-seen">${esc(t("知道了"))}</button></div>`;
   const u = S.update;
   if (u && u.phase === "ready" && !u.cannot_install)
-    h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(t("新版本已下载并通过安全检查。"))}</span>
+    h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(u.unscanned ? t("新版本已下载，更新签名正确，但没查过病毒。") : t("新版本已下载并通过安全检查。"))}</span>
       ${u.notes ? `<button class="btn sm" data-act="update-notes">${esc(t("更新了什么"))}</button>` : ""}<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button></div>`;
   if (S.sys && !S.sys.winget)
     h += `<div class="banner warn"><span class="grow">${esc(t("这台电脑没有 winget，没法检查软件更新。请在 Microsoft Store 安装“应用安装程序 (App Installer)”。"))}</span>
@@ -4217,7 +4455,7 @@ function newMajorHtml(m: NewMajor) {
 }
 
 /** 另装 on a newer major version: install_new's checks, the old version stays (apps.rs `install_major`). */
-async function installMajor(id: string) {
+async function installMajor(id: string, again = false) {
   const m = S.apps?.new_majors?.find((x) => x.id === id);
   if (!m) return toast(t("找不到这个软件了，请重新扫描"), "bad");
   const v = { name: m.name, version: m.version, family: m.family, old: m.old_name, series: m.series, old_series: m.old_series };
@@ -4228,17 +4466,20 @@ async function installMajor(id: string) {
     t("确认新版本好用以后，可以在下面的列表里卸载旧版本，也可以一直留着。"),
     S.admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。"),
   ].filter(Boolean).join("\n\n");
-  if ((await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
+  if (!again && (await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
+  let failed = false;
   startJob("apps", t("安装 {name}", { name: m.name }), S.appStatus, [m.id], { [m.id]: m.name });
   try {
     toast(await invoke<string>("install_new_major", { id }), "ok");
   } catch (e) {
+    failed = true;
     S.appStatus[m.id] = { stage: "error", message: errText(e) };
     toast(errText(e), "bad");
   } finally {
     await endJob();
     void scanApps(true);
   }
+  if (failed && !again) await askHeld(m.name, () => installMajor(id, true));
 }
 
 /** A driver package whose device runs another driver version than the entry says (apps.rs
@@ -4406,7 +4647,7 @@ async function updateFromCard(id: string, cardName?: string) {
 
 /** 安装 on a peripheral card or a disk card: the maker's app from winget or the Microsoft Store
  *  (whichever lists the newest version), signer pinned in guide.rs / disk.rs. */
-async function installFromCard(id: string, name: string, from: string, src: string) {
+async function installFromCard(id: string, name: string, from: string, src: string, again = false) {
   const disk = from === "disk";
   const what = disk
     ? t("{name} 是硬盘厂商的官方工具，用来查看硬盘健康和升级硬盘固件。", { name })
@@ -4418,7 +4659,7 @@ async function installFromCard(id: string, name: string, from: string, src: stri
         ? t("机灵比较 winget 官方源和微软商店里的版本，从最新的那边下载，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。")
         : t("机灵从 winget 官方源下载它，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。新版本发布还不满设置的等待天数时先不装。");
   const after = disk ? "\n\n" + t("装好后打开它检查一次更新：厂商自己发布的新版有时比 winget 和微软商店来得早。") : "";
-  const r = await modal({ title: t("安装 {name}", { name }), body: `${what}\n\n${how}${after}`, ok: t("安装") });
+  const r = again ? "ok" : await modal({ title: t("安装 {name}", { name }), body: `${what}\n\n${how}${after}`, ok: t("安装") });
   if (r !== "ok") return;
   const task = disk ? "disks" : "drivers";
   startJob(task, t("安装 {name}", { name }), null, [id]);
@@ -4433,6 +4674,7 @@ async function installFromCard(id: string, name: string, from: string, src: stri
     await endJob();
     void (disk ? scanDisks(true) : scanDrivers(true));
   }
+  if (!again && S.guideDone[id]?.ok === false) await askHeld(name, () => installFromCard(id, name, from, src, true));
 }
 
 /** Razer's parts and services on its card. RigWise can't see whether Razer has newer versions, so the
@@ -4957,7 +5199,8 @@ function pageWinUpdate() {
   if (fixing) h += `<div class="panel fixbox"><b>${esc(S.job!.label)}</b><div class="meta">${esc(S.job!.message)}</div>${barHtml(S.job!.pct)}</div>`;
   else if (S.fixLog.length)
     h += `<div class="panel fixbox"><div class="toolbar" style="margin:0"><b>${esc(S.fixTitle)}</b><span class="grow"></span><button class="link" data-act="clear-fix">${esc(t("关闭"))}</button></div>
-      <ul class="checks">${S.fixLog.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`;
+      <ul class="checks">${S.fixLog.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+      ${S.fixHeld ? `<button class="btn sm" style="margin-top:8px" data-act="fix-allow" ${busy ? "disabled" : ""}>${esc(t("仍然安装"))}</button>` : ""}</div>`;
   if (S.repFrom === "winupdate") h += repairResults(true);
   if (S.wuResults.length) h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.wuResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
 
@@ -5158,7 +5401,7 @@ function pageDisks() {
     </div>`;
   }
   h += `<p class="muted small">${esc(t("提示：“异常断电”是硬盘没收到关机通知就断了电。移动硬盘常见于没“安全弹出”就拔；内置硬盘则多来自死机后强制关机、突然断电或重启，次数一直在涨说明电脑经常死机或掉电。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。"))}</p>`;
-  return h;
+  return h + wipeHtml();
 }
 
 /** How the page colours the protection state. */
@@ -5728,8 +5971,8 @@ function pageSettings() {
   <h2>${esc(t("安装和清理"))}</h2>
   <div class="panel">
     ${toggle("restore_point", t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
-    ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
-    ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。"))}
+    ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。扫描不了、又没有别的杀毒软件在保护电脑时，会先停下来问你。"))}
+    ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过；关着的话，每个这样的软件第一次更新时会先问你。不管开不开，哈希都必须和官方清单一致。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。"))}</div></div>
       ${s.release_wait ? `<span class="num-unit">${t("{input} 天", { input: `<input class="num-input" type="number" min="1" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` })}</span>` : ""}
       <label class="switch"><input type="checkbox" data-setting="release_wait" ${s.release_wait ? "checked" : ""}><span></span></label></div>
@@ -5970,7 +6213,8 @@ async function installUpdate() {
   if (!u || u.phase !== "ready") return;
   const r = await modal({
     title: t("重启并更新到机灵 {version}？", { version: u.version }),
-    body: t("机灵会先关闭，装好新版本后自动重新打开（Windows 可能会再问一次是否允许）。正在进行的实时监控、跑分或稳定性测试会停止。"),
+    body: (u.unscanned ? t("⚠ 这个安装包没查过病毒：{why}。它带着机灵自己的更新签名，确实是机灵发布的文件。要等查过病毒再装，可以先取消，在“设置”里再检查一次更新。", { why: u.unscanned }) + "\n\n" : "")
+      + t("机灵会先关闭，装好新版本后自动重新打开（Windows 可能会再问一次是否允许）。正在进行的实时监控、跑分或稳定性测试会停止。"),
     ok: t("重启并更新"),
     extra: u.notes ? t("更新了什么") : undefined,
   });
@@ -5978,7 +6222,7 @@ async function installUpdate() {
   if (r !== "ok") return;
   try {
     // before it installs, the backend asks GitHub once more: a still newer version is downloaded instead
-    const later = await invoke<string | null>("update_install");
+    const later = await invoke<string | null>("update_install", { unscannedOk: !!u.unscanned });
     if (later) {
       toast(later);
       try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* the "update" event follows */ }
@@ -6035,6 +6279,7 @@ function ring0Settings() {
   const r = S.r0;
   const busy = !!S.busy;
   let h = `<h2 id="set-pawnio">${esc(t("底层驱动（PawnIO）"))}</h2><div class="panel">`;
+  if (S.guard) return h + `<div class="note info">${esc(t("这次机灵先不读取硬件，所以没有检查底层驱动。在总览里点“照常检查”之后再看。"))}</div></div>`;
   if (!r) return h + (S.r0Err ? `<div class="note bad">${esc(S.r0Err)}</div>` : `<div class="muted">${esc(t("正在检查…"))}</div>`) + `</div>`;
   h += `<div class="note ${R0_NOTE[r.state] ?? "info"}">${esc(r.message)}</div>
     <p class="meta">${t("CPU 温度和实时功耗、内存条 SPD 里的时序表、内存控制器正在跑的实时时序、主板风扇转速，Windows 不允许普通程序读取，需要一个签名过的内核驱动。 这里用的是 <b>PawnIO</b>：开源（GPL-2.0），有微软签名，作者 namazso，LibreHardwareMonitor、Fan Control 等开源监控软件也在用它。 它不会被 Windows Defender 和“易受攻击的驱动程序阻止列表”拦截（老的 WinRing0 会）。")}</p>
@@ -6272,7 +6517,7 @@ function render() {
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
   const fresh = main.cloneNode(false) as HTMLElement;
-  fresh.innerHTML = pages[S.page]();
+  fresh.innerHTML = S.guard && S.page !== "settings" ? pageGuard(S.guard) : pages[S.page]();
   addJumps(fresh);
   keyboardReach(fresh);
   // keep <details> the user opened or closed that way across re-renders
@@ -6367,6 +6612,8 @@ document.addEventListener("click", async (ev) => {
     case "scan-wu": void scanWu(); break;
     case "recheck-wu": void scanDrivers(); void scanWu(); break;
     case "scan-disks": void scanDisks(); break;
+    case "scan-wipe": S.wiped = null; void scanWipe(); break;
+    case "wipe-disk": void wipeDisk(id); break;
     case "scan-junk": void scanJunk(); break;
     case "scan-registry": void scanRegistry(); break;
     case "scan-startup": S.stResult = null; void scanStartup(); break;
@@ -6411,7 +6658,8 @@ document.addEventListener("click", async (ev) => {
     }
     case "fix-step": fixStep(el.dataset.step ?? "", el.dataset.kb ?? "", el.dataset.title ?? ""); break;
     case "lookup-code": void lookupCode(); break;
-    case "clear-fix": S.fixLog = []; render(); break;
+    case "clear-fix": S.fixLog = []; S.fixHeld = null; render(); break;
+    case "fix-allow": void allowFix(); break;
     case "clear-repair": S.repFrom = "repair"; render(); break;
     case "repair": void runRepair(id); break;
     case "safety-load": void loadSafety(); break;
@@ -6482,6 +6730,8 @@ document.addEventListener("click", async (ev) => {
     case "load-log": void loadLog(); break;
     case "r0-install": void r0Install(); break;
     case "update-check": void checkUpdate(); break;
+    case "guard-go": void guardGo(); break;
+    case "settings-seen": void settingsSeen(); break;
     case "update-install": void installUpdate(); break;
     case "update-notes": void showUpdateNotes(); break;
     case "r0-uninstall": void r0Uninstall(); break;
@@ -8224,6 +8474,8 @@ function goPage(p: Page) {
   lastTab[groupOf(p)] = p;
   $("#main").scrollTop = 0;
   if (S.page === "settings") { void loadLog(); void loadR0(); void loadShm(); }
+  // the page isn't shown, so nothing is read for it
+  if (S.guard) return render();
   if (from === "monitor" && S.page !== "monitor") monitorLeave();
   if (S.page === "monitor" && from !== "monitor") void monitorEnter();
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();
@@ -8326,10 +8578,15 @@ function goPage(p: Page) {
   } catch { /* shown as unknown */ }
   // the scans don't wait for the PC's summary: it takes 0.3-0.5 s, and a Windows service that hangs
   // while it is read would have kept every scan from starting
-  scanAll();
-  void loadSys();
+  S.guard = await invoke<Guard | null>("startup_held").catch(() => null);
+  if (S.guard) render();
+  else {
+    scanAll();
+    void loadSys();
+  }
   // back from the tray, from minimized or to this virtual desktop: the backend sent no samples meanwhile, its history has them
   const back = () => {
+    if (S.guard) return;
     rescanIfStale();
     void refreshFans();
     refreshSafety();

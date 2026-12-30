@@ -199,6 +199,17 @@ fn centre() -> Result<Centre, String> {
     Ok(Centre { products, health: Some(health) })
 }
 
+/// The antivirus besides Microsoft Defender that Windows lists as on, if there is one (trust.rs: what
+/// an installer's failed scan means). Err = Windows gave no answer.
+pub fn other_guard() -> Result<Option<String>, String> {
+    centre().map(|c| guard_in(&c))
+}
+
+fn guard_in(c: &Centre) -> Option<String> {
+    let p = c.products.iter().find(|p| !p.defender && p.state == "on")?;
+    Some(if p.name.is_empty() { tr!("另一个杀毒软件") } else { p.name.clone() })
+}
+
 // ------------------------------------------------------------------ Defender's own status
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -1651,6 +1662,17 @@ mod tests {
     }
 
     const ON: [bool; 3] = [true; 3];
+
+    /// Which antivirus stands in when Defender can't scan an installer.
+    #[test]
+    fn another_guard_must_be_on() {
+        let c = |l: &[(&str, &str)]| guard_in(&centre_of(HEALTH_GOOD, l).unwrap());
+        assert_eq!(c(&[("Windows Defender", "off"), ("Norton 360", "on")]), Some("Norton 360".into()));
+        for off in ["off", "snoozed", "expired", "unknown"] {
+            assert_eq!(c(&[("Windows Defender", "on"), ("Norton 360", off)]), None, "{off}");
+        }
+        assert_eq!(c(&[]), None);
+    }
 
     /// Every mix of the two sources: who protects this PC.
     #[test]
