@@ -29,6 +29,13 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   On the 13900KS (2026-12-30) the ASIX driver did: fetched on 12-24 (that install failed, the adapter wasn't connected), RigWise's junk cleanup emptied SoftwareDistribution\Download on 12-26 and 12-27, and RigWise 0.9.9 went from the search to the install in 0.03 s without a download; Windows Update's trace ends in ExtractUpdateFiles, before the driver was touched.
   After that failure `IsDownloaded` itself answered E_INVALIDARG, so the next click downloaded the 113,997 bytes again and the driver went in (4.22.1.0, 20 minutes later).
   `Ready::install` now does that by itself, once, for an update that counted as downloaded and failed with such a code in under 30 s (`files_were_gone`); the retry itself hasn't run for real yet.
+- When Defender's definitions (KB2267602, `wufix::DEFINITIONS_KB`) don't go in, Windows Update only knows that their installer failed (0x80070643); Defender's own log (Microsoft-Windows-Windows Defender/Operational, event 2001, field `Error Code`) says why.
+  On the 7700X (2026-12-30) that was 0x80070241, a file whose signature doesn't match, while the page named .NET and the recovery partition.
+  `wufix::name_definitions` takes the failure noted nearest to Windows Update's own time, at most 10 minutes away, and `definitions_reason` does the same right after an install; both name Defender's code beside Windows Update's.
+  A failure after which Defender noted an update of its definitions (event 2000, type 1), wherever it came from, is over and isn't listed.
+  A log that couldn't be read is named as such, and so is one that says nothing about the failure.
+  The advice leaves out the component store, the catalog (which has the definitions as a program that DISM can't install) and 一键强力修复, which could take an hour and ends with reinstalling Windows (`wuerr::for_definitions`).
+  Windows Update's history and event 2000 agree to the second for updates that went in (13900KS, 2026-12-30, 141 notes in 60 days, read in 52 ms with normal rights); the 13900KS has no event 2001, so the reading of a real one is still to be checked, on the 7700X.
 - Optional updates, the ones Settings shows with a "Download & install" link of their own, are found only by a search that asks for `DeploymentAction='OptionalInstallation'`: Microsoft documents that a search naming no action means 'Installation'.
   Until 0.8.34 RigWise named none, so on the COLORFUL X870E (2026-12-25) the page said that Windows was up to date while Settings offered KB5143899 (26300.10253).
   `wu::offered_criteria` asks for both in one search (3.4 s there, the old one 3.8 s), for the page and again at the install.

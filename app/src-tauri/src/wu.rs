@@ -679,6 +679,7 @@ impl Ready {
             let title = r.name.clone();
             let is_driver = unsafe { u.Type() }.map(|t| t == utDriver).unwrap_or(false);
             let start = Instant::now();
+            let began = chrono::Utc::now().timestamp();
             let mut done = install_with_progress(&s, &one, &req, rep);
             if matches!(&done, Err((code, _)) if files_were_gone(already, start.elapsed(), *code)) {
                 crate::util::log(&format!("  '{title}' counted as downloaded, but its files are gone: downloading it again"));
@@ -703,8 +704,13 @@ impl Ready {
                     }
                     rep.send(&req, "done", &r.message);
                 }
-                Err((_, e)) => {
-                    r.message = e;
+                Err((code, e)) => {
+                    // Windows Update only knows that the definitions' installer failed, Defender knows why
+                    r.message = if code != 0 && crate::wufix::kb_of(&title) == crate::wufix::DEFINITIONS_KB {
+                        tr!("安装失败（{code}）：{reason}", code = format!("0x{code:08X}"), reason = crate::wufix::definitions_reason(code, began))
+                    } else {
+                        e
+                    };
                     rep.send(&req, "error", &r.message);
                 }
             }

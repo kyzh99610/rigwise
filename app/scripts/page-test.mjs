@@ -1170,7 +1170,7 @@ const CASES = {
     // a repair's package from Microsoft's catalog
     const w = structuredClone(FINE);
     const f = structuredClone(FULL.wu_history.failing[0]);
-    Object.assign(f, { kb: "KB5000001", title: "TITLE", store_app: false, driver: false, device: null, restart_pending: false });
+    Object.assign(f, { kb: "KB5000001", title: "TITLE", store_app: false, definitions: false, driver: false, device: null, restart_pending: false });
     f.explain.family = "store";
     w.wu_history.failing = [f];
     w.wu_fix = { confirm: null, restore_point: "", results: [{ ...res("KB5000001", "unscanned"), name: "TITLE" }] };
@@ -1681,7 +1681,7 @@ const CASES = {
    *  whose driver it is, offers no repair of Windows Update, isn't counted and is folded away under one line; one
    *  for a device in trouble is an alarm, and one that waits for a restart stays in sight */
   async failed(out) {
-    const step = (state, over = {}, explain = {}) => ({ kb: "", title: `Sample Net Driver ${state}`, date: "2026-12-24 11:48", attempts: 1, store_app: false, restart_pending: false, driver: true, may_restart: true,
+    const step = (state, over = {}, explain = {}) => ({ kb: "", title: `Sample Net Driver ${state}`, date: "2026-12-24 11:48", attempts: 1, store_app: false, restart_pending: false, definitions: false, driver: true, may_restart: true,
       device: { name: "Sample adapter", state, has_driver: true, problem: state === "trouble" ? "SAMPLE PROBLEM" : "" }, explain: { code: "0x8024200B", name: "SAMPLE_NAME", meaning: "SAMPLE MEANING", fix: "SAMPLE FIX", steps: [], family: "cache", ...explain }, ...over });
     const look = async (fail, offered = true) => {
       const a = structuredClone(FINE);
@@ -1705,6 +1705,12 @@ const CASES = {
     is("waits for a restart", await look(step("fine", { restart_pending: true })), false, "reboot", "", "重启");
     is("in trouble", await look(step("trouble")), true, "nav", "1", "SAMPLE PROBLEM", "SAMPLE FIX");
     is("unknown device", await look(step("x", { device: null })), true, "nav", "1", "SAMPLE FIX");
+    // Defender's definitions: the reason and a retry, but no repair of the component store that takes an hour
+    const defs = { device: null, driver: false, kb: "KB2267602" };
+    is("definitions", await look(step("x", { ...defs, definitions: true }, { steps: ["reboot", "retry"], family: "other" })), true, "fix-step:reboot,fix-step:retry", "1", "SAMPLE MEANING", "SAMPLE FIX");
+    await js(`document.querySelector('#main [data-step="retry"]').click()`);
+    if (!(await js(`document.querySelector("#toasts, .toast")?.textContent ?? ""`)).includes("新的病毒库")) out.push("definitions that aren't offered any more: no hint to check again");
+    is("another update", await look(step("x", defs, { steps: ["reboot"], family: "other" })), true, "wu-fix,fix-step:reboot", "1", "SAMPLE FIX");
     is("not a driver", await look(step("x", { device: null, driver: false }, { steps: ["reset"] })), true, "fix-step:reset", "1", "SAMPLE FIX");
     // Settings may ask for a restart because of a driver whose device isn't connected: said beside the failure
     // and at 重启状态, not while a restart really waits, nor for a driver that never needs one

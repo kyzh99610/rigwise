@@ -183,7 +183,7 @@ type LeftoverOutcome = { confirm: string | null; restore_point: string; result: 
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
 type Failing = {
-  kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean; driver: boolean; may_restart: boolean;
+  kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean; definitions: boolean; driver: boolean; may_restart: boolean;
   device: { name: string; state: "absent" | "fine" | "trouble" | "unknown"; has_driver: boolean; problem: string } | null;
 };
 type WuHistory = { items: HistoryItem[]; failing: Failing[]; error: string };
@@ -3123,6 +3123,7 @@ function fixStep(step: string, kb = "", title = "") {
     case "reboot": return void rebootNow();
     case "retry": {
       const u = S.drv?.system_updates.find((x) => (kb && x.kb === kb) || x.title === title);
+      if (!u && S.wuHist?.failing.some((f) => f.definitions && f.kb === kb)) return toast(t("Windows 更新现在没有提供新的病毒库。点一下“重新检查”，有的话会列在页面下方"));
       if (!u) return toast(t("Windows 更新现在没有提供这个更新。可以点“从微软官方目录直接安装”，或先“重置更新组件”再重新扫描"));
       return void installWinUpdates(u.id);
     }
@@ -5244,7 +5245,8 @@ function pageWinUpdate() {
           <div class="meta">${esc(why)}</div>${restartAsked(f) ? `<div class="meta">${esc(t("Windows 的设置里可能还显示要重启，也是因为这个驱动，不用为它重启。"))}</div>` : ""}</div>${toDrivers}</div></div>`;
         continue;
       }
-      const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
+      // Defender's definitions: neither the component store nor a KB package has anything to do with them
+      const canFix = !!f.kb && !f.store_app && !f.definitions && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
           <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))}${f.store_app ? ` · ${esc(t("Microsoft Store 应用"))}` : ""}</div>
           ${dev ? `<div class="meta">${esc(dev.state === "trouble" ? t("这是“{name}”的驱动更新。这个设备现在有问题：{problem}", { name: dev.name, problem: dev.problem }) : t("这是“{name}”的驱动更新。", { name: dev.name }))}</div>` : ""}</div>

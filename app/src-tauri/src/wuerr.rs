@@ -27,6 +27,9 @@ struct E(u32, &'static str, &'static str, &'static str, &'static [&'static str],
 
 const STORE_FIX: &str = tk!("先用 DISM 修复组件存储，再重试安装；还不行就从微软官方目录下载完整安装包，用 DISM 直接装");
 
+/// What to do about Defender's definitions that didn't go in (`for_definitions`).
+const DEFINITIONS_FIX: &str = tk!("重启电脑后重试。Windows 每天也会自己更新几次病毒库，偶尔失败一次不用管");
+
 /// What to do about a driver Windows Update couldn't install (`for_driver`).
 const DRIVER_FIX: &str = tk!("到“驱动更新”页再装一次；还是不行，就到设备厂商或电脑厂商的官网下载驱动");
 
@@ -78,6 +81,7 @@ const TABLE: &[E] = &[
     E(0x8007001F, "ERROR_GEN_FAILURE", tk!("设备没有响应（装驱动时常见）"), tk!("重启后重试"), &["reboot", "retry"], "other"),
     E(0x800705B4, "ERROR_TIMEOUT", tk!("操作超时"), tk!("检查网络，重置更新组件后重试"), &["network", "reset", "retry"], "network"),
     E(0x80070643, "ERROR_INSTALL_FAILURE", tk!("安装过程中出现致命错误。常见于 .NET、Defender 定义更新，或恢复分区（WinRE）空间不够"), tk!("重启后重试；不行从官方目录直接装"), &["reboot", "retry", "catalog"], "other"),
+    E(0x80070241, "ERROR_INVALID_IMAGE_HASH", tk!("文件的数字签名对不上，可能是文件不完整，或者内容被改动过"), tk!("重启电脑后重试；反复出现的话，可能是内存或硬盘在损坏数据"), &["reboot", "reset", "retry", "catalog"], "other"),
     E(0x80070652, "ERROR_INSTALL_ALREADY_RUNNING", tk!("另一个安装程序正在运行"), tk!("等它完成或重启后重试"), &["reboot", "retry"], "reboot"),
     E(0x80070BC2, "ERROR_SUCCESS_REBOOT_REQUIRED", tk!("需要重启才能完成"), tk!("重启电脑"), &["reboot"], "reboot"),
     E(0x80070BC9, "ERROR_FAIL_REBOOT_REQUIRED", tk!("之前的更新还等着重启，重启前装不了新的"), tk!("先重启，再重试"), &["reboot", "retry"], "reboot"),
@@ -137,6 +141,7 @@ pub fn explain(code: u32) -> ErrInfo {
         0x8024 => (tk!("Windows 更新程序本身出错"), tk!("重置更新组件后重试"), &["reset", "retry", "catalog"], "cache"),
         0x8007 if (code & 0xFFFF) >= 0x36B0 && (code & 0xFFFF) <= 0x3800 => (tk!("系统组件（SxS）出错"), STORE_FIX, &["dism", "sfc", "retry", "catalog"], "store"),
         0x8007 => (tk!("Windows 系统错误"), tk!("重启后重试；不行再重置更新组件、修复组件存储"), &["reboot", "reset", "dism", "retry"], "other"),
+        0x8050 => (tk!("Microsoft Defender 自己报的错"), tk!("重启后重试"), &["reboot", "retry"], "other"),
         0xC190 => (tk!("功能更新/升级失败"), tk!("更新驱动、卸载第三方杀毒软件、清理空间后再试"), &["drivers", "antivirus", "space"], "upgrade"),
         _ => (tk!("未收录的错误代码"), tk!("按推荐顺序修复：重置更新组件 → 修复组件存储 → 重试 → 官方目录直接装"), &["reset", "dism", "retry", "catalog"], "other"),
     };
@@ -177,6 +182,45 @@ pub fn for_driver(mut e: ErrInfo) -> ErrInfo {
     e
 }
 
+/// Windows Update's code for "the installer failed", whatever the reason was.
+const INSTALL_FAILURE: u32 = 0x8007_0643;
+
+/// The same error for Defender's definitions. Windows Update only says that their installer failed (0x80070643),
+/// Defender's own log says why (`defender::definition_notes`): `noted` is the code and the description it wrote
+/// down, None when it says nothing about this failure, Err when it couldn't be read. Repairing the component store
+/// does nothing for the definitions, and the catalog has them as a program that DISM can't install.
+pub fn for_definitions(e: ErrInfo, noted: Result<Option<(u32, String)>, String>) -> ErrInfo {
+    let vague = e.code == format!("0x{INSTALL_FAILURE:08X}");
+    let (mut out, code) = match &noted {
+        Ok(Some((c, _))) if *c != INSTALL_FAILURE && format!("0x{c:08X}") != e.code => (explain(*c), *c),
+        _ => (e.clone(), if vague { INSTALL_FAILURE } else { u32::from_str_radix(e.code.trim_start_matches("0x"), 16).unwrap_or(0) }),
+    };
+    if out.code != e.code {
+        // Windows has no text for Defender's own codes (0x8050xxxx), Defender's log has
+        let said = noted.ok().flatten().map(|n| n.1).unwrap_or_default();
+        let reason = match said.trim() {
+            sys if !sys.is_empty() && windows::core::HRESULT(code as i32).message().trim().is_empty() => tr!("{meaning}（系统说明：{sys}）", meaning = out.meaning, sys),
+            _ => out.meaning,
+        };
+        out.meaning = tr!("Defender 的病毒库没更新成：{reason}（Defender 自己记下的代码：{code}）", reason, code = out.code);
+    } else if vague {
+        out.meaning = match noted {
+            Ok(_) => tr!("Defender 的病毒库没更新成，Windows 的记录里查不到具体原因"),
+            Err(error) => tr!("Defender 的病毒库没更新成。具体原因在 Defender 的日志里，可是这次没读出来：{error}", error),
+        };
+    }
+    (out.code, out.name) = (e.code, e.name);
+    out.steps.retain(|s| ["reboot", "network", "time", "services", "policy", "space", "reset", "retry"].contains(&s.as_str()));
+    if out.steps.is_empty() {
+        out.steps = steps(&["reboot", "retry"]);
+    }
+    // a wrong signature keeps its own advice, and so does what concerns more than the definitions
+    if code != 0x8007_0241 && matches!(out.family.as_str(), "store" | "cache" | "other" | "upgrade" | "na") {
+        out.fix = crate::i18n::t(DEFINITIONS_FIX);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +245,39 @@ mod tests {
             // (0xC19…: feature updates only)
             if !d.code.starts_with("0xC19") && d.family != "na" {
                 assert!(!d.fix.contains("官方目录") && !d.fix.contains("组件存储"), "{}: {}", d.code, d.fix); // i18n-ignore
+            }
+        }
+    }
+    #[test]
+    fn definitions_say_what_defender_noted() {
+        let of = |c: u32, noted| for_definitions(explain(c), noted);
+        let note = |c: u32, s: &str| Ok(Some((c, s.to_string())));
+        // 7700X, 2026-12-30: 0x80070643 in Windows Update, 0x80070241 in Defender's log
+        let e = of(0x80070643, note(0x80070241, "WINDOWS TEXT"));
+        assert_eq!((e.code.as_str(), e.name.as_str()), ("0x80070643", "ERROR_INSTALL_FAILURE"));
+        assert!(e.meaning.contains("0x80070241") && e.meaning.contains(&explain(0x80070241).meaning) && !e.meaning.contains("WINDOWS TEXT"), "{}", e.meaning);
+        assert_eq!((e.fix, e.steps), (explain(0x80070241).fix, steps(&["reboot", "reset", "retry"])));
+        // Defender's own code: only its log has words for it
+        let e = of(0x80070643, note(0x80508007, "DEFENDER TEXT"));
+        assert!(e.meaning.contains("DEFENDER TEXT") && e.meaning.contains("0x80508007"), "{}", e.meaning);
+        assert_eq!((e.fix, e.steps), (crate::i18n::t(DEFINITIONS_FIX), steps(&["reboot", "retry"])));
+        // no connection: that advice stays
+        let e = of(0x80070643, note(0x80072EE7, ""));
+        assert_eq!((e.family.as_str(), e.fix, e.steps), ("network", explain(0x80072EE7).fix, steps(&["network", "retry"])));
+        // nothing better is known: no guess, and an unread log is said
+        let general = explain(0x80070643).meaning;
+        for noted in [Ok(None), note(0x80070643, "")] {
+            let e = of(0x80070643, noted);
+            assert!(e.meaning != general && !e.meaning.contains("0x") && e.steps == ["reboot", "retry"], "{e:?}");
+        }
+        assert!(of(0x80070643, Err("SAMPLE REASON".into())).meaning.contains("SAMPLE REASON"));
+        assert_eq!(of(0x80072EE2, Ok(None)), explain(0x80072EE2));
+        // the component store, packages and reinstalling Windows have nothing to do with it
+        // (0xC19…: feature updates only)
+        for x in TABLE.iter().filter(|x| x.0 >> 20 != 0xC19) {
+            for d in [of(x.0, Ok(None)), of(0x80070643, note(x.0, ""))] {
+                assert!(!d.steps.is_empty() && !d.steps.iter().any(|s| ["dism", "sfc", "catalog", "recovery", "cleanup", "drivers", "antivirus"].contains(&s.as_str())), "{:X}: {:?}", x.0, d.steps);
+                assert!(!d.fix.contains("官方目录") && !d.fix.contains("组件存储"), "{:X}: {}", x.0, d.fix); // i18n-ignore
             }
         }
     }
