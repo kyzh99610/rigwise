@@ -494,11 +494,39 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
     out
 }
 
+/// The manifest of every game in Steam's libraries, whichever drives they are on. None when Steam's list of
+/// them can't be read. Only folders on a drive letter: the list is a file any program may have written.
+fn steam_games(steam: &Path) -> Option<Vec<String>> {
+    let list = std::fs::read_to_string(steam.join(r"steamapps\libraryfolders.vdf")).ok()?;
+    let libraries = list.lines().filter_map(|l| l.trim().strip_prefix("\"path\"")?.trim().strip_prefix('"')?.strip_suffix('"').map(|p| p.replace(r"\\", r"\")));
+    let mut games = vec![];
+    for library in libraries.filter(|l| drive(l).is_some() && l.get(1..3) == Some(r":\")) {
+        for file in std::fs::read_dir(Path::new(&library).join("steamapps")).into_iter().flatten().flatten() {
+            let name = file.file_name().to_string_lossy().to_lowercase();
+            // 228980 is what games share ("Steamworks Common Redistributables"), no game
+            if name.strip_prefix("appmanifest_").and_then(|n| n.strip_suffix(".acf")).is_some_and(|id| id != "228980") {
+                games.push(file.path().to_string_lossy().into_owned());
+            }
+        }
+    }
+    Some(games)
+}
+
+/// Where this PC's programs live. Steam's uninstall entries name a folder in Steam's own library for a game
+/// that is in another one (7945HX, 2026-12-30: 29 games on A:, all counted for C:), so its games come from
+/// its libraries.
+fn program_places(apps: Vec<crate::apps::InstalledApp>) -> Vec<String> {
+    let games = apps.iter().find(|a| a.key_name.eq_ignore_ascii_case("Steam")).and_then(|s| steam_games(Path::new(&s.dir)));
+    let entries = apps.into_iter().filter(|a| games.is_none() || !crate::apps::steam_managed(a)).map(|a| a.dir);
+    let mut all: Vec<String> = entries.collect();
+    all.extend(games.into_iter().flatten());
+    all
+}
+
 /// Every disk with what is on it, the ones that can be wiped first. Changes nothing.
 pub fn scan() -> Result<Vec<WipeDisk>, String> {
     let used = in_use()?;
-    let dirs: Vec<String> = crate::apps::installed_apps().into_iter().map(|a| a.dir).collect();
-    Ok(build(&ask(&storage()?)?, &used, &dirs))
+    Ok(build(&ask(&storage()?)?, &used, &program_places(crate::apps::installed_apps())))
 }
 
 /// Two enclosures of one kind look the same in the list, so the drive inside says what it is.
@@ -1101,6 +1129,32 @@ mod tests {
             }
         }
         println!("{} ms", t.elapsed().as_millis());
+    }
+
+    #[test]
+    fn games_count_for_the_drive_they_are_on() {
+        let base = std::env::temp_dir().join(format!("rigwise-steam-{}", std::process::id()));
+        let (steam, second) = (base.join("Steam"), base.join("Second library"));
+        for (dir, ids) in [(&steam, &["10", "228980"][..]), (&second, &["20", "30"][..])] {
+            std::fs::create_dir_all(dir.join("steamapps")).unwrap();
+            for id in ids {
+                std::fs::write(dir.join(format!(r"steamapps\appmanifest_{id}.acf")), "").unwrap();
+            }
+        }
+        let app = |key: &str, dir: String| crate::apps::InstalledApp { key_name: key.into(), dir, ..Default::default() };
+        let apps = || vec![app("Steam", steam.to_string_lossy().into()), app("Steam App 20", r"C:\gone".into()), app("7-Zip", r"E:\7-Zip".into())];
+        // without Steam's list: what the entries say
+        assert_eq!(program_places(apps())[1..], [r"C:\gone", r"E:\7-Zip"]);
+        let path = |p: &Path| format!("\t\t\"path\"\t\t\"{}\"\n", p.to_string_lossy().replace('\\', r"\\"));
+        let list = format!("\"libraryfolders\"\n{{\n{}{}{}{}}}\n", path(&steam), path(&second), path(Path::new(r"\\server\games")), path(&base.join("not there")));
+        std::fs::write(steam.join(r"steamapps\libraryfolders.vdf"), list).unwrap();
+        let mut got = program_places(apps());
+        got.sort();
+        let mut want = vec![r"E:\7-Zip".to_string(), steam.to_string_lossy().into()];
+        want.extend([steam.join(r"steamapps\appmanifest_10.acf"), second.join(r"steamapps\appmanifest_20.acf"), second.join(r"steamapps\appmanifest_30.acf")].map(|p| p.to_string_lossy().into_owned()));
+        want.sort();
+        assert_eq!(got, want);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// Wipes the virtual disk whose file RIGWISE_WIPE_VHD names (attached by hand), and no other; or the real one

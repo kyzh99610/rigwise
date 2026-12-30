@@ -1890,7 +1890,7 @@ fn match_arp(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
 }
 
 /// Installed through Steam (its uninstall entry is "Steam App <id>"): Steam updates it.
-fn steam_managed(a: &InstalledApp) -> bool {
+pub(crate) fn steam_managed(a: &InstalledApp) -> bool {
     a.key_name.to_lowercase().starts_with("steam app ")
 }
 

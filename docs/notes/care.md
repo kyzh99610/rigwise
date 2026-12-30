@@ -219,6 +219,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same; a drive that stays silent for two minutes is judged by those places alone, and the page says so (`verdict`).
   Not offered when another disk has the same controller serial number: a sanitize takes every namespace of the drive.
   SATA and USB drives have no such documented way from a running Windows: the page points to the maker's tool.
+- How many programs a drive holds comes from the folders of the uninstall entries, and for Steam's games from the manifests in its libraries (`steamapps\libraryfolders.vdf`):
+  their uninstall entries name a folder in Steam's own library even when the game is in another one (7945HX, 2026-12-30: 29 games on the second drive, all counted for C:).
+  Other shops' games are counted by their entries only.
 - Checked on the 13900KS (2026-12-28): the list, that its only drive is refused, and that Windows knows every parameter handed to the methods (`live_wipe_parameters`).
   Really wiped there: a 6 GB virtual disk (`live_wipe_vhd`), as an old Windows disk with four partitions and as an MBR one, made into one NTFS or exFAT volume (6 s) or left empty (3 s); a file could be written to the new volume, and a disk with an open file was refused after 8 s with nothing changed.
   A real SSD too, with its owner's yes: a Samsung 980 PRO 2 TB in a USB enclosure (ROG Strix Arion, "ESD-S1C"), as it came (exFAT), as an old Windows disk with four partitions, locked with BitLocker and as an MBR disk: 7 to 8 s with a new volume, 3 s without; no Explorer window came up, and a second enclosure of the same kind and Windows' own disk stayed as they were.
