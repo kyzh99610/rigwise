@@ -168,12 +168,13 @@ type RegOutcome = { confirm: string | null; restore_point: string; result: RegFi
 type Backup = { name: string; created: string; count: number; path: string };
 /** What a program RigWise uninstalled left behind (leftovers.rs). */
 type Leftover = {
-  id: string; kind: "folder" | "file" | "light" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
-  group: "folder" | "file" | "light" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
+  id: string; kind: "folder" | "file" | "light" | "shortcut" | "task" | "service" | "driver" | "device" | "key" | "value";
+  group: "folder" | "file" | "light" | "shortcut" | "task" | "service" | "driver" | "device" | "startup" | "assoc" | "com" | "settings";
   path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker" | "sibling"; admin: boolean;
 };
 /** An NVIDIA graphics card that is no longer in the PC (oldgpu.rs). `phase`: NVIDIA's own uninstallers come
- *  first ("programs", those with `first`), then its driver packages are the set's items ("drivers"). */
+ *  first ("programs", those with `first`), then its driver packages and the records of its devices are the
+ *  set's items ("drivers"). */
 type OldCard = { card: string; phase: "programs" | "drivers"; programs: { key_name: string; scope: string; x86: boolean; name: string; first: boolean }[] };
 /** `orphans`: ASUS's, `old_card`: a graphics card's, which RigWise didn't uninstall; `when` is "" then */
 type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number; orphans: Orphans | null; old_card: OldCard | null };
@@ -2505,7 +2506,8 @@ async function cleanLeftovers(key: string) {
   const files = picked.filter((i) => ["folder", "file", "shortcut"].includes(i.kind));
   const drv = picked.filter((i) => i.kind === "driver").length;
   const light = picked.filter((i) => i.kind === "light").length;
-  const reg = picked.length - files.length - drv - light;
+  const dev = picked.filter((i) => i.kind === "device").length;
+  const reg = picked.length - files.length - drv - light - dev;
   const big = files.reduce((n, i) => n + i.size, 0);
   const gone = set.orphans?.services.filter((s) => s.gone && picked.some((i) => i.kind === "service" && i.path === s.name)) ?? [];
   const body = [
@@ -2520,10 +2522,11 @@ async function cleanLeftovers(key: string) {
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     drv ? (set.old_card ? t("{n} 个驱动包直接删除，没有备份。以后再用 NVIDIA 显卡，重新装一次驱动就行。", { n: drv }) : t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv })) : "",
+    dev ? t("{n} 条设备记录直接删除，没有备份。以后再装上这张显卡，Windows 会重新认出它。", { n: dev }) : "",
     light ? t("{n} 个灯光组件用它们自己的卸载程序卸掉，不进回收站，也没有备份。以后重新安装 Armoury Crate，它会把需要的再装上。", { n: light }) : "",
     gone.length ? t("{list} 的程序文件已经不在，只删除它的登记。", { list: gone.map(orphanName).join(t("、")) }) : "",
     set.orphans ? t("以后重新安装华硕的软件，它会把自己需要的服务和驱动再装上。") : "",
-    (reg || drv || light) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
+    (reg || drv || light || dev) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
   if ((await modal({ title: t("清理卸载残留"), body, ok: t("清理") })) !== "ok") return;
   const ids = picked.map((i) => i.id);
@@ -4272,14 +4275,14 @@ async function uninstallStore(family: string) {
 
 /** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
 const LEFT_GROUPS: [Leftover["group"], string][] = [
-  ["folder", tk("文件夹")], ["file", tk("文件")], ["light", tk("灯光组件")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["startup", tk("开机启动项")],
+  ["folder", tk("文件夹")], ["file", tk("文件")], ["light", tk("灯光组件")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["device", tk("设备记录")], ["startup", tk("开机启动项")],
   ["assoc", tk("文件关联、网址协议和默认程序")], ["com", tk("COM 组件注册")], ["settings", tk("设置和程序名称缓存")],
 ];
 
 /** One leftover in plain words: a folder or file by its path, a registry value by key and name,
  *  and why it isn't ticked when it isn't (leftovers.rs `why`). */
 function leftLine(i: Leftover) {
-  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.kind === "light" ? i.target : i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
+  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.kind === "light" || i.kind === "device" ? i.target : i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
   const size = i.kind === "folder" ? ` · ${fmtSize(i.size)} · ${t("{n} 个文件", { n: i.files })}` : "";
   const st = S.leftStatus[i.id];
   const why =
@@ -4322,12 +4325,17 @@ function orphansHtml(o: Orphans, items: Leftover[], busy: boolean) {
 }
 
 /** What a graphics card that was taken out left behind, and which of the two steps comes now (oldgpu.rs). */
-function oldCardHtml(o: OldCard, busy: boolean) {
-  let h = `<div class="muted">${esc(o.card ? t("{card} 已经不在这台电脑里了，它的驱动或软件还留着。", { card: o.card }) : t("这台电脑里没有 NVIDIA 显卡，但它的驱动或软件还留着。"))} ${esc(t("如果它是外接显卡，或者只是暂时拔下、在 BIOS 里关掉了，就先别清理。"))}</div>`;
-  if (o.phase === "drivers") return `${h}<p>${esc(t("第 2 步：勾选要删掉的驱动包，再点右上角的清理按钮。"))}</p>`;
+function oldCardHtml(o: OldCard, items: Leftover[], busy: boolean) {
+  const has = (kind: Leftover["kind"]) => items.some((i) => i.kind === kind);
+  // the packages are gone, but Windows Update installs them again for the records (7700X, 2026-12-28)
+  const only = has("device") && !has("driver");
+  const what = only && !o.programs.length ? (o.card ? t("{card} 已经不在这台电脑里了，只剩下 Windows 给它留的设备记录。", { card: o.card }) : t("这台电脑里没有 NVIDIA 显卡，只剩下 Windows 给它留的设备记录。"))
+    : o.card ? t("{card} 已经不在这台电脑里了，它的驱动或软件还留着。", { card: o.card }) : t("这台电脑里没有 NVIDIA 显卡，但它的驱动或软件还留着。");
+  let h = `<div class="muted">${esc(what)} ${esc(t("如果它是外接显卡，或者只是暂时拔下、在 BIOS 里关掉了，就先别清理。"))}</div>`;
+  if (o.phase === "drivers") return `${h}<p>${esc(only ? t("勾选下面的设备记录，再点右上角的清理按钮。") : has("device") ? t("第 2 步：勾选要删掉的驱动包和设备记录，再点右上角的清理按钮。") : t("第 2 步：勾选要删掉的驱动包，再点右上角的清理按钮。"))}</p>`;
   const row = (p: OldCard["programs"][number]) => `<div class="tool-line"><span class="grow">${esc(p.name)}${!/PhysX$/i.test(p.key_name) ? "" : `<div class="meta">${esc(t("可以留着：老游戏没有 NVIDIA 显卡也可能要用 PhysX，拿不准就别卸。"))}</div>`}</span>
     <button class="btn sm" data-act="uninstall-app" data-id="${esc(instId(p))}" ${busy ? "disabled" : ""}>${esc(t("卸载"))}</button></div>`;
-  h += `<p>${esc(t("第 1 步：用 NVIDIA 自己的卸载程序，把下面这些从上到下一个个卸掉。之后这里会列出它没删干净的驱动包。"))}</p>${o.programs.map(row).join("")}`;
+  h += `<p>${esc(t("第 1 步：用 NVIDIA 自己的卸载程序，把下面这些从上到下一个个卸掉。之后这里会列出它没删干净的驱动包和设备记录。"))}</p>${o.programs.map(row).join("")}`;
   return h;
 }
 
@@ -4352,7 +4360,7 @@ function leftoversHtml(busy: boolean) {
       h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
     if (set.orphans) h += orphansHtml(set.orphans, set.items, busy);
-    if (set.old_card) h += oldCardHtml(set.old_card, busy);
+    if (set.old_card) h += oldCardHtml(set.old_card, set.items, busy);
     if (!set.items.length && (set.orphans || set.old_card)) {
       h += `</div>`;
       continue;
@@ -4387,12 +4395,15 @@ function leftoversHtml(busy: boolean) {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("Armoury Crate 给内存、固态硬盘这些设备调灯光用的组件，没有程序在用。会用它们自己的卸载程序卸掉，不进回收站。"))}</div>`;
       }
       if (g === "driver") {
-        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(set.old_card ? t("这台电脑里没有硬件在用这些驱动包。") : t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
+      }
+      if (g === "device") {
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("Windows 给已经不在电脑里的设备留的记录。不删的话，Windows 更新可能会照着它把驱动又装回来。"))}</div>`;
       }
       // folders, shortcuts, tasks, services and drivers one by one; registry entries folded, each with its
       // own box (the hidden key keeps the right list open across re-renders, see render())
       const row = (i: Leftover) => `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
-      if (["folder", "file", "light", "shortcut", "task", "service", "driver"].includes(g)) {
+      if (["folder", "file", "light", "shortcut", "task", "service", "driver", "device"].includes(g)) {
         for (const i of items) h += row(i);
       } else {
         const off = items.filter((i) => !i.default_on).length;

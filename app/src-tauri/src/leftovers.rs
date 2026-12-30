@@ -132,16 +132,17 @@ impl Removed {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Leftover {
     pub id: String,
-    /// folder | file, light (`orphans.rs` only) | shortcut | task | service | driver | key | value
+    /// folder | file, light (`orphans.rs` only) | shortcut | task | service | driver | device (`oldgpu.rs`
+    /// only) | key | value
     pub kind: String,
-    /// how the window groups it: folder | file | light | shortcut | task | service | driver | startup | assoc | com | settings
+    /// how the window groups it: folder | file | light | shortcut | task | service | driver | device | startup | assoc | com | settings
     pub group: String,
-    /// folder or file path, full registry key, task path, service name, a driver's published name (oem43.inf)
-    /// or a lighting part's id
+    /// folder or file path, full registry key, task path, service name, a driver's published name (oem43.inf),
+    /// a lighting part's id or a device's instance ID
     pub path: String,
     pub value: Option<String>,
     /// what it points at (a file in the program's places, a removed ProgID or CLSID), "" for folders;
-    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)", for a lighting part its name
+    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)", for a lighting part or a device its name
     pub target: String,
     pub size: u64,
     pub files: u64,
@@ -1814,7 +1815,8 @@ fn old_card_set() -> Option<LeftoverSet> {
     match look {
         Some(l) if oldgpu::hidden(&l.state.card) => None,
         Some(l) => {
-            log(&format!("old graphics card: \"{}\" is gone, {} of its programs and {} driver packages left ({})", l.state.card, l.state.programs.len(), l.items.len(), l.state.phase));
+            let records = l.items.iter().filter(|x| x.kind == "device").count();
+            log(&format!("old graphics card: \"{}\" is gone, {} of its programs, {} driver packages and {records} device records left ({})", l.state.card, l.state.programs.len(), l.items.len() - records, l.state.phase));
             Some(set(l.items, cleaned, Some(l.state)))
         }
         None => (cleaned > 0).then(|| set(vec![], cleaned, None)),
@@ -2114,7 +2116,8 @@ fn remove_service(name: &str) -> Result<(), String> {
 enum Gone {
     Recycled,
     BackedUp,
-    /// for good (a driver, a lighting part): installing the program again brings it back
+    /// for good (a driver, a lighting part, a device's record): installing the program or the card again
+    /// brings it back
     Deleted,
 }
 
@@ -2153,7 +2156,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         res.messages.push(tr!("{n} 项扫描之后已经不在了（或者情况变了），没有改动", n = gone));
     }
     let needs_backup = chosen.iter().any(|x| matches!(x.kind.as_str(), "key" | "value" | "task" | "service"));
-    if (needs_backup || chosen.iter().any(|x| matches!(x.kind.as_str(), "driver" | "light"))) && !restore_point() {
+    if (needs_backup || chosen.iter().any(|x| matches!(x.kind.as_str(), "driver" | "light" | "device"))) && !restore_point() {
         return Ok(None);
     }
     let dir = if needs_backup { Some(registry::new_backup_dir()?) } else { None };
@@ -2166,7 +2169,8 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
     let order = |x: &&Leftover| match x.kind.as_str() {
         "task" => 0,
         "driver" => 1,
-        "service" => 2,
+        // after the packages, whose own devices' records go with them
+        "service" | "device" => 2,
         "value" => 3,
         "key" => 4,
         "shortcut" => 5,
@@ -2180,7 +2184,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         let what = match &x.value {
             Some(v) => format!("{} → {v}", x.path),
             None if x.kind == "driver" => format!("{} · {}", x.target, x.path),
-            None if x.kind == "light" => x.target.clone(),
+            None if matches!(x.kind.as_str(), "light" | "device") => x.target.clone(),
             None => x.path.clone(),
         };
         let row = |cat: &str| RegIssue {
@@ -2259,6 +2263,14 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             }
             "driver" => {
                 let (reboot, done) = if card { oldgpu::remove(&x.path) } else { remove_driver(&x.path) };
+                if reboot {
+                    res.reboot = true;
+                    crate::system::mark_reboot_needed(&what);
+                }
+                done.map(|_| Gone::Deleted)
+            }
+            "device" => {
+                let (reboot, done) = if card { oldgpu::remove_record(&x.path) } else { (false, Err(tr!("未知的操作"))) };
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);

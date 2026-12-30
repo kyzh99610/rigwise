@@ -19,6 +19,10 @@
 //! `leftovers::clean` removes the ticked ones after a restore point: first the records of the devices that
 //! are gone, then the package, without /force, so Windows refuses one that is still in use.
 //!
+//! The records of the card's own devices (`records`) are listed too, also when no package is left: they often
+//! name a package that NVIDIA's uninstaller has deleted already, so no package leads to them, and Windows
+//! Update installs the driver again for a record whose device isn't there (7700X, 2026-12-28).
+//!
 //! Only packages with one of the names in `ours` count, and only third-party ones (oem*.inf): Windows'
 //! own nvmedisk, nvstor, nvraid and nvdimm start with "nv" too, and none of them is a graphics card's.
 //! Unknown packages of NVIDIA's (USB devices, chipsets) stay. So do CUDA, Broadcast and the like: they
@@ -59,7 +63,8 @@ pub struct Program {
 pub struct OldCard {
     /// "NVIDIA GeForce RTX 4060 Ti"; "" when Windows has no record of it any more
     pub card: String,
-    /// "programs": NVIDIA's own uninstallers come first; "drivers": its driver packages are listed
+    /// "programs": NVIDIA's own uninstallers come first; "drivers": its driver packages and the records of
+    /// its devices are listed
     pub phase: &'static str,
     pub programs: Vec<Program>,
 }
@@ -102,7 +107,7 @@ fn judge(f: &Facts) -> Option<OldCard> {
         return None;
     }
     let before = f.programs.iter().any(|p| p.first);
-    if !before && !f.packages.iter().any(ours) {
+    if !before && !f.packages.iter().any(ours) && records(&f.devices).is_empty() {
         return None;
     }
     let mut names: Vec<&str> = vec![];
@@ -112,6 +117,29 @@ fn judge(f: &Facts) -> Option<OldCard> {
         }
     }
     Some(OldCard { card: names.join(", "), phase: if before { "programs" } else { "drivers" }, programs: f.programs.clone() })
+}
+
+/// "SUBSYS_891D1043": the maker's number of the card, which every part of it on the PCI bus carries.
+fn subsys(id: &str) -> Option<&str> {
+    id.split(['&', '\\']).find(|p| p.starts_with("SUBSYS_"))
+}
+
+/// Windows' records of the card's own devices that aren't in the PC: the card, the parts beside it on the
+/// PCI bus (sound, USB-C) and the sound device on top of them, which comes first because it sits below
+/// one of those. NVIDIA's mainboard chips of old have no card's number and stay.
+fn records(devices: &[system::KnownDevice]) -> Vec<&system::KnownDevice> {
+    let gone = || devices.iter().filter(|d| !d.present);
+    let on_pci = |d: &&system::KnownDevice| d.id.starts_with(r"PCI\VEN_10DE&");
+    let cards: Vec<&str> = gone().filter(on_pci).filter(|d| d.class.eq_ignore_ascii_case("Display")).filter_map(|d| subsys(&d.id)).collect();
+    let sound = gone().filter(|d| d.id.starts_with(r"HDAUDIO\") && d.id.contains("&VEN_10DE&"));
+    sound.chain(gone().filter(on_pci).filter(|d| d.class.eq_ignore_ascii_case("Display") || subsys(&d.id).is_some_and(|s| cards.contains(&s)))).collect()
+}
+
+/// "NVIDIA GeForce RTX 4060 Ti (PCI\VEN_10DE&DEV_2805)": without the numbers of this one card.
+fn record_shown(d: &system::KnownDevice) -> String {
+    let kind: Vec<&str> = d.id.split('\\').nth(1).unwrap_or("").split('&').filter(|p| p.starts_with("VEN_") || p.starts_with("DEV_")).collect();
+    let id = format!(r"{}\{}", d.id.split('\\').next().unwrap_or(""), kind.join("&"));
+    if d.name.is_empty() { id } else { format!("{} ({id})", d.name) }
 }
 
 /// The virtual sound card of NVIDIA's app (nvvad.inf), by its hardware ID. It is made by software and so
@@ -125,7 +153,9 @@ fn virtual_sound(hardware_id: &str, instance: &str) -> bool {
 /// device: Windows then reports code 32, and the overview sent the owner to look for a driver (7700X,
 /// 2026-12-28).
 pub(crate) fn left_behind(hardware_id: &str, instance: &str) -> bool {
-    virtual_sound(hardware_id, instance) && look().is_some_and(|l| !hidden(&l.state.card))
+    // while only the card's records are left, nothing under 卸载残留 takes that device along
+    let goes = |l: &Look| l.state.phase == "programs" || l.items.iter().any(|x| x.kind == "driver");
+    virtual_sound(hardware_id, instance) && look().is_some_and(|l| goes(&l) && !hidden(&l.state.card))
 }
 
 /// Whether a package may go: NVIDIA's, and nothing in the PC uses it. A software-made device (the app's
@@ -173,7 +203,8 @@ pub(crate) fn look() -> Option<Look> {
             let (size, files) = util::dir_size(&store.join(&p.key));
             Leftover { size, files, ..leftovers::item("driver", &p.inf, &leftovers::driver_shown(p, u), true) }
         };
-        removable(&f).iter().map(item).collect()
+        let record = |d: &system::KnownDevice| leftovers::item("device", &d.id, &record_shown(d), true);
+        removable(&f).iter().map(item).chain(records(&f.devices).into_iter().map(record)).collect()
     } else {
         vec![]
     };
@@ -207,6 +238,35 @@ pub(crate) fn remove(inf: &str) -> (bool, Result<(), String>) {
     (reboot, done)
 }
 
+/// Whether the record of a device may go now: Some(false) when it went already (with its package just
+/// before), None when it has to stay. `there` asks Windows' device tree, see `remove`.
+fn record_goes(devices: &[system::KnownDevice], id: &str, there: &dyn Fn(&str) -> bool) -> Option<bool> {
+    if !none_present(devices) {
+        return None;
+    }
+    if !devices.iter().any(|d| d.id == id) {
+        return Some(false);
+    }
+    (records(devices).iter().any(|d| d.id == id) && !there(id)).then_some(true)
+}
+
+/// Remove the record of one of the card's devices (`look` lists its instance ID). Everything is looked at
+/// again first. Also says whether Windows wants a restart.
+pub(crate) fn remove_record(id: &str) -> (bool, Result<(), String>) {
+    match if crate::hw::is_laptop() { None } else { record_goes(&system::known_devices(), id, &system::is_there) } {
+        Some(true) => {}
+        Some(false) => return (false, Ok(())),
+        None => {
+            log(&format!("old graphics card: the record of {id} stays, the device may be in the PC"));
+            return (false, Err(tr!("这个设备可能还在电脑里，没有删除它的记录")));
+        }
+    }
+    match leftovers::pnputil(&["/remove-device", id]) {
+        Ok(reboot) => (reboot, Ok(())),
+        Err(e) => (false, Err(e)),
+    }
+}
+
 // ------------------------------------------------------------------ what the user did with the card
 
 #[derive(Serialize, Deserialize, Default)]
@@ -214,7 +274,7 @@ struct Kept {
     /// 不用了 was clicked for this card (its name)
     #[serde(default)]
     hidden: Option<String>,
-    /// packages removed so far, and when last ("2026-12-26 02:05")
+    /// packages and records removed so far, and when last ("2026-12-26 02:05")
     #[serde(default)]
     cleaned: usize,
     #[serde(default)]
@@ -256,7 +316,7 @@ pub(crate) fn note_cleaned(n: usize) {
     });
 }
 
-/// How many packages went within the last day: the card says so even when nothing is left to list.
+/// How many packages and records went within the last day: the card says so even when nothing is left to list.
 pub(crate) fn cleaned_lately() -> usize {
     let k = load();
     let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
@@ -312,7 +372,13 @@ mod tests {
         // PhysX alone may stay: it holds nothing up, and is no reason for a card by itself
         let physx = Program { first: false, ..driver() };
         assert_eq!(judge(&Facts { programs: vec![physx.clone()], ..swapped() }).unwrap().phase, "drivers");
-        assert!(judge(&Facts { programs: vec![physx], packages: vec![], ..swapped() }).is_none());
+        let nothing = |mut f: Facts| {
+            f.devices.retain(|d| d.present);
+            f
+        };
+        assert!(judge(&nothing(Facts { programs: vec![physx], packages: vec![], ..swapped() })).is_none());
+        // only the records are left (7700X, 2026-12-30): they are a reason for the card too
+        assert_eq!(judge(&Facts { programs: vec![], packages: vec![], ..swapped() }).unwrap(), OldCard { card: "NVIDIA GeForce RTX 4060 Ti".into(), phase: "drivers", programs: vec![] });
         // NVIDIA's uninstaller took the device's record along: the packages alone are enough
         let mut f = Facts { programs: vec![], ..swapped() };
         f.devices.retain(|d| d.present);
@@ -333,7 +399,55 @@ mod tests {
         let mut f = swapped();
         f.devices.push(device(r"PCI\VEN_10DE&DEV_2F04\4&2", "Display", "Microsoft Basic Display Adapter", true));
         assert!(judge(&f).is_none());
-        assert!(judge(&Facts { programs: vec![], packages: vec![package("oem72.inf", "iigd_dch_d.inf", "Intel Corporation")], ..swapped() }).is_none());
+        // another maker's package is none of its leftovers
+        let mut f = Facts { programs: vec![], packages: vec![package("oem72.inf", "iigd_dch_d.inf", "Intel Corporation")], ..swapped() };
+        f.devices.retain(|d| d.present);
+        assert!(judge(&f).is_none());
+    }
+
+    /// The records as they were on the 7700X (2026-12-30), whose own graphics chip is AMD's, in Windows' order.
+    #[test]
+    fn the_cards_records_the_sound_device_first() {
+        let mut all = vec![
+            device(r"PCI\VEN_10DE&DEV_22BD&SUBSYS_891D1043&REV_A1\4&1", "System", "High Definition Audio Controller", false),
+            device(r"PCI\VEN_10DE&DEV_2805&SUBSYS_891D1043&REV_A1\4&0", "Display", "NVIDIA GeForce RTX 4060 Ti", false),
+            device(r"HDAUDIO\FUNC_01&VEN_10DE&DEV_00A6&SUBSYS_1043891D&REV_1001\5&1", "MEDIA", "NVIDIA High Definition Audio", false),
+            device(r"SWD\MMDEVAPI\{0.0.0.00000000}", "AudioEndpoint", "Monitor (NVIDIA High Definition Audio)", false),
+            device(r"PCI\VEN_1002&DEV_164E&SUBSYS_88771043&REV_C1\4&2", "Display", "AMD Radeon(TM) Graphics", true),
+            device(r"HDAUDIO\FUNC_01&VEN_1002&DEV_AA01&SUBSYS_00AA0100&REV_1008\5&2", "MEDIA", "AMD High Definition Audio Device", false),
+            // NVIDIA's chips on mainboards of 2008, and something without a card's number
+            device(r"PCI\VEN_10DE&DEV_0AA2&SUBSYS_82E71043&REV_B1\3&1", "System", "NVIDIA nForce System Management Controller", false),
+            device(r"PCI\VEN_10DE&DEV_1ADB\4&3", "USB", "NVIDIA USB Type-C", false),
+        ];
+        let shown = |all: &[system::KnownDevice]| records(all).into_iter().map(record_shown).collect::<Vec<_>>();
+        assert_eq!(shown(&all), [
+            r"NVIDIA High Definition Audio (HDAUDIO\VEN_10DE&DEV_00A6)",
+            r"High Definition Audio Controller (PCI\VEN_10DE&DEV_22BD)",
+            r"NVIDIA GeForce RTX 4060 Ti (PCI\VEN_10DE&DEV_2805)",
+        ]);
+        // a device that is there is never among them, and without its card a part of it isn't known as one
+        all[1].present = true;
+        assert_eq!(shown(&all), [r"NVIDIA High Definition Audio (HDAUDIO\VEN_10DE&DEV_00A6)"]);
+        assert!(!none_present(&all));
+        assert_eq!(record_shown(&device(r"PCI\VEN_10DE&DEV_2805&SUBSYS_891D1043&REV_A1\4&0", "Display", "", false)), r"PCI\VEN_10DE&DEV_2805");
+    }
+
+    #[test]
+    fn a_record_goes_only_while_its_device_is_out() {
+        let mut all = swapped().devices;
+        let (card, intel) = (all[0].id.clone(), all[2].id.clone());
+        assert_eq!(record_goes(&all, &card, &|_| false), Some(true));
+        // the device tree finds it, or it isn't one of the card's
+        assert_eq!(record_goes(&all, &card, &|_| true), None);
+        assert_eq!(record_goes(&all, &intel, &|_| false), None);
+        assert_eq!(record_goes(&all, r"PCI\VEN_10DE&DEV_2805\GONE", &|_| false), Some(false));
+        // no device list, or a card is back in: nothing goes, not even what isn't in the list
+        assert_eq!(record_goes(&[], &card, &|_| false), None);
+        all[0].present = true;
+        let sound = all[1].id.clone();
+        for id in [card.as_str(), sound.as_str(), "GONE"] {
+            assert_eq!(record_goes(&all, id, &|_| false), None);
+        }
     }
 
     #[test]
@@ -369,6 +483,11 @@ mod tests {
     #[ignore]
     fn live_old_gpu() {
         let t = std::time::Instant::now();
+        let devices = system::known_devices();
+        println!("no device of NVIDIA's present: {}; records of a card that is out:", none_present(&devices));
+        for d in records(&devices) {
+            println!("  {} | {} | in the device tree {} | {:?}", record_shown(d), d.class, system::is_there(&d.id), d.infs);
+        }
         let Some(f) = facts() else {
             println!("no card: a laptop, a device of NVIDIA's is there, or no device list ({:?})", t.elapsed());
             return;

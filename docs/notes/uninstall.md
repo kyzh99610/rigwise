@@ -267,7 +267,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 - A card of its own under 卸载残留 for what DDU is used for after a change of card: NVIDIA's driver, app and driver packages with no NVIDIA card left in the PC.
   The maintainer asked for it on 2026-12-25; the other exception to "only programs uninstalled through RigWise" is `orphans.rs`.
-- It shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup or packages of its graphics driver are there; never on a laptop, where the chip may only be switched off, and never without a device list.
+- It shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup, packages of its graphics driver or records of the card's devices are there; never on a laptop, where the chip may only be switched off, and never without a device list.
   Nor when no display device in the list is present, or the list of programs is empty: `KnownDevice.present` is false when Windows doesn't give it, and a card in use would look gone (the lead's review, 2026-12-26).
   Right before a record is removed, `system::is_there` asks the device tree as well (CM_Locate_DevNodeW finds only devices that are there), because `pnputil /remove-device` would take a card in use too; one hit and the whole package stays.
   A card in a Thunderbolt box or switched off in the BIOS looks the same as one that was taken out, so the card says not to clean up then.
@@ -275,14 +275,20 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   CUDA, Broadcast and other parts aren't named: they are the user's choice.
 - Step 2: the packages NVIDIA left in the driver store, through `leftovers::clean` after a restore point: the records of the absent devices go first, then `pnputil /delete-driver` without /uninstall and /force, so Windows refuses a package in use.
   Only third-party packages (oem*.inf) by NVIDIA with the names in `oldgpu::ours`; Windows' own nvmedisk, nvstor, nvraid and nvdimm are never listed, nor are NVIDIA packages with other names.
+- Step 2 also lists the records of the card's own absent devices (`oldgpu::records`; the maintainer's decision, 2026-12-30), also when no package is left: the display device, what sits beside it on the PCI bus with the same SUBSYS number (sound, USB-C) and its HDAUDIO sound device.
+  They are ticked by default, go after the packages with the sound device first (`pnputil /remove-device`), and a record that went with its package counts as done.
+  Right before each one the device list is read again and `system::is_there` asked (`record_goes`): with any device of NVIDIA's present, on a laptop or without a device list nothing goes.
+  Audio endpoints (SWD\MMDEVAPI) stay, because they run on Windows' own driver, name no NVIDIA ID and give Windows Update nothing to go by; so do records of NVIDIA's old mainboard chips, whose SUBSYS number is another one.
+  No backup: Windows writes new records when a card is put in.
+  Not tried on a real card yet (2026-12-30): the unit tests use the 7700X's records, whose session had removed the real ones by hand with the same command.
 - 不用了 is remembered for that card's name (`old-gpu.json` in `util::private_dir()`), so another card taken out later is mentioned again.
 - Between the two steps Windows reports NVIDIA's virtual sound card (`ROOT\UNNAMED_DEVICE\0000`, hardware ID `USB\VID_0955&PID_9000`, nvvad.inf) with code 32: NVIDIA's uninstaller switches its service off and leaves the device.
   While the card shows here, the device lists say to clean it up here instead of looking for a driver (`oldgpu::left_behind`); the package's removal takes the device along.
-- Not covered: AMD's and Intel's old drivers, and the record of the card's sound controller, which runs on Windows' own driver and does no harm.
-- Open, found on the 7700X (2026-12-30): the driver packages can come back.
+- Not covered: AMD's and Intel's old cards, and the folders, settings and tasks NVIDIA's own uninstallers leave.
+- Why the records go too, found on the 7700X (2026-12-30): with them left, the driver packages came back.
   Step 2 removed five of them on 2026-12-28 at 13:40; at 19:39 that day Windows Update put NVIDIA's 610.88 in again for the card that isn't there (PCI\VEN_10DE&DEV_2805), four packages.
   Four records of the card were still there, none of them present: the display device and its HDAUDIO sound device, which name oem83.inf and oem84.inf (both gone; NVIDIA's own uninstaller runs before step 2), and the sound controller DEV_22BD and an audio endpoint, both on Windows' own drivers.
-  Step 2 finds a record only through a package that is left (`leftovers::driver_use`), so it missed them; after the reinstall the two still named the old packages, not the new oem3.inf and oem8.inf.
+  Up to 0.9.11 step 2 found a record only through a package that is left (`leftovers::driver_use`), so it missed them; after the reinstall the two still named the old packages, not the new oem3.inf and oem8.inf.
   setupapi.dev.log shows that Windows Update went by these records: "Device is not present so driver cannot be updated" for both, then it imported nv_dispig.inf with nvhda, nvpcf and nvppc all the same and marked both records for reinstall.
   On 2026-12-30 the owner cleaned the four packages again and had that PC's session remove the records, the children first (endpoint, HDAUDIO, DEV_22BD, DEV_2805; `pnputil /remove-device`, exit 0 each, after CM_Locate_DevNodeW had said that none is there); no record and no package of NVIDIA's was left and no other device had a problem.
   Whether Windows Update leaves it at that has to show over the next days.

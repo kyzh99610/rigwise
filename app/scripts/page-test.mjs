@@ -889,6 +889,21 @@ const CASES = {
     const un = await answer("uninstall-app", "uninstall_app", "ok");
     if (un.early || un.args?.target?.key_name !== "{SAMPLE}_Display.Driver") out.push(`uninstalling asked for ${JSON.stringify(un.args)}`);
 
+    // the records of its devices: listed by name, never by instance ID, and they go by a sentence of their own
+    const record = (id) => ({ ...item(id, `PCI\\SAMPLE\\${id}`), kind: "device", group: "device", size: 0, files: 0 });
+    await start({ card: "SAMPLE RTX", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), record("rec")]);
+    c = await card();
+    if (!c.text.includes("第 2 步：勾选要删掉的驱动包和设备记录") || c.text.includes("虚拟设备") || !/设备记录\s*1 项/.test(c.text) || !c.text.includes("sample rec") || c.text.includes("PCI\\")) out.push(`step 2 with a record: ${c.text.slice(0, 600)}`);
+    const both = await answer("clean-leftovers", "clean_leftovers", "ok");
+    if (!both.said.includes("1 个驱动包直接删除，没有备份") || !both.said.includes("1 条设备记录直接删除，没有备份") || both.said.includes("注册表项")) out.push(`the dialog about a package and a record: ${both.said}`);
+    if (JSON.stringify(both.args?.ids) !== '["one","rec"]') out.push(`package and record: asked for ${JSON.stringify(both.args)}`);
+    await start({ card: "SAMPLE RTX", phase: "drivers", programs: [] }, [record("rec")]);
+    c = await card();
+    if (!c.text.includes("只剩下 Windows 给它留的设备记录") || c.text.includes("第 2 步") || c.text.includes("驱动包")) out.push(`only a record: ${c.text.slice(0, 600)}`);
+    await start({ card: "SAMPLE RTX", phase: "drivers", programs: [programs[1]] }, [record("rec")]);
+    c = await card();
+    if (!c.text.includes("它的驱动或软件还留着") || c.text.includes("驱动包")) out.push(`a record, and PhysX that stays: ${c.text.slice(0, 600)}`);
+
     await start({ card: "", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), item("two", "oem2.inf")]);
     c = await card();
     if (!c.text.includes("第 2 步") || !c.text.includes("这台电脑里没有 NVIDIA 显卡") || c.acts.includes("uninstall-app")) out.push(`step 2: ${c.acts} ${c.text.slice(0, 400)}`);
