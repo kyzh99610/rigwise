@@ -447,6 +447,15 @@ impl Drop for Lib {
     }
 }
 
+/// Whether these Intel display devices (names as Windows has them) include a graphics card. Only then
+/// is the library started: it says nothing RigWise shows about integrated graphics, and starting it
+/// (Level Zero included) goes to the graphics driver. An i5-14400 with UHD Graphics 730 (Windows 11
+/// 26300.10253) stopped with 0x139 about a second after RigWise's window came up, when the monitor
+/// takes its first reading; whether this library did it isn't known (2026-12-29).
+fn has_card(names: &[String]) -> bool {
+    names.iter().any(|n| crate::display::integrated(n, "Intel") == Some(false))
+}
+
 /// The library, loaded at the first call. None at once while a driver install holds it closed.
 fn lib() -> Option<MutexGuard<'static, Slot>> {
     let mut g = STATE.try_lock().or_else(|e| match e {
@@ -471,7 +480,8 @@ fn lib() -> Option<MutexGuard<'static, Slot>> {
         Slot::Open(l) => l.silent >= LOST,
     } {
         *g = Slot::New;
-        *g = load().map_or_else(|| Slot::None(Instant::now()), |l| Slot::Open(Box::new(l)));
+        let opened = if has_card(&crate::system::intel_display_devices()) { load() } else { None };
+        *g = opened.map_or_else(|| Slot::None(Instant::now()), |l| Slot::Open(Box::new(l)));
     }
     Some(g)
 }
@@ -592,6 +602,31 @@ pub fn memory_kind(number: u32) -> Option<&'static str> {
 mod tests {
     use super::*;
     use std::mem::offset_of;
+
+    #[test]
+    fn integrated_graphics_alone_never_start_the_library() {
+        let has = |v: &[&str]| has_card(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(!has(&[]));
+        assert!(!has(&["Intel(R) UHD Graphics 730"]));
+        assert!(!has(&["Intel(R) UHD Graphics 770"]));
+        assert!(!has(&["Intel(R) Arc(TM) Graphics"]));
+        assert!(!has(&["Intel(R) Arc(TM) 140V GPU (16GB)"]));
+        assert!(!has(&["Microsoft Basic Display Adapter"]));
+        assert!(has(&["Intel(R) Arc(TM) B580 Graphics"]));
+        assert!(has(&["Intel(R) Arc(TM) Pro B50 Graphics"]));
+        assert!(has(&["Intel(R) UHD Graphics 770", "Intel(R) Arc(TM) A770 Graphics"]));
+    }
+
+    /// How long the look for an Intel card takes: the monitor does it once a minute.
+    #[test]
+    #[ignore]
+    fn live_has_card() {
+        for _ in 0..4 {
+            let t = Instant::now();
+            let names = crate::system::intel_display_devices();
+            println!("{names:?} card {} in {:.1} ms", has_card(&names), t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
 
     /// Sizes and offsets as igcl_api.h (v306) gives them with Microsoft's compiler for x64.
     #[test]
