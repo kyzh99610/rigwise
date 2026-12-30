@@ -211,6 +211,15 @@ type WipeDisk = {
   thorough: "yes" | "not_nvme" | "no_command" | "old_windows";
 };
 type Wiped = { ok: boolean; messages: string[] };
+/** 找回误删的文件 (undelete.rs) */
+type UndDrive = { id: string; letter: string; label: string; fs: string; size: number; free: number; removable: boolean; system: boolean; trim: boolean | null; block: string; raw: boolean };
+type UndSummary = { found: number; gone: number; packed: number; stopped: boolean; notes: string[] };
+type UndRow = { id: number; name: string; folder: string; size: number; when: number | null; state: "good" | "part" | "unsure"; binned: boolean; nameless: boolean };
+type UndList = { rows: UndRow[]; all: [number, number][]; by_programs: number };
+/** 搬到新硬盘 (moving.rs) */
+type MoveTarget = { name: string; bus: string; size: number; fits: "yes" | "smaller" | "no" | "unknown"; full: boolean; tool: { label: string; url: string; note: string } | null; why: string };
+type Moving = { from: string; size: number; used: number | null; locked: boolean | null; targets: MoveTarget[] };
+type UndSaved = { saved: number; doubtful: number; failed: number; folder: string; errors: string[]; stopped: boolean };
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string; error?: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
@@ -330,6 +339,9 @@ const S = {
   codeQuery: "", codeResult: null as ErrInfo | null, codeMissing: false,
 
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
+  und: null as UndDrive[] | null, undLoading: false, undErr: "", undOn: null as { drive: UndDrive; deep: boolean } | null, undSum: null as UndSummary | null,
+  undList: null as UndList | null, undText: "", undKind: "", undPrograms: false, undSel: new Set<string>(), undTo: "", undSaved: null as UndSaved | null, undStopping: false,
+  move: null as Moving | null, moveLoading: false, moveErr: "",
   wipe: null as WipeDisk[] | null, wipeLoading: false, wipeErr: "", wiped: null as Wiped | null,
 
   repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[], repFrom: "repair" as Page,
@@ -983,7 +995,7 @@ function jobHtml() {
   const overall = jobOverall(j);
   return `<div class="job"><div class="job-head"><i class="spin"></i>${batchTag()}<b>${esc(t("正在{what}", { what: j.label }))}</b>
       ${which ? `<span class="muted">${esc(which)}</span>` : ""}<span class="grow"></span>
-      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.stage === "restore" ? restoreStopButton(j) : ""}${batchStopButton()}</div>
+      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.task === "undelete" ? ` <button class="btn sm" data-act="und-stop" ${S.undStopping ? "disabled" : ""}>${esc(S.undStopping ? t("正在停止…") : t("停止"))}</button>` : j.stage === "restore" ? restoreStopButton(j) : ""}${batchStopButton()}</div>
     ${barHtml(overall, true)}
     <div class="meta">${esc(j.message)}</div>
     <div class="muted small">${esc(t("这段时间电脑不会自动睡眠，可以去做别的事；完成后任务栏图标会闪一下提醒你。"))}</div></div>`;
@@ -1483,6 +1495,94 @@ async function scanDisks(after = false) {
     S.disksLoading = false;
     if (S.disksAgain) { S.disksAgain = false; void scanDisks(); }
     else render();
+  }
+}
+
+/** 找回误删的文件: the drives that can be searched. Only on a click: it wakes disks that sleep. */
+async function loadUndelete() {
+  if (S.undLoading) return;
+  S.undLoading = true;
+  S.undErr = "";
+  render();
+  try {
+    S.und = await invoke<UndDrive[]>("undelete_drives");
+  } catch (e) {
+    S.und = null;
+    S.undErr = errText(e);
+  } finally {
+    S.undLoading = false;
+    render();
+  }
+}
+
+/** The part of what was found that fits the search box and the kinds. */
+async function listUndelete() {
+  const filter = { text: S.undText, kind: S.undKind, programs: S.undPrograms };
+  try {
+    const l = await invoke<UndList>("undelete_list", { filter });
+    // typed on meanwhile: that answer comes too
+    if (filter.text !== S.undText || filter.kind !== S.undKind || filter.programs !== S.undPrograms) return;
+    S.undList = l;
+    // what is ticked stays in sight: only files of this list can be saved
+    const here = new Set(l.all.map((x) => String(x[0])));
+    for (const id of S.undSel) if (!here.has(id)) S.undSel.delete(id);
+  } catch (e) {
+    S.undErr = errText(e);
+  }
+  patch("und-list", undListHtml());
+}
+
+async function scanUndelete(id: string, deep: boolean) {
+  if (!S.admin) return askAdmin(t("查找误删的文件"));
+  if (refuseWhileBusy()) return;
+  const drive = S.und?.find((d) => d.id === id && !d.block);
+  if (!drive) return;
+  Object.assign(S, { undOn: { drive, deep }, undSum: null, undList: null, undSaved: null, undErr: "", undText: "", undKind: "", undPrograms: false, undStopping: false });
+  S.undSel.clear();
+  startJob("undelete", t("查找误删的文件"), null, []);
+  try {
+    S.undSum = await invoke<UndSummary>("undelete_scan", { id, deep });
+    await listUndelete();
+  } catch (e) {
+    S.undErr = t("没找成：{e}", { e: errText(e) });
+  } finally {
+    await endJob();
+  }
+}
+
+async function saveUndelete() {
+  if (!S.admin) return askAdmin(t("保存找回的文件"));
+  if (refuseWhileBusy()) return;
+  const to = undTargets().find((d) => d.letter === S.undTo) ?? undTargets()[0];
+  if (!to || !S.undSel.size) return;
+  Object.assign(S, { undSaved: null, undErr: "", undStopping: false });
+  startJob("undelete", t("保存找回的文件"), null, []);
+  try {
+    S.undSaved = await invoke<UndSaved>("undelete_save", { ids: [...S.undSel].map(Number), letter: to.letter });
+    toast(S.undSaved.failed || S.undSaved.stopped ? t("有的文件没存成，原因见列表上面") : t("已保存"), S.undSaved.failed || S.undSaved.stopped ? "bad" : "ok");
+  } catch (e) {
+    S.undErr = t("没有保存：{e}", { e: errText(e) });
+    toast(t("没有保存，原因见列表上面"), "bad");
+  } finally {
+    await endJob();
+    void loadUndelete();
+  }
+}
+
+/** 搬到新硬盘: where Windows would fit. Only on a click: it wakes disks that sleep. */
+async function scanMoving() {
+  if (S.moveLoading) return;
+  S.moveLoading = true;
+  S.moveErr = "";
+  render();
+  try {
+    S.move = await invoke<Moving>("scan_moving");
+  } catch (e) {
+    S.move = null;
+    S.moveErr = errText(e);
+  } finally {
+    S.moveLoading = false;
+    render();
   }
 }
 
@@ -3003,6 +3103,110 @@ async function runRepair(tool: string): Promise<boolean> {
   return true;
 }
 
+const undName = (d: UndDrive) => [d.letter || t("没有盘符"), d.label].filter(Boolean).join(" ");
+/** Where found files can go: any other drive with a letter. */
+const undTargets = () => (S.und ?? []).filter((d) => d.letter && !d.raw && d.free > 0 && d.id !== S.undOn?.drive.id);
+const UND_KINDS: [string, string][] = [["", tk("全部")], ["photo", tk("照片")], ["video", tk("视频")], ["doc", tk("文档")], ["audio", tk("音乐")], ["archive", tk("压缩包")], ["other", tk("其他")]];
+const UND_STATE: Record<UndRow["state"], [string, string]> = { good: ["ok", tk("多半完好")], part: ["warn", tk("缺了一部分")], unsure: ["warn", tk("可能不完整")] };
+/** The backend gives the time as the clock on the wall showed it. */
+const wallTime = (secs: number | null) => (secs == null ? "—" : new Date(secs * 1000).toISOString().slice(0, 16).replace("T", " "));
+
+function undListHtml(): string {
+  const l = S.undList, busy = !!S.busy;
+  if (!l) return "";
+  const size = new Map(l.all.map((x) => [String(x[0]), x[1]]));
+  const bytes = [...S.undSel].reduce((n, id) => n + (size.get(id) ?? 0), 0);
+  const to = undTargets(), all = l.all.length > 0 && S.undSel.size === l.all.length;
+  let h = `<div class="toolbar"><label class="check-line small"><input type="checkbox" data-act-change="und-all" ${all ? "checked" : ""} ${busy || !l.all.length ? "disabled" : ""}> ${esc(t("全选这 {n} 个", { n: l.all.length }))}</label><span class="grow"></span>
+    ${to.length ? `<label class="small" for="und-to">${esc(t("存到"))}</label><select class="input" id="und-to" data-act-change="und-to" ${busy ? "disabled" : ""}>${to.map((d) => `<option value="${esc(d.letter)}" ${d.letter === S.undTo ? "selected" : ""}>${esc(undName(d))}${esc(t("（剩余 {size}）", { size: fmtSize(d.free) }))}</option>`).join("")}</select>` : ""}
+    <button class="btn primary" data-act="und-save" ${busy || !S.undSel.size || !to.length ? "disabled" : ""}>${esc(S.undSel.size ? t("保存选中的 {n} 个（{size}）", { n: S.undSel.size, size: fmtSize(bytes) }) : t("保存选中的文件"))}</button></div>`;
+  if (!to.length) h += `<div class="note warn">${esc(t("找回的文件不能存回同一个盘，那样可能正好盖掉别的还没找回的文件。请插上另一个 U盘或移动硬盘，再点“重新查看”。"))}</div>`;
+  if (!l.rows.length) return `${h}<div class="panel empty">${esc(t("没有符合的文件"))}</div>`;
+  h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("文件"))}</th><th class="nowrap">${esc(t("大小"))}</th><th class="nowrap">${esc(t("时间"))}</th><th class="nowrap">${esc(t("还剩多少"))}</th></tr>${l.rows
+    .map((r) => {
+      const where = r.nameless ? t("按内容找到的，原来的名字找不回来") : [r.folder || t("最上层的文件夹"), r.binned ? t("从回收站清空的") : ""].filter(Boolean).join(" · ");
+      return `<tr><td class="chk"><input type="checkbox" data-sel="undelete" data-id="${r.id}" aria-label="${esc(r.name)}" ${S.undSel.has(String(r.id)) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
+        <td class="und-name"><div class="name">${esc(r.name)}</div><div class="meta">${esc(where)}</div></td><td class="nowrap">${fmtSize(r.size)}</td><td class="nowrap">${wallTime(r.when)}</td>
+        <td class="nowrap"><span class="tag ${UND_STATE[r.state][0]}">${esc(t(UND_STATE[r.state][1]))}</span></td></tr>`;
+    }).join("")}</table></div>`;
+  if (l.all.length > l.rows.length) h += `<p class="muted small">${esc(t("这里只列出最新的 {shown} 个，一共 {n} 个。用上面的搜索和类型缩小范围。", { shown: l.rows.length, n: l.all.length }))}</p>`;
+  return h;
+}
+
+function undeleteHtml(): string {
+  const busy = !!S.busy, l = S.und, on = S.undOn, sum = S.undSum, saved = S.undSaved;
+  let h = `<h2>${esc(t("找回误删的文件"))}</h2><div class="panel wipe-head">
+    <div class="tool"><div class="grow"><div>${esc(t("删掉的文件，只要原来的位置还没被别的东西占用，就可能找回来，清空过回收站也行。找的时候只读取，不改动那个盘；找到的文件存到另一个盘。"))}</div>
+      <div class="meta">${esc(t("发现误删后，先别再往那个盘里存东西。U盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，要尽快找。"))}</div></div>
+      <button class="btn" data-act="und-drives" ${S.undLoading || busy ? "disabled" : ""}>${S.undLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("查看能查找的盘"))}</button></div>`;
+  for (const d of l ?? []) {
+    const about = [d.fs || t("Windows 读不出它的格式"), t("{free} 空闲，共 {size}", { free: fmtSize(d.free), size: fmtSize(d.size) }), d.removable ? t("U盘 / 存储卡") : d.system ? t("装着 Windows") : ""].filter(Boolean).join(" · ");
+    h += `<div class="tool"><div class="grow"><div class="name">${esc(undName(d))}</div><div class="meta">${esc(d.raw && !d.block ? t("{size}，Windows 读不出它的格式，只能按内容找", { size: fmtSize(d.size) }) : about)}</div>${d.block ? `<div class="meta">${esc(d.block)}</div>` : ""}</div>
+      ${d.block ? "" : `${d.raw ? "" : `<button class="btn" data-act="und-scan" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("查找"))}</button>`}<button class="btn" data-act="und-deep" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("深度查找"))}</button>`}</div>`;
+  }
+  if (l?.length) h += `<div class="meta und-deep">${esc(t("“查找”找还留着名字的文件，一般一分钟以内。格式化过的盘，或者“查找”没找到时，再用“深度查找”：它把空闲的空间从头读一遍，按内容认出照片、视频和文档，但原来的名字找不回来，容量大的盘可能要几个小时。"))}</div>`;
+  if (l && !l.length) h += `<div class="note info wiped">${esc(t("没有读到能查找的盘。"))}</div>`;
+  h += "</div>";
+  if (S.undErr) h += `<div class="note bad">${esc(S.undErr)}</div>`;
+  if (saved) {
+    const text = [saved.saved ? t("保存了 {n} 个文件，在 {folder}", { n: saved.saved, folder: saved.folder }) : t("一个文件也没存成"), saved.doubtful ? t("其中 {n} 个可能不完整，请打开看看", { n: saved.doubtful }) : "",
+      saved.failed ? t("{n} 个没存成：{errors}", { n: saved.failed, errors: saved.errors.join(t("；")) }) : "", saved.stopped ? t("中途停止了，后面的没有保存") : ""].filter(Boolean);
+    h += `<div class="note ${saved.failed || saved.stopped || !saved.saved ? "warn" : "ok"} und-saved"><div class="grow">${text.map((x) => `<div>${esc(x)}</div>`).join("")}</div>${saved.saved ? `<button class="btn sm" data-act="und-show">${esc(t("打开文件夹"))}</button>` : ""}</div>`;
+  }
+  if (!sum || !on) return h;
+  const lines = [
+    sum.found ? t("{drive} 上找到 {n} 个还能保存的文件。", { drive: undName(on.drive), n: sum.found }) : t("{drive} 上没有找到还能保存的文件。", { drive: undName(on.drive) }),
+    sum.stopped ? t("查找中途停止了，可能还有没找到的。") : "",
+    sum.gone ? t("另有 {n} 个只剩名字，内容已经被覆盖或清掉，找不回来了。", { n: sum.gone }) : "",
+    sum.packed ? t("{n} 个是用 Windows 的压缩或加密功能存的，机灵还不会找回这种文件。", { n: sum.packed }) : "",
+    !sum.found && !on.deep && !sum.stopped ? t("如果这个盘格式化过，可以再试试“深度查找”。") : "",
+    ...sum.notes,
+  ].filter(Boolean);
+  h += `<div class="note info">${lines.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`;
+  if (!sum.found) return h;
+  const byPrograms = S.undList?.by_programs ?? 0;
+  return `${h}<div class="toolbar"><input class="search" id="undflt" placeholder="${esc(t("搜索文件名或文件夹…"))}" title="${esc(t("搜索文件名或文件夹…"))}" value="${esc(S.undText)}">
+      <select class="input" data-act-change="und-kind" aria-label="${esc(t("类型"))}">${UND_KINDS.map(([k, label]) => `<option value="${k}" ${k === S.undKind ? "selected" : ""}>${esc(t(label))}</option>`).join("")}</select>
+      ${byPrograms ? `<label class="check-line small"><input type="checkbox" data-act-change="und-programs" ${S.undPrograms ? "checked" : ""}> ${esc(t("也列出 Windows 和软件自己删的（{n} 个）", { n: byPrograms }))}</label>` : ""}</div>
+    <div id="und-list">${undListHtml()}</div>`;
+}
+
+const MOVE_FITS: Record<MoveTarget["fits"], [string, string]> = {
+  yes: ["ok", tk("放得下")], smaller: ["ok", tk("比原来的小，但现在的内容放得下")], no: ["bad", tk("太小，放不下")], unknown: ["warn", tk("比原来的小，没读出放不放得下")],
+};
+
+function movingHtml(): string {
+  const m = S.move;
+  let h = `<h2>${esc(t("搬到新硬盘"))}</h2><div class="panel wipe-head">
+    <div class="tool"><div class="grow"><div>${esc(t("换新硬盘时，把 Windows、软件和文件原样搬过去，不用重装。机灵自己不搬，它会认出新硬盘的牌子，带你去用厂家自己的免费工具。"))}</div>
+      <div class="meta">${esc(t("先把新硬盘装上，或者用 USB 硬盘盒接上。"))}</div></div>
+      <button class="btn" data-act="scan-moving" ${S.moveLoading || S.busy ? "disabled" : ""}>${S.moveLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(m ? t("重新查看") : t("看看能搬到哪块硬盘"))}</button></div>`;
+  if (m) {
+    h += `<div class="tool"><div class="grow"><div class="name">${esc(m.from || t("未知硬盘"))}</div><div class="meta">${esc(m.used == null ? t("现在装着 Windows · 共 {size}，没读出用了多少", { size: fmtSize(m.size) }) : t("现在装着 Windows · 共 {size}，用了 {used}", { size: fmtSize(m.size), used: fmtSize(m.used) }))}</div></div></div>`;
+    for (const x of m.targets) {
+      const [cls, label] = MOVE_FITS[x.fits];
+      h += `<div class="tool"><div class="grow"><div class="name">${esc(x.name || t("未知硬盘"))} <span class="tag ${cls}">${esc(t(label))}</span></div>
+        <div class="meta">${esc([x.bus, fmtSize(x.size)].filter(Boolean).join(" · "))}${x.full ? ` · ${esc(t("上面有东西，搬家时会全部清掉"))}` : ""}</div>
+        <div class="meta">${esc(x.tool ? t("{tool}：{note}", { tool: x.tool.label, note: x.tool.note }) : x.why)}</div></div>
+        ${x.tool && x.fits !== "no" ? `<button class="btn" data-act="url" data-url="${esc(x.tool.url)}" title="${esc(x.tool.url)}">${esc(t("打开官方页面"))}</button>` : ""}</div>`;
+    }
+    if (!m.targets.length) h += `<div class="note info wiped">${esc(t("除了装着 Windows 的这块，没有看到别的硬盘。U盘和存储卡不算。"))}</div>`;
+    else {
+      const steps = [
+        t("先把重要的文件另外备份一份。"),
+        m.locked ? t("Windows 的盘现在开着 BitLocker 或设备加密，厂家的工具多半搬不了加密的盘。先在 Windows 设置里关掉它，等解密完，搬好以后再打开。")
+          : m.locked == null ? t("没读出 Windows 的盘有没有用 BitLocker 加密。加密了的话，要先关掉再搬。") : "",
+        t("用厂家的工具搬：旧硬盘选作来源，新硬盘选作目标，别选反。新硬盘上原有的东西会全部清掉。"),
+        t("搬完关机，拆下旧硬盘，看看能不能从新硬盘启动。"),
+        t("用几天都正常，再把旧硬盘接回来，用下面的“清空整块硬盘”清掉它。"),
+      ].filter(Boolean);
+      h += `<ol class="move-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>`;
+    }
+  }
+  h += "</div>";
+  return S.moveErr ? `${h}<div class="note bad">${esc(t("没读出硬盘：{e}", { e: S.moveErr }))}</div>` : h;
+}
+
 const wipeName = (d: WipeDisk) => d.inside || d.model || t("未知硬盘");
 const PART_KIND: Record<WipePart["kind"], string> = {
   efi: tk("启动分区"), reserved: tk("保留分区"), recovery: tk("恢复分区"), windows: tk("装着 Windows"), data: tk("数据"), linux: tk("Linux 分区"), other: tk("其他分区"),
@@ -3603,6 +3807,8 @@ function findables(): Find[] {
   part("winupdate", t("重置更新组件"), "reset");
   part("winupdate", t("重装当前 Windows（保留文件和应用）"), "reinstall recovery");
   for (const r of Object.values(REPAIRS)) part("repair", t(r.title), t(r.body));
+  part("disks", t("找回误删的文件"), "undelete recover restore deleted files photos recuva");
+  part("disks", t("搬到新硬盘"), "migrate clone move new ssd upgrade acronis");
   part("disks", t("清空整块硬盘"), "wipe erase format partition diskpart clean");
   part("bench", t("内存检测"), "memtest ram");
   part("bench", t("CPU 烤机 + 计算校验"), "prime95 stress");
@@ -5438,7 +5644,7 @@ function pageDisks() {
     </div>`;
   }
   h += `<p class="muted small">${esc(t("提示：“异常断电”是硬盘没收到关机通知就断了电。移动硬盘常见于没“安全弹出”就拔；内置硬盘则多来自死机后强制关机、突然断电或重启，次数一直在涨说明电脑经常死机或掉电。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。"))}</p>`;
-  return h + wipeHtml();
+  return h + undeleteHtml() + movingHtml() + wipeHtml();
 }
 
 /** How the page colours the protection state. */
@@ -6598,7 +6804,7 @@ function focusKey(el: Element | null): string {
 }
 
 // ------------------------------------------------------------------ events
-const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel, debloat: () => S.debSel, lights: () => S.acSel };
+const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel, debloat: () => S.debSel, lights: () => S.acSel, undelete: () => S.undSel };
 
 document.addEventListener("click", async (ev) => {
   const el = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
@@ -6650,6 +6856,13 @@ document.addEventListener("click", async (ev) => {
     case "scan-wu": void scanWu(); break;
     case "recheck-wu": void scanDrivers(); void scanWu(); break;
     case "scan-disks": void scanDisks(); break;
+    case "scan-moving": void scanMoving(); break;
+    case "und-drives": void loadUndelete(); break;
+    case "und-scan": void scanUndelete(id, false); break;
+    case "und-deep": void scanUndelete(id, true); break;
+    case "und-save": void saveUndelete(); break;
+    case "und-stop": S.undStopping = true; void invoke("undelete_cancel"); render(); break;
+    case "und-show": void invoke<string>("undelete_show").then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "scan-wipe": S.wiped = null; void scanWipe(); break;
     case "wipe-disk": void wipeDisk(id); break;
     case "scan-junk": void scanJunk(); break;
@@ -6866,6 +7079,7 @@ document.addEventListener("toggle", (ev) => {
   if (log) log.scrollTop = log.scrollHeight;
 }, true);
 
+let undTimer = 0;
 /** What was typed into one of the search boxes. */
 function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
@@ -6877,6 +7091,10 @@ function typed(el: HTMLInputElement) {
   } else if (el.id === "stflt") {
     S.stFilter = el.value;
     patch("st-list", startupList());
+  } else if (el.id === "undflt") {
+    S.undText = el.value;
+    window.clearTimeout(undTimer);
+    undTimer = window.setTimeout(() => void listUndelete(), 150);
   } else if (el.id === "pflt") {
     H.procFilter = el.value;
     patch("mon-body", monBody());
@@ -8494,6 +8712,10 @@ function onPcChange(act: string, el: HTMLInputElement | HTMLSelectElement) {
   const v = el.value;
   const checked = (el as HTMLInputElement).checked;
   switch (act) {
+    case "und-to": S.undTo = v; break;
+    case "und-kind": S.undKind = v; void listUndelete(); break;
+    case "und-programs": S.undPrograms = checked; void listUndelete().then(render); break;
+    case "und-all": S.undSel.clear(); if (checked) S.undList?.all.forEach((x) => S.undSel.add(String(x[0]))); render(); break;
     case "oc-tips": H.oc = checked; localStorage.setItem("oc-tips", checked ? "1" : "0"); void loadTips(); break;
     case "mon-probe": void invoke("sensors_probe", { on: checked }); if (H.snap) H.snap.probing = checked; break;
     case "bench-drive": H.benchDrive = v; break;

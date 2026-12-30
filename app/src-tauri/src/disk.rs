@@ -959,7 +959,7 @@ fn left_alone(driver: Option<&str>, bus: Option<u32>) -> bool {
 }
 
 /// The numbers of the disks `left_alone` names.
-fn disks_left_alone() -> Vec<i64> {
+pub(crate) fn disks_left_alone() -> Vec<i64> {
     // STORAGE_DEVICE_DESCRIPTOR.BusType, which Windows itself asks every disk for
     let bus = |i: i64| Some(u32::from_le_bytes(query(i, &[0u8; 12], 1024)?.get(28..32)?.try_into().ok()?));
     disk_instances().into_iter().filter(|(i, id)| left_alone(crate::pcie::disk_driver(id).as_deref(), bus(*i))).map(|d| d.0).collect()

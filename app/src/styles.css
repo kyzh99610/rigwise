@@ -317,6 +317,7 @@ details.grp .tbl { margin-bottom: 12px; }
 .panel.fail { border-left: 4px solid var(--bad); margin-bottom: 10px; }
 .panel.fixbox { border-left: 4px solid var(--brand); margin-bottom: 14px; }
 .tag { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 10px; background: var(--track); color: var(--ink-2); margin-left: 4px; }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
 .tag.warn { background: var(--warn-soft); color: var(--warn); }
 .tag.bad { background: var(--bad-soft); color: var(--bad); }
 .tag.info { background: var(--brand-soft); color: var(--info-ink); }
@@ -344,7 +345,13 @@ tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparen
 .panel.guard p { margin: 0 0 10px; }
 .panel.guard .toolbar { margin: 16px 0 2px; }
 .panel.disk.wipe .tbl { margin: 12px 0 6px; }
-.wipe-top { overflow-wrap: anywhere; }
+.wipe-top, .und-name { overflow-wrap: anywhere; }
+.move-steps { margin: 12px 0 2px; padding-left: 20px; line-height: 1.7; }
+.meta.und-deep { margin-top: 10px; }
+.note.und-saved { display: flex; gap: 12px; align-items: center; }
+#und-list { margin-bottom: 22px; }
+/* up to 400 rows: they scroll in a box of their own, so the sections below stay within reach */
+#und-list .tbl { max-height: 560px; overflow-y: auto; }
 .note.wiped { margin: 12px 0 0; }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0 8px; }
 .metric { background: var(--panel-2); border-radius: 10px; padding: 8px 12px; }
