@@ -281,5 +281,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Not covered: AMD's and Intel's old drivers, and the record of the card's sound controller, which runs on Windows' own driver and does no harm.
 - Open, found on the 7700X (2026-12-30): the driver packages can come back.
   Step 2 removed five of them on 2026-12-28 at 13:40; at 19:39 that day Windows Update put NVIDIA's 610.88 in again for the card that isn't there (PCI\VEN_10DE&DEV_2805), four packages.
-  The records of the card and of its sound controller were still there: they name two packages that NVIDIA's own uninstaller had deleted before, and step 2 finds a record only through a package that is left (`leftovers::driver_use`).
+  Four records of the card were still there, none of them present: the display device and its HDAUDIO sound device, which name oem83.inf and oem84.inf (both gone; NVIDIA's own uninstaller runs before step 2), and the sound controller DEV_22BD and an audio endpoint, both on Windows' own drivers.
+  Step 2 finds a record only through a package that is left (`leftovers::driver_use`), so it missed them; after the reinstall the two still named the old packages, not the new oem3.inf and oem8.inf.
+  setupapi.dev.log shows that Windows Update went by these records: "Device is not present so driver cannot be updated" for both, then it imported nv_dispig.inf with nvhda, nvpcf and nvppc all the same and marked both records for reinstall.
+  On 2026-12-30 the owner cleaned the four packages again and had that PC's session remove the records, the children first (endpoint, HDAUDIO, DEV_22BD, DEV_2805; `pnputil /remove-device`, exit 0 each, after CM_Locate_DevNodeW had said that none is there); no record and no package of NVIDIA's was left and no other device had a problem.
+  Whether Windows Update leaves it at that has to show over the next days.
 - `live_old_gpu` prints what it finds.

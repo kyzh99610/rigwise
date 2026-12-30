@@ -40,6 +40,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The same failure was 0x80070643 in RigWise's window and 0x8024200B in the System log (WindowsUpdateClient, event 20), so both count as "the installer failed" (`wuerr::INSTALLER_FAILED`).
   In event 2001 "Current" is the version that didn't go in and "Previous" the one in use.
   After a retry had put the same version in at 20:30, Windows Update's history had no entry of the failure; whether it had one before isn't known.
+  RigWise had started that install itself (its log: ready at 12:39:36 local time, failed at 12:39:38), so it is the case of `definitions_reason`: the event was written between the two.
   Not tried: the new text in the window during a real failure.
 - Optional updates, the ones Settings shows with a "Download & install" link of their own, are found only by a search that asks for `DeploymentAction='OptionalInstallation'`: Microsoft documents that a search naming no action means 'Installation'.
   Until 0.8.34 RigWise named none, so on the COLORFUL X870E (2026-12-25) the page said that Windows was up to date while Settings offered KB5143899 (26300.10253).
