@@ -11,6 +11,12 @@
 //!    (GitHub API, cached); if that can't be read, the date a scan on this PC first offered it.
 //!
 //! The user can approve one exact installer (by SHA-256) or one version from the result list.
+//!
+//! Two gaps are the user's decision as well, since nothing on the PC can close them: an installer
+//! that Defender couldn't scan while no other antivirus is on (`scanned`, approved per file), and one
+//! whose maker no signature names while the installed copy gives nothing to compare with (approved per
+//! program: most small free tools never sign anything).
+//!
 //! The records that decide what may be installed live in `util::trust_dir()` (admin-only folder
 //! when elevated); the date cache is plain data in the user's data folder.
 
@@ -24,9 +30,10 @@ use std::time::Duration;
 use winreg::enums::*;
 use winreg::RegKey;
 
-use crate::apps::{AppUpdate, InstalledApp};
+use crate::apps::{AppUpdate, InstalledApp, ItemAction, ItemResult};
 use crate::util;
-use crate::verify::{self, SigState};
+use crate::verify::{self, ScanInfo, ScanState, SigState};
+use crate::Reporter;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -37,7 +44,14 @@ struct Trust {
     allow_signer: Vec<String>,
     /// versions the user chose to install before the waiting time was over: "id|version"
     allow_new: Vec<String>,
+    /// installers the user approved although no antivirus had looked at them: "id|sha256"
+    allow_unscanned: Vec<String>,
+    /// programs the user trusts although no signature names their maker: "id|" + ANY_VERSION
+    allow_unsigned: Vec<String>,
 }
+
+/// What an "unsigned" approval is for: every version of the program, until a signed one is installed.
+pub const ANY_VERSION: &str = "any";
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
@@ -404,6 +418,8 @@ pub fn remember_publisher(id: &str, signer: &str, version: &str) {
     let prefix = format!("{id}|");
     t.allow_signer.retain(|k| !k.starts_with(&prefix));
     t.allow_new.retain(|k| !k.starts_with(&prefix));
+    t.allow_unscanned.retain(|k| !k.starts_with(&prefix));
+    t.allow_unsigned.retain(|k| !k.starts_with(&prefix));
     save(&f, &t);
 }
 
@@ -424,9 +440,17 @@ pub fn approve(kind: &str, id: &str, value: &str) -> Result<(), String> {
     let _g = LOCK.lock();
     let f = trust_file();
     let mut t: Trust = load(&f);
+    approve_in(&mut t, kind, id, value)?;
+    save(&f, &t);
+    Ok(())
+}
+
+fn approve_in(t: &mut Trust, kind: &str, id: &str, value: &str) -> Result<(), String> {
     let list = match kind {
         "signer" if value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) => &mut t.allow_signer,
         "wait" => &mut t.allow_new,
+        "unscanned" if value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) => &mut t.allow_unscanned,
+        "unsigned" if value == ANY_VERSION => &mut t.allow_unsigned,
         _ => return Err(tr!("不认识的确认类型")),
     };
     let k = key(id, value);
@@ -436,7 +460,6 @@ pub fn approve(kind: &str, id: &str, value: &str) -> Result<(), String> {
     if list.len() > 200 {
         list.drain(..list.len() - 200);
     }
-    save(&f, &t);
     Ok(())
 }
 
@@ -719,6 +742,143 @@ pub fn days_left(age_hours: i64, min_days: u32) -> Option<i64> {
     }
 }
 
+// ------------------------------------------------------------------ stopped before the installer ran
+
+/// Why an install stopped before its installer ran.
+#[derive(Debug, Clone)]
+pub enum Stop {
+    /// refused, or something failed
+    No(String),
+    /// waits for the user's decision: what to say, and what the window's button approves
+    Ask(String, ItemAction),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Self {
+        Stop::No(e)
+    }
+}
+
+impl Stop {
+    /// Into the item's result and its line in the window.
+    pub fn put(self, r: &mut ItemResult, item: &str, rep: &Reporter) {
+        let (msg, stage) = match self {
+            Stop::No(m) => (m, "error"),
+            Stop::Ask(m, a) => {
+                r.checks.push(scan_setting_hint());
+                r.action = Some(a);
+                (m, "hold")
+            }
+        };
+        rep.send(item, stage, &msg);
+        r.message = msg;
+    }
+}
+
+/// The install of the last job that waits for the user's decision, for the commands that answer with
+/// text only (Intel's tool, a maker's app, 另装, the Armoury Crate repair): the window asks for it
+/// after such a command failed (`held_install`). Installs run one at a time, so one is enough.
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Held {
+    pub kind: String,
+    pub id: String,
+    pub value: String,
+}
+
+/// The text of a stop, keeping what it waits for in `HELD`.
+pub fn hold(id: &str, s: Stop) -> String {
+    match s {
+        Stop::No(m) => m,
+        Stop::Ask(m, a) => {
+            *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Held { kind: a.kind, id: id.into(), value: a.value });
+            m
+        }
+    }
+}
+
+pub fn take_held() -> Option<Held> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+// ------------------------------------------------------------------ the virus scan before an install
+
+/// What the scan of one file means.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scan {
+    /// a line for the result's checks: nothing found, or another antivirus guards this PC
+    Fine(String),
+    Threat(String),
+    /// nothing has looked at the file; the reason as a sentence without its full stop
+    NotScanned(String),
+}
+
+/// Scan `file` with Microsoft Defender. Where Defender can't, another antivirus that Windows lists as
+/// on will do: it has switched Defender off and checks every file itself as it opens.
+pub fn scan(file: &Path) -> Scan {
+    judge(verify::defender_scan(file), crate::defender::other_guard)
+}
+
+fn judge(s: ScanInfo, other: impl FnOnce() -> Result<Option<String>, String>) -> Scan {
+    match s.state {
+        ScanState::Clean => Scan::Fine(format!("✔ {}", s.detail)),
+        ScanState::Threat => Scan::Threat(s.detail),
+        ScanState::Unavailable => match other() {
+            Ok(Some(name)) => Scan::Fine(tr!("ℹ 没有用 Defender 扫描：这台电脑由 {name} 保护，它会在文件打开时自己检查", name)),
+            Ok(None) => Scan::NotScanned(tr!("{detail}，Windows 里也没有开着的其他杀毒软件", detail = s.detail)),
+            Err(_) => Scan::NotScanned(tr!("{detail}，也没能确认有没有别的杀毒软件在保护这台电脑", detail = s.detail)),
+        },
+    }
+}
+
+fn scan_setting_hint() -> String {
+    tr!("ℹ 这台电脑本来就不用 Defender 的话，可以在“设置”里关掉“安装前用 Microsoft Defender 扫描安装包”，以后不再为这个停下来")
+}
+
+/// `scan` for an installer that is about to run: Ok = the line for the checks. An installer nothing has
+/// looked at stops until the user approves it; `value` is what that approval is for, "" = the file's own
+/// SHA-256 (an update in several files gives one value for all of them, `files_value`).
+pub fn scanned(file: &Path, id: &str, value: &str) -> Result<String, Stop> {
+    let why = match scan(file) {
+        Scan::Fine(line) => return Ok(line),
+        Scan::Threat(d) => return Err(Stop::No(tr!("{detail}，已拒绝安装", detail = d))),
+        Scan::NotScanned(d) => d,
+    };
+    let value = if value.is_empty() { verify::sha256_file(file)? } else { value.to_string() };
+    if unscanned_approved(id, &value) {
+        return Ok(tr!("⚠ {why}。你已确认不扫描也安装", why));
+    }
+    util::log(&format!("{id}: not scanned, held ({why})"));
+    Err(Stop::Ask(
+        tr!("还没有安装：{why}，所以没查过这个安装包有没有病毒。可以过一会儿再试；想现在就装，点“仍然安装”", why),
+        ItemAction { kind: "unscanned".into(), value, same_kind: String::new() },
+    ))
+}
+
+/// One value for an update in several files, from the checksums their names carry.
+pub fn files_value(checksums: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut l: Vec<String> = checksums.iter().map(|c| c.to_lowercase()).collect();
+    l.sort();
+    hex::encode(Sha256::digest(l.join("|").as_bytes()))
+}
+
+fn unscanned_approved(id: &str, sha256: &str) -> bool {
+    load::<Trust>(&trust_file()).allow_unscanned.contains(&key(id, sha256))
+}
+
+/// A file that a run before left when it stopped to ask, and that the user has approved since: it
+/// needs no second download (graphics drivers are close to 1 GB). Every other check runs again.
+pub fn kept(file: &Path, id: &str) -> bool {
+    file.is_file() && load::<Trust>(&trust_file()).allow_unscanned.iter().any(|k| k.starts_with(&key(id, ""))) && verify::sha256_file(file).is_ok_and(|h| unscanned_approved(id, &h))
+}
+
+/// Whether the user trusts this program although no signature names its maker.
+pub fn unsigned_approved(id: &str) -> bool {
+    load::<Trust>(&trust_file()).allow_unsigned.contains(&key(id, ANY_VERSION))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -746,6 +906,56 @@ mod tests {
         println!("{id} {v}: {:?}", hash_mismatch(id, v));
     }
     use super::*;
+
+    /// Defender couldn't scan the file: another antivirus that is on will do, otherwise the user decides.
+    #[test]
+    fn a_failed_scan_is_no_clean_one() {
+        let info = |state| ScanInfo { state, detail: "d".into() };
+        let none = || Ok(None);
+        assert!(matches!(judge(info(ScanState::Clean), none), Scan::Fine(l) if l.starts_with('✔')));
+        assert_eq!(judge(info(ScanState::Threat), || Ok(Some("Norton 360".into()))), Scan::Threat("d".into()));
+        assert!(matches!(judge(info(ScanState::Unavailable), || Ok(Some("Norton 360".into()))), Scan::Fine(l) if l.starts_with('ℹ') && l.contains("Norton 360")));
+        assert!(matches!(judge(info(ScanState::Unavailable), none), Scan::NotScanned(w) if w.starts_with('d')));
+        // Windows gave no answer: not a claim that nothing else guards the PC
+        let (a, b) = (judge(info(ScanState::Unavailable), none), judge(info(ScanState::Unavailable), || Err("0x80070422".into())));
+        assert!(matches!(&b, Scan::NotScanned(_)) && a != b);
+    }
+
+    #[test]
+    fn what_an_approval_covers() {
+        let mut t = Trust::default();
+        let (one, two) = ("a".repeat(64), "b".repeat(64));
+        approve_in(&mut t, "unscanned", "nvidia", &one).unwrap();
+        assert!(t.allow_unscanned.contains(&key("NVIDIA", &one)) && !t.allow_unscanned.contains(&key("nvidia", &two)));
+        assert!(approve_in(&mut t, "unscanned", "nvidia", "619.05").is_err(), "one file, not a version");
+        approve_in(&mut t, "unsigned", "7zip.7zip", ANY_VERSION).unwrap();
+        assert!(t.allow_unsigned.contains(&key("7zip.7zip", ANY_VERSION)));
+        assert!(approve_in(&mut t, "unsigned", "7zip.7zip", "26.01").is_err());
+        assert!(approve_in(&mut t, "anything", "x", "y").is_err());
+        // a file written before these two lists existed still loads
+        let old: Trust = serde_json::from_str(r#"{"publishers":{},"allow_signer":["x|y"],"allow_new":[]}"#).unwrap();
+        assert!(old.allow_signer.len() == 1 && old.allow_unscanned.is_empty() && old.allow_unsigned.is_empty());
+    }
+
+    #[test]
+    fn several_files_one_approval() {
+        let v = |l: &[&str]| files_value(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(v(&["AA", "bb"]), v(&["bb", "aa"]));
+        assert_ne!(v(&["aa", "bb"]), v(&["aa"]));
+        assert_eq!(v(&["aa"]).len(), 64);
+    }
+
+    #[test]
+    fn a_stop_reaches_the_window() {
+        let ask = || Stop::Ask("m".into(), ItemAction { kind: "unscanned".into(), value: "v".into(), same_kind: String::new() });
+        let mut r = ItemResult::default();
+        ask().put(&mut r, "x", &Reporter::silent("apps"));
+        assert!(!r.ok && r.message == "m" && r.action.is_some_and(|a| a.value == "v"));
+        assert_eq!(hold("x", ask()), "m");
+        assert_eq!(take_held(), Some(Held { kind: "unscanned".into(), id: "x".into(), value: "v".into() }));
+        assert_eq!(hold("x", Stop::No("n".into())), "n");
+        assert_eq!(take_held(), None);
+    }
 
     #[test]
     fn publisher_names() {

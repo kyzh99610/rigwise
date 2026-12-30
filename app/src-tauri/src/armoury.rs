@@ -994,11 +994,7 @@ fn prepare_setup(dir: &Path, installed: &str, defender: bool, send: &dyn Fn(Stri
     }
     if defender {
         send(tr!("正在用 Microsoft Defender 扫描…"));
-        let scan = verify::defender_scan(&exe);
-        if scan.state == verify::ScanState::Threat {
-            return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
-        }
-        log(&scan.detail);
+        log(&crate::trust::scanned(&exe, SERVICE_SETUP, "").map_err(|e| crate::trust::hold(SERVICE_SETUP, e))?);
     }
     log(&format!("Armoury Crate service setup {file} (list: {version}) from {}, signed by {}", zip.display(), sig.signer));
     Ok((exe, version))

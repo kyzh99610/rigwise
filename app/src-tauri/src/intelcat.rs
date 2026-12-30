@@ -34,7 +34,8 @@ use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::system::{self, var_list, var_str, wmi};
 use crate::util::{self, fmt_size, log, sub_dir};
-use crate::verify::{self, ScanState, SigState};
+use crate::trust::Stop;
+use crate::verify::{self, SigState};
 
 const DATA_URL: &str = "https://dsadata.intel.com/data/en";
 const CACHE_FILE: &str = "intel-catalog.json";
@@ -653,7 +654,16 @@ pub struct Ready {
 }
 
 /// The result of a package that didn't go in; `dir` (its download) is deleted.
-fn failed(mut r: ItemResult, msg: String, dir: Option<&Path>, rep: &Reporter) -> ItemResult {
+fn failed(mut r: ItemResult, why: impl Into<Stop>, dir: Option<&Path>, rep: &Reporter) -> ItemResult {
+    let msg = match why.into() {
+        Stop::No(m) => m,
+        // held for the user's answer: the file stays, so that it isn't downloaded twice
+        held => {
+            let item = r.id.clone();
+            held.put(&mut r, &item, rep);
+            return r;
+        }
+    };
     if let Some(d) = dir {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -791,34 +801,33 @@ pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
 
 /// Download the package into `dir` and check it: the catalog's size and SHA-1, Intel's
 /// signature, Defender (`defender`). Err = refused, with the reason.
-fn prepare(o: &Offer, dir: &Path, defender: bool, item: &str, rep: &Reporter, checks: &mut Vec<String>) -> Result<std::path::PathBuf, String> {
+fn prepare(o: &Offer, dir: &Path, defender: bool, item: &str, rep: &Reporter, checks: &mut Vec<String>) -> Result<std::path::PathBuf, Stop> {
     let name = o.file_url.rsplit('/').next().unwrap_or_default();
     let file = dir.join(util::safe_name(name));
     let size = if o.size > 0 { fmt_size(o.size) } else { "?".into() };
     rep.send(item, "download", &tr!("正在从 Intel 官网下载 {name}（{size}）…", name = o.package, size));
-    let got = crate::drivers::patiently(item, rep, || crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url))?;
+    let got = if crate::trust::kept(&file, item) {
+        std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)
+    } else {
+        crate::drivers::patiently(item, rep, || crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url))?
+    };
     checks.push(tr!("✔ 从 Intel 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     if o.size > 0 && got != o.size {
-        return Err(tr!("下载的文件大小和 Intel 驱动目录里写的不一样，已拒绝安装"));
+        return Err(tr!("下载的文件大小和 Intel 驱动目录里写的不一样，已拒绝安装").into());
     }
     rep.send(item, "verify", &tr!("正在核对校验值、数字签名和病毒扫描…"));
     if sha1_file(&file)? != o.sha1 {
-        return Err(tr!("下载的文件和 Intel 驱动目录里的校验值不符，已拒绝安装"));
+        return Err(tr!("下载的文件和 Intel 驱动目录里的校验值不符，已拒绝安装").into());
     }
     checks.push(tr!("✔ 和 Intel 驱动目录里的校验值一致（SHA-1）"));
     let sig = verify::authenticode(&file);
     if sig.state != SigState::Valid || sig.signer != INTEL_SIGNER {
-        return Err(tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail));
+        return Err(tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail).into());
     }
     checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if defender {
         rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
-        let scan = verify::defender_scan(&file);
-        match scan.state {
-            ScanState::Clean => checks.push(format!("✔ {}", scan.detail)),
-            ScanState::Threat => return Err(tr!("{detail}，已拒绝安装", detail = scan.detail)),
-            ScanState::Unavailable => checks.push(format!("⚠ {}", scan.detail)),
-        }
+        checks.push(crate::trust::scanned(&file, item, "")?);
     }
     Ok(file)
 }

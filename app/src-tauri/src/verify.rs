@@ -234,7 +234,7 @@ fn judge_scan(code: Option<i32>, out: &str, file_there: bool) -> ScanInfo {
         let threat = t.unwrap_or_else(|| tr!("发现威胁"));
         ScanInfo { state: ScanState::Threat, detail: tr!("Microsoft Defender 发现威胁：{threat}", threat) }
     };
-    let unavailable = |code: String| ScanInfo { state: ScanState::Unavailable, detail: tr!("Defender 没能扫描（代码 {code}，可能装了别的杀毒软件，它会在运行时实时检查）", code) };
+    let unavailable = |code: String| ScanInfo { state: ScanState::Unavailable, detail: tr!("Defender 没能扫描（代码 {code}）", code) };
     match code {
         // removed by Defender: the output names it, or the file is gone
         Some(0) if !file_there || out.lines().any(|l| found(l) || l.trim_start().starts_with("Threat ")) => bad(threat),

@@ -38,7 +38,8 @@ use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::system;
 use crate::util::{self, log, sub_dir};
-use crate::verify::{self, ScanState, SigState};
+use crate::trust::Stop;
+use crate::verify::{self, SigState};
 
 /// The item id of the chipset package in install progress and results.
 pub const ITEM: &str = "amd:chipset";
@@ -342,7 +343,16 @@ pub struct Ready {
 }
 
 /// The result of a package that didn't go in; `dir` (its download) is deleted.
-fn failed(mut r: ItemResult, msg: String, dir: Option<&Path>, rep: &Reporter) -> ItemResult {
+fn failed(mut r: ItemResult, why: impl Into<Stop>, dir: Option<&Path>, rep: &Reporter) -> ItemResult {
+    let msg = match why.into() {
+        Stop::No(m) => m,
+        // held for the user's answer: the file stays, so that it isn't downloaded twice
+        held => {
+            let item = r.id.clone();
+            held.put(&mut r, &item, rep);
+            return r;
+        }
+    };
     if let Some(d) = dir {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -478,30 +488,27 @@ pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
 }
 
 /// Download the package to `file` and check it: complete, signed by AMD, Defender.
-fn prepare(o: &Offer, file: &std::path::Path, defender: bool, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), String> {
+fn prepare(o: &Offer, file: &std::path::Path, defender: bool, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), Stop> {
     let item = ITEM;
     rep.send(item, "download", &tr!("正在从 AMD 官网下载 AMD Chipset Software {v}…", v = o.version));
-    crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?;
+    if !crate::trust::kept(file, item) {
+        crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?;
+    }
     checks.push(tr!("✔ 从 AMD 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     check_signed(file, defender, item, rep, checks)
 }
 
 /// AMD's signature (the exact certificate name) and, when `defender`, a Defender scan.
-fn check_signed(file: &Path, defender: bool, item: &str, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), String> {
+fn check_signed(file: &Path, defender: bool, item: &str, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), Stop> {
     rep.send(item, "verify", &tr!("正在检查数字签名和病毒扫描…"));
     let sig = verify::authenticode(file);
     if sig.state != SigState::Valid || sig.signer != SIGNER {
-        return Err(tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail));
+        return Err(tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail).into());
     }
     checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if defender {
         rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
-        let scan = verify::defender_scan(file);
-        match scan.state {
-            ScanState::Clean => checks.push(format!("✔ {}", scan.detail)),
-            ScanState::Threat => return Err(tr!("{detail}，已拒绝安装", detail = scan.detail)),
-            ScanState::Unavailable => checks.push(format!("⚠ {}", scan.detail)),
-        }
+        checks.push(crate::trust::scanned(file, item, "")?);
     }
     Ok(())
 }
@@ -952,17 +959,21 @@ fn install_gfx(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
 }
 
 /// Download the package to `file` and check it: the size AMD's page gives, AMD's signature, Defender.
-fn prepare_gfx(o: &Offer, file: &Path, defender: bool, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), String> {
+fn prepare_gfx(o: &Offer, file: &Path, defender: bool, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), Stop> {
     let item = GFX_ITEM;
     let size = if o.size_mb > 0 { util::fmt_size(o.size_mb << 20) } else { "?".into() };
     rep.send(item, "download", &tr!("正在从 AMD 官网下载 {name}（约 {size}）…", name = package_name(o), size));
-    let got = crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?;
+    let got = if crate::trust::kept(file, item) {
+        std::fs::metadata(file).map(|m| m.len()).unwrap_or(0)
+    } else {
+        crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?
+    };
     checks.push(tr!("✔ 从 AMD 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     // AMD publishes no checksum; its page gives the size in MiB, rounded
     if o.size_mb > 0 {
         let mib = (got as f64 / 1048576.0).round() as u64;
         if mib.abs_diff(o.size_mb) > 1 {
-            return Err(tr!("下载的文件大小（{got}）和 AMD 官网页面上写的（{page} MB）不一样，已拒绝安装", got = util::fmt_size(got), page = o.size_mb));
+            return Err(tr!("下载的文件大小（{got}）和 AMD 官网页面上写的（{page} MB）不一样，已拒绝安装", got = util::fmt_size(got), page = o.size_mb).into());
         }
         checks.push(tr!("✔ 文件大小和 AMD 官网页面上写的一致（{page} MB）", page = o.size_mb));
     }

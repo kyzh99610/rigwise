@@ -21,7 +21,8 @@ use crate::repair;
 use crate::settings::Settings;
 use crate::system;
 use crate::util::{self, fmt_size, log, percent_in, sub_dir};
-use crate::verify::{self, ScanState, SigState};
+use crate::trust;
+use crate::verify::{self, SigState};
 use crate::wu;
 use crate::wuerr::{self, ErrInfo};
 
@@ -1288,6 +1289,8 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     };
     let mut files: Vec<PathBuf> = Vec::new();
     let n = urls.len();
+    // what the user approves when no antivirus could look at them: exactly these files
+    let all_files = trust::files_value(&urls.iter().filter_map(|u| sha1_in_name(u.rsplit('/').next().unwrap_or_default())).collect::<Vec<_>>());
     for (i, u) in urls.iter().enumerate() {
         let name = util::safe_name(u.rsplit('/').next().unwrap_or("update.msu"));
         let dest = dir.join(&name);
@@ -1335,11 +1338,17 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
                 tr!("正在用 Microsoft Defender 扫描 {name}（大文件要一两分钟）…", name)
             };
             rep.send(&item, "verify", &msg);
-            let sc = verify::defender_scan(&dest);
-            if sc.state == ScanState::Threat {
-                fail(&mut r, tr!("{detail}，已拒绝安装", detail = sc.detail));
-                cleanup(&dir);
-                return r;
+            match trust::scanned(&dest, &kb, &all_files) {
+                Ok(line) if line.starts_with('✔') || r.checks.contains(&line) => {}
+                Ok(line) => r.checks.push(line),
+                Err(stopped) => {
+                    // held: the files stay for the answer (a cumulative update has several GB)
+                    if matches!(stopped, trust::Stop::No(_)) {
+                        cleanup(&dir);
+                    }
+                    stopped.put(&mut r, &item, rep);
+                    return r;
+                }
             }
         }
         files.push(dest);
@@ -1570,6 +1579,11 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
         // 3. Microsoft Update Catalog + DISM
         let c = catalog_install(kb, title, s, rep);
         r.checks.extend(c.checks.clone());
+        if c.action.is_some() {
+            // the answer is for the catalog's package: the steps before it are done (main.ts allowFix)
+            (r.id, r.action, r.message) = (c.id, c.action, c.message);
+            return r;
+        }
         if c.ok {
             r.reboot = true;
             r.verified = true;

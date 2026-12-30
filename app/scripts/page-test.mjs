@@ -54,6 +54,8 @@ FULL.scan_startup.items[1].kind = "store";
 const EMPTY = make.all(false);
 // a normal start: case `guard` has the other kind
 FULL.startup_held = EMPTY.startup_held = null;
+// nothing stopped to ask (the case `held` does)
+FULL.held_install = EMPTY.held_install = null;
 const DISK = { ...structuredClone(FULL.scan_disks.disks[0]), model: "Sample SSD", health: "good", problems: [], notes: [], link_note: "" };
 const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
 /** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
@@ -1063,6 +1065,107 @@ const CASES = {
     if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "de"]) {
       await open(a, { lang });
       fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `guard-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    }
+  },
+
+  /** an install that stopped to ask: every place shows the question, passes the answer on with exactly what
+   *  it is for, and does the same install again; a no installs nothing */
+  async held(out) {
+    const sha = "ab".repeat(32);
+    const res = (id, kind) => ({ id, name: `NAME ${id}`, ok: false, verified: false, reboot: false, message: "NOT YET", checks: [], action: { kind, value: kind === "unsigned" ? "any" : sha, same_kind: "" } });
+    /** Clicks `sel`, answers the dialogs with `picks`, and gives each dialog's text and the installs after it. */
+    const run = async (sel, picks, wait) => js(`(async () => {
+      const said = [], from = __args.length;
+      document.querySelector(${JSON.stringify(sel)}).click();
+      for (const p of ${JSON.stringify(picks)}) {
+        if (!(await __until(() => document.querySelector(".modal"), 3000))) { said.push("no dialog"); break; }
+        said.push(document.querySelector(".modal").innerText);
+        document.querySelector('.modal [data-m="' + p + '"]').click();
+        await __until(() => !document.querySelector(".modal"));
+      }
+      ${wait ? `await __until(() => __args.slice(from).some(([c]) => c === "${wait}"), 3000);` : ""}
+      await new Promise((r) => setTimeout(r, 150));
+      return { said, did: __args.slice(from).filter(([c]) => /^(approve_install|update_apps|install_|catalog_install|armoury_repair|update_install)/.test(c)), left: document.querySelector(".modal")?.innerText ?? "" };
+    })()`);
+    const want = (what, r, words, did) => {
+      if (r.said.length !== words.length || !words.every((w, i) => r.said[i].includes(w))) out.push(`${what}: the dialogs say ${JSON.stringify(r.said)}`);
+      const got = r.did.map(([c, x]) => [c, x]);
+      if (JSON.stringify(got.map((x) => x[0])) !== JSON.stringify(did.map((x) => x[0])) || !did.every(([, x], i) => Object.entries(x).every(([k, v]) => JSON.stringify(got[i][1]?.[k]) === JSON.stringify(v)))) out.push(`${what}: did ${JSON.stringify(got)}`);
+      if (r.left) out.push(`${what}: a dialog is left open: ${r.left}`);
+    };
+    const ok = (id) => ({ id, name: id, ok: true, verified: true, reboot: false, message: "", checks: [] });
+
+    // software: a file nothing scanned, a program nobody signs
+    for (const [kind, words] of [["unscanned", "没有查过"], ["unsigned", "没有数字签名能说明"]]) {
+      const a = structuredClone(FINE);
+      a.scan_apps.updates = [{ ...structuredClone(FULL.scan_apps.updates[0]), id: "one", name: "one", ignored: false }];
+      a.update_apps = [res("one", kind)];
+      await open(a);
+      await go("apps");
+      await run('#main [data-act="update-apps"]', ["ok"], "update_apps");
+      await sleep(200);
+      const row = await js(`({ n: document.querySelectorAll('#main [data-act="item-allow"][data-kind="${kind}"]').length, text: document.querySelector('#main [data-act="item-allow"]')?.innerText, toast: [...document.querySelectorAll(".toast")].map((x) => x.className + x.innerText).join() })`);
+      if (!row.n || row.text !== "仍然安装") out.push(`apps, ${kind}: the button is ${JSON.stringify(row)}`);
+      want(`apps, ${kind}, no`, await run('#main [data-act="item-allow"]', ["cancel"]), [words], []);
+      await change(`(a) => { a.update_apps = [${JSON.stringify(ok("one"))}]; }`);
+      want(`apps, ${kind}`, await run('#main [data-act="item-allow"]', ["ok"], "update_apps"), [words], [["approve_install", { kind, id: "one", value: kind === "unsigned" ? "any" : sha }], ["update_apps", { ids: ["one"] }]]);
+    }
+
+    // drivers: the one that waited goes in alone, without the question before every driver install, and
+    // the other results stay
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", instead: "", devices: [{ instance: id, name: id, current: "1.0" }] });
+    const a = structuredClone(FINE);
+    a.scan_drivers.gpus = [{ ...structuredClone(FULL.scan_drivers.gpus[0]), vendor: "nvidia", update_available: true }];
+    a.scan_catalog_drivers.drivers = [cat("one")];
+    a.install_drivers = { confirm: null, restore_point: "", results: [res("nvidia", "unscanned"), res("one", "unscanned")] };
+    await open(a);
+    await go("drivers");
+    await run('#main [data-act="install-drivers"]', ["ok"], "install_drivers");
+    await sleep(200);
+    if (!(await js(`[...document.querySelectorAll(".toast")].some((x) => x.innerText.includes("2 个等你决定") && !x.classList.contains("bad"))`))) out.push("drivers: the message doesn't say that two are waiting");
+    for (const [id, args] of [["nvidia", { nvidia: true, catalog: [], ids: [] }], ["one", { nvidia: false, catalog: ["one"], ids: [] }]]) {
+      await change(`(a) => { a.install_drivers.results = [${JSON.stringify(ok(id))}]; }`);
+      want(`drivers, ${id}`, await run(`#main [data-act="item-allow"][data-id="${id}"]`, ["ok"], "install_drivers"), ["没有查过"], [["approve_install", { kind: "unscanned", id, value: sha }], ["install_drivers", args]]);
+      await sleep(150);
+    }
+    if ((await js(`document.querySelectorAll("#main .status.ok").length`)) < 2) out.push("drivers: the result of the first one is gone after the second");
+
+    // a repair's package from Microsoft's catalog
+    const w = structuredClone(FINE);
+    const f = structuredClone(FULL.wu_history.failing[0]);
+    Object.assign(f, { kb: "KB5000001", title: "TITLE", store_app: false, driver: false, device: null, restart_pending: false });
+    f.explain.family = "store";
+    w.wu_history.failing = [f];
+    w.wu_fix = { confirm: null, restore_point: "", results: [{ ...res("KB5000001", "unscanned"), name: "TITLE" }] };
+    w.catalog_install = { confirm: null, restore_point: "", results: [ok("KB5000001")] };
+    await open(w);
+    await go("winupdate");
+    await run('#main [data-act="wu-fix"]', ["ok"], "wu_fix");
+    await js(`__until(() => document.querySelector('#main [data-act="fix-allow"]'))`);
+    want("winupdate", await run('#main [data-act="fix-allow"]', ["ok"], "catalog_install"), ["没有查过"], [["approve_install", { kind: "unscanned", id: "KB5000001", value: sha }], ["catalog_install", { kb: "KB5000001", title: "TITLE" }]]);
+    if (await js(`!!document.querySelector('#main [data-act="fix-allow"]')`)) out.push("winupdate: the question stays after the package went in");
+
+    // a command that answers with text only
+    const held = { kind: "unscanned", id: "Maker.Tool", value: sha };
+    const v = structuredClone(FINE);
+    v.scan_drivers.vendor_links = [{ ...structuredClone(FULL.scan_drivers.vendor_links[0]), tool: "intel-dsa", installed: false, can_install: true, can_open: false }];
+    v.held_install = held;
+    await open(v, { fail: ["install_vendor_tool"] });
+    await go("drivers");
+    want("a maker's tool", await run('#main [data-act="vendor-install"]', ["ok", "ok"], "approve_install"), ["Intel", "没有查过"], [["install_vendor_tool", {}], ["approve_install", held], ["install_vendor_tool", {}]]);
+    await open({ ...v, held_install: null }, { fail: ["install_vendor_tool"] });
+    await go("drivers");
+    want("a maker's tool that just failed", await run('#main [data-act="vendor-install"]', ["ok"], "install_vendor_tool"), ["Intel"], [["install_vendor_tool", {}]]);
+
+    // RigWise's own update
+    for (const why of ["", "WHY"]) {
+      const u = structuredClone(FINE);
+      u.update_status = { ...structuredClone(FULL.update_status), phase: "ready", version: "9.9.10", cannot_install: "", notes: "", unscanned: why };
+      u.update_install = null;
+      await open(u);
+      const r = await run('[data-act="update-install"]', ["ok"], "update_install");
+      if (r.said[0]?.includes("没查过病毒") !== !!why) out.push(`RigWise's own update (${why || "scanned"}): the dialog says ${r.said[0]}`);
+      if (JSON.stringify(r.did) !== JSON.stringify([["update_install", { unscannedOk: !!why }]])) out.push(`RigWise's own update: did ${JSON.stringify(r.did)}`);
     }
   },
 

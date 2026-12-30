@@ -129,6 +129,7 @@ fn begin(state: &AppState, what: String) -> Result<BusyGuard, String> {
         return Err(tr!("正在{cur}，请等它完成再操作", cur));
     }
     *b = Some(what);
+    trust::take_held(); // left by a job whose window didn't ask for it
     Ok(BusyGuard(state.busy.clone()))
 }
 
@@ -332,12 +333,12 @@ async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
 }
 
 #[tauri::command]
-async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+async fn update_install(app: AppHandle, state: State<'_, AppState>, unscanned_ok: Option<bool>) -> Result<Option<String>, String> {
     // held from the click to the exit: the last check with GitHub (up to 8 s), a UAC prompt and the
     // 300 ms before RigWise quits must not let a clean, an install or a repair start and be cut off
     idle(&state)?;
     let guard = begin(&state, tr!("安装机灵的更新"))?;
-    let res = blocking(move || updater::install(&app)).await?;
+    let res = blocking(move || updater::install(&app, unscanned_ok.unwrap_or(false))).await?;
     if matches!(res, Ok(None)) {
         std::mem::forget(guard); // the installer runs and RigWise exits: nothing may start any more
     }
@@ -465,15 +466,25 @@ async fn scan_apps(state: State<'_, AppState>) -> Result<apps::AppScan, String> 
 }
 
 /// The user's decision on an update that was held back (trust.rs): "signer" approves one installer
-/// by SHA-256 although its publisher changed, "wait" installs a version before the waiting time is over.
+/// by SHA-256 although its publisher changed, "wait" installs a version before the waiting time is over,
+/// "unscanned" approves one installer no antivirus could look at, "unsigned" a program whose installers
+/// carry no signature.
 #[tauri::command]
 fn approve_install(kind: String, id: String, value: String) -> Result<(), String> {
     trust::approve(&kind, &id, &value)?;
     util::log(&match kind.as_str() {
         "signer" => tr!("用户确认：{id} 的签名者变了也安装这个安装包（SHA-256 {value}）", id, value),
+        "unscanned" => tr!("用户确认：{id} 没查过病毒也安装这个安装包（SHA-256 {value}）", id, value),
+        "unsigned" => tr!("用户确认：{id} 的安装包没有签名也信任它", id),
         _ => tr!("用户确认：{id} {value} 不等了，现在就装", id, value),
     });
     Ok(())
+}
+
+/// What the command that just failed is waiting for, if it stopped to ask (trust.rs `Held`).
+#[tauri::command]
+fn held_install() -> Option<trust::Held> {
+    trust::take_held()
 }
 
 /// What `close_blockers` did. `result`: the update is finished with it, because the new version was
@@ -2529,6 +2540,7 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             approve_install,
+            held_install,
             close_blockers,
             close_opened,
             restart_blocked_services,

@@ -23,7 +23,8 @@ use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::system::{self, var_list, var_str, wmi, wmi_rows};
 use crate::util::{self, fmt_size, log, sub_dir};
-use crate::verify::{self, ScanState, SigState};
+use crate::trust;
+use crate::verify::{self, SigState};
 use crate::{drivers, wufix};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -1910,6 +1911,8 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         }
     };
     let files = dir.join("files");
+    // what the user approves when no antivirus could look at them: exactly these files
+    let all_files = trust::files_value(&urls.iter().filter_map(|u| wufix::sha1_in_name(u.rsplit('/').next().unwrap_or_default())).collect::<Vec<_>>());
     for (i, u) in urls.iter().enumerate() {
         let name = util::safe_name(u.rsplit('/').next().unwrap_or("driver.cab"));
         let cab = dir.join(&name);
@@ -1944,14 +1947,13 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
         if s.defender_scan {
             rep.send(&item, "verify", &tr!("正在用 Microsoft Defender 扫描 {name}（大文件要一两分钟）…", name));
-            let sc = verify::defender_scan(&cab);
-            if sc.state == ScanState::Threat {
-                fail(r, tr!("{detail}，已拒绝安装", detail = sc.detail));
-                cleanup(&dir);
-                return None;
-            }
-            if sc.state == ScanState::Clean {
-                r.checks.push(format!("✔ {}", sc.detail));
+            match trust::scanned(&cab, &d.guid, &all_files) {
+                Ok(line) => r.checks.push(line),
+                Err(stopped) => {
+                    stopped.put(r, &item, rep);
+                    cleanup(&dir);
+                    return None;
+                }
             }
         }
         rep.send(&item, "verify", &tr!("正在解压驱动包…"));

@@ -44,7 +44,7 @@ type RelaunchApp = { id: string; name: string; running: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string; offline?: boolean };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean; gone?: boolean };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace" | "unscanned" | "unsigned"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean; gone?: boolean };
 /** A running program of the old version that kept an update out, or one the installer opened by itself (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string; loader?: boolean };
 /** A startup item an update or uninstall switched on (startup.rs `Switched`); again: it was off before. */
@@ -152,6 +152,8 @@ type Orphans = {
 type ArmouryCrash = { name: string; count: number; last: string; known: boolean; dotnet: boolean; active: boolean };
 type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; connected: boolean; lights: boolean; message: string };
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
+/** What a command that stopped to ask waits for (trust.rs `Held`). */
+type Held = { kind: string; id: string; value: string };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
@@ -214,6 +216,8 @@ type Settings = {
 type UpdateStatus = {
   current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
   version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
+  /** with a download ready: why no antivirus looked at it, "" = one did */
+  unscanned: string;
   /** a check runs now (with a download ready, `phase` stays "ready" meanwhile) */
   checking?: boolean;
 };
@@ -316,6 +320,8 @@ const S = {
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
   fixStatus: {} as Record<string, Status>, fixLog: [] as string[], fixTitle: "",
+  /** a Windows update's package that waits for an answer: no antivirus could look at it */
+  fixHeld: null as (Held & { title: string }) | null,
   codeQuery: "", codeResult: null as ErrInfo | null, codeMissing: false,
 
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
@@ -655,28 +661,31 @@ async function openVendorTool(tool: string) {
   }
 }
 
-async function installVendorTool(tool: string) {
-  const r = await modal({
+async function installVendorTool(tool: string, again = false) {
+  const r = again ? "ok" : await modal({
     title: t("安装 Intel 驱动与支持助理"),
     body: t("Intel 驱动与支持助理（DSA）是 Intel 官方的免费工具：扫描这台电脑上的 Intel 硬件（芯片组、核显、无线网卡、蓝牙等），列出 Intel 官网上更新的驱动，由你决定装哪个。它会在后台运行一个服务来检查更新。\n\n机灵会从 winget 官方源下载它，核对哈希、确认是 Intel 的数字签名、用 Defender 扫描，然后安装（需要管理员权限）。"),
     ok: t("安装"),
   });
   if (r !== "ok") return;
   startJob("drivers", t("安装 Intel 驱动与支持助理"), null, []);
+  let failed = false;
   try {
     toast(await invoke<string>("install_vendor_tool", { tool }), "ok");
   } catch (e) {
+    failed = true;
     toast(errText(e), "bad");
   } finally {
     await endJob();
     void scanDrivers(true);
   }
+  if (failed && !again) await askHeld(t("Intel 驱动与支持助理"), () => installVendorTool(tool, true));
 }
 
 /** "等你决定" with the button that approves an update the safety checks held back. */
 function allowHtml(id: string, act: NonNullable<ItemResult["action"]>) {
   return `<span class="status warn">${esc(t("等你决定"))}</span>
-       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : act.kind === "replace" ? t("卸载旧版并装上新版") : t("现在就装"))}</button>${
+       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "replace" ? t("卸载旧版并装上新版") : act.kind === "wait" ? t("现在就装") : t("仍然安装"))}</button>${
          act.kind === "replace" && act.same_kind
            ? `<button class="btn sm" style="margin-top:6px" data-act="item-pin" data-id="${esc(id)}" data-value="${esc(act.same_kind)}">${esc(t("先更新到 {v}", { v: act.same_kind }))}</button>`
            : ""}`;
@@ -688,7 +697,7 @@ const heldAction = (id: string) => S.appResults.find((x) => x.id === id && x.act
  *  so after a rescan offers a newer one the old approval would not cover it. */
 const heldFor = (u: AppUpdate) => {
   const a = heldAction(u.id);
-  return a && (a.kind === "signer" || a.value === u.available) ? a : undefined;
+  return a && (a.kind === "signer" || a.kind === "unscanned" || a.kind === "unsigned" || a.value === u.available) ? a : undefined;
 };
 
 /** `live`: the item is queued or being installed again right now (shown instead of the old outcome). */
@@ -1270,7 +1279,7 @@ async function cleanLights() {
   void refreshReboot();
 }
 
-async function runArmouryRepair(what: string, items: { id: string; name: string }[]) {
+async function runArmouryRepair(what: string, items: { id: string; name: string }[], again = false) {
   const ids = items.map((l) => l.id);
   S.armouryResults = [];
   const out = await callWithRestore(
@@ -1286,6 +1295,7 @@ async function runArmouryRepair(what: string, items: { id: string; name: string 
   }
   await loadArmoury();
   void refreshReboot();
+  if (!again && out?.results.some((x) => !x.ok)) await askHeld(what, () => runArmouryRepair(what, items, true));
 }
 
 /** "14:05" (24-hour clock, read the same way in every language). */
@@ -1948,30 +1958,65 @@ function bareName(name: string, id: string) {
 
 async function allowHeldUpdate(id: string, kind: string, value: string) {
   if (kind === "replace") return replaceApp(id);
-  const name = S.appResults.find((x) => x.id === id)?.name ?? S.apps?.updates.find((x) => x.id === id)?.name ?? id;
-  const body = kind === "signer"
-    ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
-    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
-  const r = await modal({ title: kind === "signer" ? t("仍然安装？") : t("现在就装？"), body, ok: kind === "signer" ? t("仍然安装") : t("现在就装") });
-  if (r !== "ok") return;
-  try {
-    await invoke("approve_install", { kind, id, value });
-  } catch (e) {
-    return toast(errText(e), "bad");
-  }
+  const drv = S.drvResults.find((x) => x.id === id && x.action);
+  const name = (drv ?? S.appResults.find((x) => x.id === id))?.name ?? S.apps?.updates.find((x) => x.id === id)?.name ?? id;
+  if (!(await approveHeld({ kind, id, value }, name))) return;
+  if (drv) return void installDriverAgain(id);
+  if (kind === "unscanned" && replaceHeld.has(id)) return replaceApp(id, true);
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   if ((await confirmInUse([u]))?.length) await runAppUpdates([u], true);
 }
 
+/** Programs whose 卸载旧版并装上新版 stopped before it began, because nothing had scanned the new installer. */
+const replaceHeld = new Set<string>();
+
+/** Install the driver whose package waited for an answer; its row keeps the others' results. */
+async function installDriverAgain(id: string) {
+  const nv = nvUpdate();
+  const intel = S.drv?.intel_offers?.find((o) => `intel:${o.package_id}` === id && o.can_install)?.instance;
+  const amd = S.drv?.amd_offers?.find((o) => o.id === id && o.can_install)?.id;
+  if (id === "nvidia" && nv) return installDrivers(undefined, undefined, new Set([nvKey(nv)]), true);
+  if (intel ?? amd) return installDrivers(undefined, intel ?? amd, new Set(), true);
+  if (S.cat?.drivers.some((x) => x.guid === id)) return installDrivers(id, undefined, new Set(), true);
+  toast(t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), "bad");
+}
+
+/** A command that answers with text only failed: when it stopped to ask (trust.rs `Held`), ask, then do
+ *  it again. */
+async function askHeld(name: string, again: () => Promise<unknown>) {
+  const h = await invoke<Held | null>("held_install").catch(() => null);
+  if (h && (await approveHeld(h, name))) await again();
+}
+
+/** Say what is missing and ask; true = the user wants it anyway, and the backend knows. */
+async function approveHeld({ kind, id, value }: Held, name: string) {
+  const body = kind === "unscanned"
+    ? t("没有查过 {name} 的安装包有没有病毒：Defender 没能扫描它，机灵也没看到有别的杀毒软件在保护这台电脑。\n\n确认后机灵会先再扫描一次，还是扫不了就直接安装。其他检查照常进行，只放行这一个安装包。", { name: bareName(name, id) })
+    : kind === "unsigned"
+    ? t("{name} 的安装包没有数字签名能说明是谁做的，已装的版本也没有签名可以比对。\n\n机灵只知道它和 winget 官方清单登记的是同一个文件；要是它的官网被人动了手脚，这一项查不出来。不少免费的小软件一直没有签名，所以不一定有问题。\n\n确认后，以后更新 {name} 不再为这个问你，其他检查照常进行。", { name: bareName(name, id) })
+    : kind === "signer"
+    ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
+    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
+  const r = await modal({ title: kind === "wait" ? t("现在就装？") : t("仍然安装？"), body, ok: kind === "wait" ? t("现在就装") : t("仍然安装") });
+  if (r !== "ok") return false;
+  try {
+    await invoke("approve_install", { kind, id, value });
+    return true;
+  } catch (e) {
+    toast(errText(e), "bad");
+    return false;
+  }
+}
+
 /** 卸载旧版并装上新版: the new version comes in another kind of installer, which winget won't put
  *  over the old one (apps.rs `replace`). */
-async function replaceApp(id: string) {
+async function replaceApp(id: string, again = false) {
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   if (!S.admin) return askAdmin(t("卸载旧版并装上新版"));
   const name = bareName(u.name, id);
-  const r = await modal({
+  const r = again ? "ok" : await modal({
     title: t("卸载旧版并装上新版？"),
     body: t("{name} {v} 换成了另一种安装包，没法在旧版 {old} 上直接升级。机灵会：\n\n1. 先下载 {v}，做完全部检查（官方哈希、和已装版本同一个厂商的数字签名、病毒扫描）；\n2. 都通过后，打开旧版自己的卸载程序：请在它的窗口里按提示卸载（设置一般会保留，有的卸载程序会问你）；\n3. 旧版卸掉以后，装上新版。\n\n旧版没卸掉（取消了或失败了）就不装新版，旧版照常能用。请先关掉 {name}，保存好工作。", { name, v: u.available, old: u.installed }),
     ok: t("卸载旧版并装上新版"),
@@ -1981,7 +2026,9 @@ async function replaceApp(id: string) {
   try {
     const res = await invoke<ItemResult>("replace_app", { id });
     S.appResults = [...S.appResults.filter((x) => x.id !== id), res];
-    toast(res.message, res.ok ? (res.verified ? "ok" : "") : "bad");
+    if (res.action) replaceHeld.add(id);
+    else replaceHeld.delete(id);
+    toast(res.message, res.action || (res.ok && !res.verified) ? "" : res.ok ? "ok" : "bad");
   } catch (e) {
     if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载旧版并装上新版"));
     else toast(errText(e), "bad");
@@ -2130,7 +2177,7 @@ function twins(list: string[], mark = (x: string, n: number) => `${x} ×${n}`): 
  *  maker's package of a row on the Intel / AMD card (Intel: a device id, with every device the
  *  package covers; AMD: "amd:chipset"). `asked`: exactly these were agreed to in 一起处理's dialog
  *  (`driverPicks`), so nothing is asked again and nothing a rescan ticked since is added. */
-async function installDrivers(only?: string, vendorId?: string, asked?: Set<string>): Promise<Said> {
+async function installDrivers(only?: string, vendorId?: string, asked?: Set<string>, merge = false): Promise<Said> {
   if (!S.drv) return;
   const single = !!(only || vendorId);
   const list = single ? [] : S.drv.wu_drivers.filter((d) => (asked ? asked.has(d.id) : S.drvSel.has(d.id)));
@@ -2210,7 +2257,7 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
     const gone = out.confirm ? [] : all.filter((id) => !got.has(id));
     out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[], gone: true })));
     namedByScan(out.results, names);
-    S.drvResults = out.results;
+    S.drvResults = merge ? [...S.drvResults.filter((x) => !out.results.some((y) => y.id === x.id)), ...out.results] : out.results;
     S.drvNote = out.restore_point;
     // installed catalog drivers leave the list and the device cards now, not after the rescan
     const done = new Set(out.results.filter((x) => x.ok).map((x) => x.id));
@@ -2218,8 +2265,9 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
     for (const g of done) S.catSel.delete(g);
     const c = resultCounts(out.results);
     const ok = out.results.filter((x) => x.ok).length;
-    said = { text: countsThen(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
-    toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
+    const head = c.held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", c) : t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed });
+    said = { text: countsThen(head, c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
+    toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone || c.held ? "" : "ok");
     void scanDrivers(true);
     refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
@@ -2634,7 +2682,8 @@ function showFixResult(title: string, out: InstallOutcome | null) {
   S.fixTitle = title;
   S.fixLog = r ? [r.message, ...r.checks] : [];
   if (out.restore_point) S.fixLog.unshift(`✔ ${out.restore_point}`);
-  if (r) toast(r.ok ? r.message : t("没修好，详情见页面上方"), r.ok ? "ok" : "bad");
+  S.fixHeld = r?.action ? { kind: r.action.kind, value: r.action.value, id: r.id, title: r.name } : null;
+  if (r) toast(r.ok || r.action ? r.message : t("没修好，详情见页面上方"), r.ok ? "ok" : r.action ? "" : "bad");
 }
 
 async function wuFix(f: Failing) {
@@ -2662,10 +2711,10 @@ async function wuFix(f: Failing) {
   refreshJunk();
 }
 
-async function catalogInstall(kb: string, title: string) {
+async function catalogInstall(kb: string, title: string, again = false) {
   if (!kb) return toast(t("需要 KB 编号才能从微软目录下载：在查询框里错误代码后面加上 KB 编号（例如 0x800f081f KB5143899）再查一次"));
   if (!S.admin) return askAdmin(t("安装更新"));
-  const r = await modal({
+  const r = again ? "ok" : await modal({
     title: t("从微软官方目录安装 {kb}", { kb }),
     body: t("会从 catalog.update.microsoft.com（微软官方更新目录）下载这个更新的完整安装包，核对文件哈希和微软数字签名，再用 DISM 安装。\n\n适合 Windows 更新反复失败的时候用。安装包可能有好几 GB，安装要 10–40 分钟。"),
     ok: t("开始"),
@@ -2682,6 +2731,12 @@ async function catalogInstall(kb: string, title: string) {
   void scanWu(true);
   void scanDrivers(true); // it holds the list of updates on offer
   refreshJunk();
+}
+
+/** 仍然安装 below a repair whose package no antivirus could look at. */
+async function allowFix() {
+  const h = S.fixHeld;
+  if (h && (await approveHeld(h, h.id))) await catalogInstall(h.id, h.title, true);
 }
 
 // title/body are translated where shown
@@ -2703,6 +2758,7 @@ async function wuAction(action: string) {
   startJob("wufix", title, null, []);
   try {
     const checks = await invoke<string[]>("wu_action", { action });
+    S.fixHeld = null;
     S.fixTitle = title;
     S.fixLog = checks;
     toast(t("{what}完成", { what: title }), "ok");
@@ -3628,7 +3684,7 @@ function renderBanners() {
       <button class="btn sm" data-act="reboot">${esc(t("立即重启"))}</button></div>`;
   const u = S.update;
   if (u && u.phase === "ready" && !u.cannot_install)
-    h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(t("新版本已下载并通过安全检查。"))}</span>
+    h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(u.unscanned ? t("新版本已下载，更新签名正确，但没查过病毒。") : t("新版本已下载并通过安全检查。"))}</span>
       ${u.notes ? `<button class="btn sm" data-act="update-notes">${esc(t("更新了什么"))}</button>` : ""}<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button></div>`;
   if (S.sys && !S.sys.winget)
     h += `<div class="banner warn"><span class="grow">${esc(t("这台电脑没有 winget，没法检查软件更新。请在 Microsoft Store 安装“应用安装程序 (App Installer)”。"))}</span>
@@ -4378,7 +4434,7 @@ function newMajorHtml(m: NewMajor) {
 }
 
 /** 另装 on a newer major version: install_new's checks, the old version stays (apps.rs `install_major`). */
-async function installMajor(id: string) {
+async function installMajor(id: string, again = false) {
   const m = S.apps?.new_majors?.find((x) => x.id === id);
   if (!m) return toast(t("找不到这个软件了，请重新扫描"), "bad");
   const v = { name: m.name, version: m.version, family: m.family, old: m.old_name, series: m.series, old_series: m.old_series };
@@ -4389,17 +4445,20 @@ async function installMajor(id: string) {
     t("确认新版本好用以后，可以在下面的列表里卸载旧版本，也可以一直留着。"),
     S.admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。"),
   ].filter(Boolean).join("\n\n");
-  if ((await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
+  if (!again && (await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
+  let failed = false;
   startJob("apps", t("安装 {name}", { name: m.name }), S.appStatus, [m.id], { [m.id]: m.name });
   try {
     toast(await invoke<string>("install_new_major", { id }), "ok");
   } catch (e) {
+    failed = true;
     S.appStatus[m.id] = { stage: "error", message: errText(e) };
     toast(errText(e), "bad");
   } finally {
     await endJob();
     void scanApps(true);
   }
+  if (failed && !again) await askHeld(m.name, () => installMajor(id, true));
 }
 
 /** A driver package whose device runs another driver version than the entry says (apps.rs
@@ -4567,7 +4626,7 @@ async function updateFromCard(id: string, cardName?: string) {
 
 /** 安装 on a peripheral card or a disk card: the maker's app from winget or the Microsoft Store
  *  (whichever lists the newest version), signer pinned in guide.rs / disk.rs. */
-async function installFromCard(id: string, name: string, from: string, src: string) {
+async function installFromCard(id: string, name: string, from: string, src: string, again = false) {
   const disk = from === "disk";
   const what = disk
     ? t("{name} 是硬盘厂商的官方工具，用来查看硬盘健康和升级硬盘固件。", { name })
@@ -4579,7 +4638,7 @@ async function installFromCard(id: string, name: string, from: string, src: stri
         ? t("机灵比较 winget 官方源和微软商店里的版本，从最新的那边下载，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。")
         : t("机灵从 winget 官方源下载它，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。新版本发布还不满设置的等待天数时先不装。");
   const after = disk ? "\n\n" + t("装好后打开它检查一次更新：厂商自己发布的新版有时比 winget 和微软商店来得早。") : "";
-  const r = await modal({ title: t("安装 {name}", { name }), body: `${what}\n\n${how}${after}`, ok: t("安装") });
+  const r = again ? "ok" : await modal({ title: t("安装 {name}", { name }), body: `${what}\n\n${how}${after}`, ok: t("安装") });
   if (r !== "ok") return;
   const task = disk ? "disks" : "drivers";
   startJob(task, t("安装 {name}", { name }), null, [id]);
@@ -4594,6 +4653,7 @@ async function installFromCard(id: string, name: string, from: string, src: stri
     await endJob();
     void (disk ? scanDisks(true) : scanDrivers(true));
   }
+  if (!again && S.guideDone[id]?.ok === false) await askHeld(name, () => installFromCard(id, name, from, src, true));
 }
 
 /** Razer's parts and services on its card. RigWise can't see whether Razer has newer versions, so the
@@ -5118,7 +5178,8 @@ function pageWinUpdate() {
   if (fixing) h += `<div class="panel fixbox"><b>${esc(S.job!.label)}</b><div class="meta">${esc(S.job!.message)}</div>${barHtml(S.job!.pct)}</div>`;
   else if (S.fixLog.length)
     h += `<div class="panel fixbox"><div class="toolbar" style="margin:0"><b>${esc(S.fixTitle)}</b><span class="grow"></span><button class="link" data-act="clear-fix">${esc(t("关闭"))}</button></div>
-      <ul class="checks">${S.fixLog.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`;
+      <ul class="checks">${S.fixLog.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+      ${S.fixHeld ? `<button class="btn sm" style="margin-top:8px" data-act="fix-allow" ${busy ? "disabled" : ""}>${esc(t("仍然安装"))}</button>` : ""}</div>`;
   if (S.repFrom === "winupdate") h += repairResults(true);
   if (S.wuResults.length) h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.wuResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
 
@@ -5889,8 +5950,8 @@ function pageSettings() {
   <h2>${esc(t("安装和清理"))}</h2>
   <div class="panel">
     ${toggle("restore_point", t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
-    ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
-    ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。"))}
+    ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。扫描不了、又没有别的杀毒软件在保护电脑时，会先停下来问你。"))}
+    ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过；关着的话，每个这样的软件第一次更新时会先问你。不管开不开，哈希都必须和官方清单一致。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。"))}</div></div>
       ${s.release_wait ? `<span class="num-unit">${t("{input} 天", { input: `<input class="num-input" type="number" min="1" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` })}</span>` : ""}
       <label class="switch"><input type="checkbox" data-setting="release_wait" ${s.release_wait ? "checked" : ""}><span></span></label></div>
@@ -6131,7 +6192,8 @@ async function installUpdate() {
   if (!u || u.phase !== "ready") return;
   const r = await modal({
     title: t("重启并更新到机灵 {version}？", { version: u.version }),
-    body: t("机灵会先关闭，装好新版本后自动重新打开（Windows 可能会再问一次是否允许）。正在进行的实时监控、跑分或稳定性测试会停止。"),
+    body: (u.unscanned ? t("⚠ 这个安装包没查过病毒：{why}。它带着机灵自己的更新签名，确实是机灵发布的文件。要等查过病毒再装，可以先取消，在“设置”里再检查一次更新。", { why: u.unscanned }) + "\n\n" : "")
+      + t("机灵会先关闭，装好新版本后自动重新打开（Windows 可能会再问一次是否允许）。正在进行的实时监控、跑分或稳定性测试会停止。"),
     ok: t("重启并更新"),
     extra: u.notes ? t("更新了什么") : undefined,
   });
@@ -6139,7 +6201,7 @@ async function installUpdate() {
   if (r !== "ok") return;
   try {
     // before it installs, the backend asks GitHub once more: a still newer version is downloaded instead
-    const later = await invoke<string | null>("update_install");
+    const later = await invoke<string | null>("update_install", { unscannedOk: !!u.unscanned });
     if (later) {
       toast(later);
       try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* the "update" event follows */ }
@@ -6575,7 +6637,8 @@ document.addEventListener("click", async (ev) => {
     }
     case "fix-step": fixStep(el.dataset.step ?? "", el.dataset.kb ?? "", el.dataset.title ?? ""); break;
     case "lookup-code": void lookupCode(); break;
-    case "clear-fix": S.fixLog = []; render(); break;
+    case "clear-fix": S.fixLog = []; S.fixHeld = null; render(); break;
+    case "fix-allow": void allowFix(); break;
     case "clear-repair": S.repFrom = "repair"; render(); break;
     case "repair": void runRepair(id); break;
     case "safety-load": void loadSafety(); break;

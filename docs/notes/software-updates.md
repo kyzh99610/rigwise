@@ -161,6 +161,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `verify::judge_scan`: MpCmdRun ends with 2 both for a threat it didn't remove and for a scan that failed (another antivirus has switched Defender off, 0x800106BA), so 2 counts as "couldn't scan" only when the output gives an 0x8… code, names no threat and the file is still there;
   every other 2 is a threat, and so is 0 with a threat named or the file gone.
 - Seen there: a clean installer "found no threats", exit 0; a missing file "CmdTool: Failed with hr = 0x80070002", exit 2; the disabled-Defender case itself is not checked.
+- Since 2026-12-29 (the maintainer's decision after an outside review) a scan that couldn't run no longer lets an installer through with a ⚠ line: `trust::scan` asks Windows for another antivirus that is on (`defender::other_guard`, the security centre's list; one that is snoozed, expired or off doesn't count), and with none the install stops (`trust::Stop::Ask`, kind "unscanned") until the user approves exactly this file by its SHA-256.
+- An approved file is scanned once more when it is installed; only if that fails again does it go in unscanned.
+- The rule holds for every place that runs a downloaded installer: software (`apps.rs`), NVIDIA, Intel and AMD (the file stays in the downloads folder for the answer, `trust::kept`, about 1 GB), the Update Catalog's drivers and the packages of 强力修复 (one approval for all files of an update, `trust::files_value`), Armoury Crate's service setup and RigWise itself.
+- Commands that answer with text only (Intel's tool, a maker's app, 另装, the Armoury Crate repair) leave what they wait for in `trust::HELD`; the page asks for it after they failed (`askHeld`, command `held_install`), and every new job clears it.
+- RigWise's own update keeps its installer, because its Minisign signature is right, says that no antivirus looked at it (`Status.unscanned`), scans it again with every check, and `updater::install` refuses it until the window has asked.
+- Who doesn't use Defender at all switches 安装前用 Microsoft Defender 扫描安装包 off; the held result says so.
+- Since the same day an installer whose maker no signature names, over a copy that gives nothing to compare with, stops once per program (kind "unsigned", `trust::ANY_VERSION`): the SHA-256 only says that it is the file winget's list was made from.
+  Zip packages count as well, because Windows can't check a signature on them; the approval ends when a signed version goes in (`remember_publisher`), and strict mode still refuses all of them.
+- Checked on the 13900KS (2026-12-29): the unit tests and the page test `held` with stand-in answers; not seen for real: a PC without Defender, another antivirus.
 
 ## Blocked updates (blockers.rs)
 
