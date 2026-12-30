@@ -311,6 +311,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Packages and records are the card's when `look` lists them; right before each one goes only what would make that wrong is asked again (`still_free`, `record_goes`).
   Up to a1e6afb it was asked again whose they are, and the clean-up would have stopped half way: the display driver's package takes the card's own record along, and without that the sound controller's record no longer counted as the card's (found by reading, 2026-12-30; never released; test `nothing_stops_half_way`).
 - `live_old_gpu_as_if` shows what would be listed if this PC's card were taken out, on a laptop too, and changes nothing.
+  On the 8700G (118266e, 2026-12-30) it listed the RX 9070 XT's four records (DEV_7550, DEV_AB40, 1479, 1478) and no driver package, because the 780M uses the same one.
+- The switch's extension `amdpcibridgeextension.inf` is never listed: on the 8700G it names only 1478 and 1479 and came with graphics drivers, so it is the card's, but one PC doesn't prove that for all.
 - Not tried on a real card that was taken out: AMD, Intel, and NVIDIA's folders (2026-12-30); the unit tests use the lists of the 7700X and the 8700G.
 - Why the records go too, found on the 7700X (2026-12-30): with them left, the driver packages came back.
   Step 2 removed five of them on 2026-12-28 at 13:40; at 19:39 that day Windows Update put NVIDIA's 610.88 in again for the card that isn't there (PCI\VEN_10DE&DEV_2805), four packages.

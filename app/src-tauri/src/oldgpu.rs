@@ -390,8 +390,9 @@ fn facts(makers: &[Maker]) -> Option<Facts> {
 }
 
 /// The card's packages: the ones known by name or class, and the maker's others that a record of the card
-/// names (an extension of its driver). A record of a Radeon's switch doesn't count: AMD has packages for
-/// bridges that belong to the chipset (amdpcibridgeextension.inf).
+/// names (an extension of its driver). A record of a Radeon's switch doesn't count, to be on the safe side: a
+/// package for a bridge could be the chipset's. On the 8700G it is the card's (amdpcibridgeextension.inf names
+/// only 1478 and 1479 and came with graphics drivers); it stays there as a harmless leftover.
 fn packages(m: Maker, f: &Facts) -> Vec<&Package> {
     let named: HashSet<&str> = records(m, &f.devices).into_iter().filter(|d| m != Maker::Amd || !radeon_part(&d.id)).flat_map(|d| d.infs.iter().map(|i| i.as_str())).collect();
     f.packages.iter().filter(|p| ours(m, p) || (makes(m, &provider(p)) && named.contains(p.inf.to_lowercase().as_str()))).collect()
