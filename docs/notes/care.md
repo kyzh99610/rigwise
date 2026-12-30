@@ -226,6 +226,10 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Also a 16 GB USB stick (6 to 12 s), a 128 GB microSD card in a reader (3 to 7 s), both from and to the empty state and with one exFAT volume, and a WD_BLACK SN850X 2 TB without partitions in the second enclosure, whose NTFS format took 25 s.
   The button in the real window: the owner cleared the 16 GB stick with it on the 13900KS (elevated test build, 2026-12-29), 15 s from the click to an empty exFAT drive with its old letter, while the start-up scans were still running.
   Never tried so far: 彻底擦除, Windows 10.
+- After a review (2026-12-30): the key also holds each volume's serial number (`made_as`), because a card reader shows its own path and serial number for whatever card is in it.
+  When RigWise runs as another account than the desktop's (a standard user typed an administrator's password), that account's folders count too (`elevation::other_desktop`), and when they can't be told no disk is offered; checked with the own desktop's token only.
+  The places compared after 彻底擦除 are read after `Clear`, which changes the start of the disk itself, and fewer than 8 of them prove nothing: then only the drive's log counts, and only after two minutes.
+  When `Clear` fails after the partition table has changed, or the disk can't be read afterwards, the page says so instead of 没有清空.
 - Two faults only that real run showed: MSFT_Partition's DriveLetter is a CIM char16 and arrives as text, not as a number, so no letter was known; and CreatePartition and Format answer with the new object, a failure with an MSFT_StorageExtendedStatus, which system.rs' `Row` can't hold, so the answer is read into `Answer`, the return value alone.
 - Two enclosures of one kind have the same name, size and even UniqueId in Windows; path and serial number differ, and the key uses those.
   So that the user can tell them apart, the page names the drive inside (`disk::inside_enclosure`, smartctl through the enclosure's bridge, elevated only), and when two are still the same the question shows the serial number.

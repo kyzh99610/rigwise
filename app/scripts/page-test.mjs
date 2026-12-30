@@ -1054,6 +1054,11 @@ const CASES = {
     await js(`document.querySelector('#main [data-act="guard-go"]').click()`);
     if (!(await js(`__until(() => __calls.includes("startup_go_on") && __calls.includes("scan_drivers") && __calls.includes("hw_info") && __calls.includes("scan_disks") && __calls.includes("get_system_info") && !document.querySelector("#main .spin"))`))) out.push(`照常检查 doesn't start the scans: ${await reads()}`);
     if (await js(`!!document.querySelector('#main [data-act="guard-go"]')`)) out.push("the notice stays after 照常检查");
+    // from the monitor page: its readings start too
+    await open({ ...a, sensors_start: null });
+    await go("monitor");
+    await js(`document.querySelector('#main [data-act="guard-go"]').click()`);
+    if (!(await js(`__until(() => __calls.includes("sensors_start"))`))) out.push("照常检查 on the monitor page doesn't start the readings");
     // how the other cases are told
     for (const [name, more, says, not] of [
       ["a freeze", { stop: "" }, "死机、断电", "蓝屏了"],

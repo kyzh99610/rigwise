@@ -5090,5 +5090,8 @@
   "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "Die Einstellungsdatei lässt sich gerade nicht öffnen ({why}), deshalb gelten die zuletzt gespeicherten Einstellungen. Die Datei selbst wurde nicht verändert.",
   "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "Die Einstellungsdatei lässt sich gerade nicht öffnen ({why}), deshalb läuft RigWise mit den Standardeinstellungen. Das Herunterladen neuer RigWise-Versionen im Hintergrund und der Low-Level-Zugriff bleiben vorerst aus. Die Datei selbst wurde nicht verändert.",
   "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "Die Einstellungsdatei war beschädigt und es gab keine frühere Kopie, deshalb gelten wieder die Standardeinstellungen. Zwei, die Sie vielleicht ausgeschaltet hatten, bleiben vorerst aus: das Herunterladen neuer RigWise-Versionen im Hintergrund und der Low-Level-Zugriff. Bitte sehen Sie die „Einstellungen“ einmal durch.",
-  "打开设置": "Einstellungen öffnen"
+  "打开设置": "Einstellungen öffnen",
+  "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "Es ließ sich nicht feststellen, auf welchem Laufwerk die persönlichen Ordner des bei Windows angemeldeten Kontos liegen. Damit nicht das falsche gelöscht wird, lässt sich diesmal keines leeren. Starten Sie den PC neu oder melden Sie sich mit einem Administratorkonto an und versuchen Sie es noch einmal.",
+  "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ Das Leeren brach mittendrin ab: {e} Die Partitionstabelle des Laufwerks ist schon verändert, der Inhalt ist deshalb wahrscheinlich nicht mehr lesbar. Sehen Sie sich das Laufwerk erneut an und leeren Sie es dann noch einmal.",
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows meldet das Laufwerk als geleert, danach ließ es sich aber nicht mehr lesen; das Ergebnis ist also nicht bestätigt. Schließen Sie es neu an und sehen Sie noch einmal nach."
 }

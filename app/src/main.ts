@@ -1367,7 +1367,7 @@ async function guardGo() {
   S.r0 = null;
   scanAll();
   void loadSys();
-  goPage(S.page);
+  goPage(S.page, null);
 }
 
 function rescanIfStale() {
@@ -8468,8 +8468,8 @@ function onPcChange(act: string, el: HTMLInputElement | HTMLSelectElement) {
   }
 }
 
-function goPage(p: Page) {
-  const from = S.page;
+/** `from`: the page left; after 照常检查 none was open (its readings weren't started). */
+function goPage(p: Page, from: Page | null = S.page) {
   S.page = p;
   lastTab[groupOf(p)] = p;
   $("#main").scrollTop = 0;

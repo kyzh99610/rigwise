@@ -94,9 +94,19 @@ fn went_down(since: i64) -> Down {
         t.format("%Y-%m-%dT%H:%M:%S.000Z")
     );
     match util::events("System", &q, 50) {
-        Ok(xml) => crate::hw::first_unclean(&xml).map_or(Down::No, |(when, stop)| Down::Yes(when, stop)),
+        Ok(xml) => match crate::hw::first_unclean(&xml) {
+            Some(_) if ran_on(since, crate::ring0::last_alive_after(t).map(|a| a.timestamp())) => Down::No,
+            Some((when, stop)) => Down::Yes(when, stop),
+            None => Down::No,
+        },
         Err(_) => Down::Unread,
     }
+}
+
+/// Windows was still alive long after that start: RigWise had been ended within its first two minutes, and
+/// the crash is no matter of that start any more.
+fn ran_on(since: i64, alive: Option<i64>) -> bool {
+    alive.is_some_and(|a| a - since > 10 * 60)
 }
 
 /// None = nothing wrong with that start.
@@ -293,6 +303,14 @@ mod tests {
         assert!(judge(m(), 5000, |_| Down::Unread).unwrap().unsure);
         assert!(judge(parse("\0\0\0\0\0\0"), 5000, |_| Down::No).unwrap().unsure);
         assert!(judge(parse(&text.replace("held=0", "held=1")), 5000, yes).unwrap().again);
+    }
+
+    #[test]
+    fn a_crash_days_later_is_not_that_starts() {
+        assert!(ran_on(1000, Some(1000 + 86_400)));
+        for alive in [None, Some(900), Some(1100), Some(1600)] {
+            assert!(!ran_on(1000, alive), "{alive:?}");
+        }
     }
 
     #[test]

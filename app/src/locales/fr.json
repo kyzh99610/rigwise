@@ -5090,5 +5090,8 @@
   "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "Impossible d'ouvrir le fichier des paramètres pour l'instant ({why}) ; les derniers paramètres enregistrés sont utilisés. Le fichier lui-même n'a pas été modifié.",
   "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "Impossible d'ouvrir le fichier des paramètres pour l'instant ({why}) ; RigWise utilise les paramètres par défaut. Le téléchargement en arrière-plan des nouvelles versions de RigWise et la lecture bas niveau restent désactivés pour le moment. Le fichier lui-même n'a pas été modifié.",
   "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "Le fichier des paramètres était endommagé et il n'en existait aucune copie ; les paramètres sont revenus à leurs valeurs par défaut. Deux options que vous aviez peut-être désactivées restent désactivées pour l'instant : le téléchargement en arrière-plan des nouvelles versions de RigWise et la lecture bas niveau. Parcourez les « Paramètres ».",
-  "打开设置": "Ouvrir les paramètres"
+  "打开设置": "Ouvrir les paramètres",
+  "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "Impossible de savoir sur quel disque se trouvent les dossiers personnels du compte connecté à Windows. Pour ne pas effacer le mauvais, aucun disque ne peut être vidé cette fois. Redémarrez le PC, ou connectez-vous avec un compte administrateur, puis réessayez.",
+  "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ L'effacement s'est arrêté en cours de route : {e} La table de partitions du disque a déjà changé, son contenu n'est donc probablement plus lisible. Affichez de nouveau le disque, puis videz-le encore une fois.",
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows indique que le disque est vidé, mais il n'a plus pu être lu ensuite ; le résultat n'est donc pas confirmé. Rebranchez-le et vérifiez encore une fois."
 }

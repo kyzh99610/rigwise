@@ -395,6 +395,27 @@ pub fn desktop_of_another_user() -> bool {
     me.is_some() && desktop.is_some() && me != desktop
 }
 
+/// What SHGetKnownFolderPath needs of a token.
+const FOLDERS: TOKEN_ACCESS_MASK = TOKEN_ACCESS_MASK(TOKEN_QUERY.0 | windows::Win32::Security::TOKEN_IMPERSONATE.0);
+
+#[cfg(test)]
+pub fn with_desktop<T>(f: impl FnOnce(HANDLE) -> T) -> Result<T, String> {
+    shell_token(FOLDERS).map(|t| f(t.0))
+}
+
+/// Runs `f` with the token of the account whose desktop this is, when that is another one than RigWise's
+/// (as above). Ok(None) = the same account; an error when it can't be told.
+pub fn other_desktop<T>(f: impl FnOnce(HANDLE) -> T) -> Result<Option<T>, String> {
+    let shell = shell_token(FOLDERS)?;
+    let mut own = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own) }.map_err(|e| win_err(&e))?;
+    let own = Owned(own);
+    match unsafe { (token_user(own.0), token_user(shell.0)) } {
+        (Some(me), Some(desktop)) => Ok((me != desktop).then(|| f(shell.0))),
+        _ => Err("no account in the token".into()),
+    }
+}
+
 /// The signed-in user's normal-rights token, taken from the desktop shell (Explorer) as a primary
 /// token for CreateProcessWithTokenW, and that user's SID (bytes). Only when Explorer belongs to
 /// the same user as this process and isn't elevated: a standard user who typed an administrator's

@@ -5090,5 +5090,8 @@
   "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "The settings file can't be opened right now ({why}), so the settings you last saved are used. The file itself wasn't touched.",
   "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "The settings file can't be opened right now ({why}), so RigWise runs with the default settings. Downloading new RigWise versions in the background and low-level reading are off for now. The file itself wasn't touched.",
   "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "The settings file was damaged and there was no earlier copy, so the settings are back to their defaults. Two that you may have turned off stay off for now: downloading new RigWise versions in the background, and low-level reading. Please look through “Settings”.",
-  "打开设置": "Open Settings"
+  "打开设置": "Open Settings",
+  "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "RigWise couldn't tell which drive holds the personal folders of the account signed in to Windows. To avoid wiping the wrong drive, none can be wiped this time. Restart the PC, or sign in with an administrator account, and try again.",
+  "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ The wipe stopped partway: {e} The drive's partition table has already changed, so what was on it probably can't be read any more. Look at the drive again, then wipe it once more.",
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows says that the drive is wiped, but it couldn't be read afterwards, so the result isn't confirmed. Plug it in again and look at it once more."
 }

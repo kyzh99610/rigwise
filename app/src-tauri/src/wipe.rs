@@ -254,7 +254,15 @@ fn in_use() -> Result<HashMap<u32, String>, String> {
     if let Some(d) = std::env::current_exe().ok().and_then(|p| disks_of(&p)) {
         add(d, tr!("机灵自己就装在这块硬盘上，不能清空。"));
     }
-    for p in own_folders() {
+    // a standard user who typed an administrator's password: the account on the desktop has its folders too
+    let theirs = crate::elevation::other_desktop(|t| own_folders(Some(t))).unwrap_or_else(|e| {
+        log(&format!("wipe: the desktop's account can't be told: {e}"));
+        Some(vec![])
+    });
+    if theirs.as_ref().is_some_and(|l| l.is_empty()) {
+        return Err(tr!("没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。"));
+    }
+    for p in own_folders(None).into_iter().chain(theirs.into_iter().flatten()) {
         if let Some(d) = disks_of(&p) {
             add(d, tr!("你的个人文件夹 {path} 在这块硬盘上，不能清空。", path = p.display()));
         }
@@ -262,8 +270,9 @@ fn in_use() -> Result<HashMap<u32, String>, String> {
     Ok(out)
 }
 
-/// The user's profile and the folders that can be moved to another disk, and where programs live.
-fn own_folders() -> Vec<std::path::PathBuf> {
+/// The user's profile and the folders that can be moved to another disk, and where programs live; of the
+/// account RigWise runs as, or of the one `token` belongs to.
+fn own_folders(token: Option<HANDLE>) -> Vec<std::path::PathBuf> {
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
         FOLDERID_ProgramFilesX86, FOLDERID_Videos, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
@@ -274,7 +283,7 @@ fn own_folders() -> Vec<std::path::PathBuf> {
     ]
     .iter()
     .filter_map(|id| unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, token).ok()?;
         let s = p.to_string().ok();
         windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
         s.map(Into::into)
@@ -403,6 +412,15 @@ fn key_of(d: &Row, parts: &[&Row]) -> String {
     k.join("|")
 }
 
+/// The number a file system got when it was made. A card reader shows its own path and serial number for
+/// whatever card is in it, so two cards of one size formatted alike differ in nothing else.
+fn made_as(volume: &str) -> String {
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let mut n = 0u32;
+    let ok = !volume.is_empty() && unsafe { GetVolumeInformationW(&windows::core::HSTRING::from(volume), None, Some(&mut n), None, None, None) }.is_ok();
+    if ok { format!("{n:08x}") } else { String::new() }
+}
+
 fn part_kind(gpt: &str, mbr: u64, windows: bool) -> &'static str {
     match (gpt, mbr) {
         _ if windows => "windows",
@@ -451,9 +469,10 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
                 volumes.push((volume, letter));
             }
         }
+        let made: Vec<String> = volumes.iter().map(|(v, _)| made_as(v)).collect();
         let programs = dirs.iter().filter(|p| parts.iter().any(|x| !x.letter.is_empty() && p.len() > 3 && p.get(..2).is_some_and(|l| l.eq_ignore_ascii_case(&x.letter)))).count();
         out.push(WipeDisk {
-            key: key_of(d, &rows),
+            key: format!("{}|{}", key_of(d, &rows), made.join(",")),
             number: number_,
             model: Some(text(d, "Model")).filter(|m| !m.is_empty()).unwrap_or_else(|| text(d, "FriendlyName")),
             inside: String::new(),
@@ -578,11 +597,21 @@ fn kept(before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
     before.is_some_and(|b| b.iter().any(|x| *x != 0)) && before == after
 }
 
+/// The place of the partition table (up to 17 KB; a card's first partition can begin at 32 KB) isn't what it
+/// was, and both times it could be read.
+fn changed_table(before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    let table = |b: &[u8]| b.get(..17 << 10).map(<[u8]>::to_vec);
+    matches!((before.and_then(table), after.and_then(table)), (Some(a), Some(b)) if a != b)
+}
+
 const SAMPLES: u64 = 256;
 const SAMPLE: usize = 4096;
 
+/// Fewer places than this prove nothing about a whole drive.
+const ENOUGH: usize = 8;
+
 /// Places spread over the disk with what they hold, only those that hold something: after the drive has
-/// destroyed its data none may read the same.
+/// destroyed its data none may read the same. Read after `clear`, which changes the start of the disk itself.
 fn samples(f: &File, size: u64) -> Vec<(u64, Vec<u8>)> {
     let step = size / SAMPLES / SAMPLE as u64 * SAMPLE as u64;
     (0..SAMPLES)
@@ -631,12 +660,14 @@ fn sanitize_state(log_page: Option<&[u8]>) -> Sanitize {
 fn verdict(state: Sanitize, same: Option<usize>, total: usize, secs: u64) -> Option<Result<String, String>> {
     let late = secs > 120;
     Some(match (state, same) {
+        // with little to compare, a log that still tells of an earlier sanitize would pass for this one
+        _ if total < ENOUGH && !late => return None,
         (Sanitize::Done, _) if total == 0 => Ok(tr!("硬盘报告数据已经销毁。清空前抽查的位置没有读到内容，所以没法对照。")),
         (Sanitize::Done, Some(0)) => Ok(tr!("硬盘报告数据已经销毁；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。", n = total)),
         (Sanitize::Done, Some(n)) if late => Err(tr!("硬盘报告已经擦除，但抽查的 {total} 处里还有 {n} 处能读出原来的内容。", total, n)),
         (Sanitize::Done, None) if late => Ok(tr!("硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。")),
         (Sanitize::Failed, _) if late => Err(tr!("硬盘报告擦除失败。")),
-        (Sanitize::Unknown, Some(0)) if late && total > 0 => Ok(tr!("硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。", n = total)),
+        (Sanitize::Unknown, Some(0)) if late && total >= ENOUGH => Ok(tr!("硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。", n = total)),
         (Sanitize::Unknown, _) if late => Err(tr!("硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。")),
         _ if secs > 1800 => Err(tr!("等了 30 分钟，硬盘还没有报告擦除完成。")),
         _ => return None,
@@ -765,23 +796,39 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
     log(&format!("Wiping {name}: destroy the data {destroy}, one volume afterwards {volume}"));
     rep.send(TASK_ITEM, "run", &tr!("正在确认没有程序在用这块硬盘…"));
     release_volumes(&d)?;
-    let before = if destroy { samples(&open(&d.path, false).map_err(|e| tr!("打不开这块硬盘：{e}", e))?, d.size) } else { vec![] };
     let table = head(&d).filter(|_| !d.parts.is_empty());
     let w = storage()?;
     rep.send(TASK_ITEM, "run", &tr!("正在删除所有分区…"));
-    clear(&w, &d)?;
+    let unclear = |m: String| {
+        log(&format!("  {name}: {m}"));
+        Ok(Wiped { ok: false, messages: vec![m] })
+    };
+    if let Err(e) = clear(&w, &d) {
+        // the error can come after part of the work: then "nothing was wiped" would be wrong
+        return if changed_table(table.as_deref(), head(&d).as_deref()) {
+            unclear(tr!("⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。", e))
+        } else {
+            Err(e)
+        };
+    }
     // what Windows says about the disk now, not what the call answered
-    let left_over = wait_for(15, || {
+    let mut seen = None;
+    let gone = wait_for(15, || {
+        seen = None;
         let t = ask(&w).ok()?;
         let row = t.disks.iter().find(|r| text(r, "Path") == d.path)?;
         let n = t.parts.iter().filter(|p| number(p, "DiskNumber") == number(row, "Number")).count();
+        seen = Some(n);
         (n == 0).then_some(())
     });
     if kept(table.as_deref(), head(&d).as_deref()) {
         log(&format!("  {name}: the partition table on the disk is unchanged"));
         return Err(tr!("Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。"));
     }
-    if left_over.is_none() {
+    if gone.is_none() && seen.is_none() {
+        return unclear(tr!("⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。"));
+    }
+    if gone.is_none() {
         log(&format!("  {name}: partitions are still there"));
         return Err(tr!("Windows 说已经清空，但重新读取时还能看到分区。请重新查看。"));
     }
@@ -789,6 +836,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
     let mut out = Wiped { ok: true, messages: vec![if d.parts.is_empty() { tr!("{model} 上本来就没有分区。", model) } else { tr!("{model} 上的 {n} 个分区已经全部删掉。", model, n = d.parts.len()) }] };
     if destroy {
         rep.send(TASK_ITEM, "run", &tr!("硬盘正在销毁数据，请不要关机或拔掉它…"));
+        let before = open(&d.path, false).map(|f| samples(&f, d.size)).unwrap_or_default();
         match erase(&d, &before, rep) {
             Ok(m) => out.messages.push(m),
             Err(e) => {
@@ -945,7 +993,11 @@ mod tests {
         use Sanitize::*;
         let ok = |s, same, total, secs| verdict(s, same, total, secs).map(|r| r.is_ok());
         assert_eq!((ok(Done, Some(0), 200, 2), ok(Done, Some(1), 200, 2), ok(Done, Some(1), 200, 121)), (Some(true), None, Some(false)));
-        assert_eq!((ok(Done, Some(0), 0, 2), ok(Done, None, 200, 2), ok(Done, None, 200, 121)), (Some(true), None, Some(true)));
+        assert_eq!((ok(Done, None, 200, 2), ok(Done, None, 200, 121)), (None, Some(true)));
+        // little to compare: the log may still tell of an earlier sanitize, and a silent drive proves nothing
+        for total in [0, 1, ENOUGH - 1] {
+            assert_eq!((ok(Done, Some(0), total, 2), ok(Done, Some(0), total, 121), ok(Unknown, Some(0), total, 121)), (None, Some(true), Some(false)), "{total}");
+        }
         assert_eq!((ok(Failed, Some(0), 200, 2), ok(Failed, Some(0), 200, 121)), (None, Some(false)));
         assert_eq!((ok(Unknown, Some(0), 200, 2), ok(Unknown, Some(0), 200, 121), ok(Unknown, Some(3), 200, 121), ok(Unknown, Some(0), 0, 121)), (None, Some(true), Some(false), Some(false)));
         assert_eq!((ok(Running, Some(0), 200, 1700), ok(Running, Some(9), 200, 1801)), (None, Some(false)));
@@ -983,6 +1035,35 @@ mod tests {
         let (table, zero) = ([0u8, 7, 9], [0u8; 3]);
         assert!(kept(Some(&table), Some(&table)));
         assert!(!kept(Some(&table), Some(&zero)) && !kept(Some(&zero), Some(&zero)) && !kept(Some(&table), None) && !kept(None, None));
+    }
+
+    #[test]
+    fn half_a_wipe_is_not_called_nothing() {
+        let old: Vec<u8> = (0..64 << 10).map(|i| i as u8).collect();
+        let (mut table, mut later) = (old.clone(), old.clone());
+        table[512] ^= 1;
+        later[32 << 10] ^= 1; // a card's first volume can begin here
+        assert!(changed_table(Some(&old), Some(&table)));
+        assert!(!changed_table(Some(&old), Some(&later)) && !changed_table(Some(&old), Some(&old)));
+        assert!(!changed_table(Some(&old), None) && !changed_table(None, Some(&old)));
+    }
+
+    #[test]
+    fn a_volume_has_the_number_it_was_made_with() {
+        let c = made_as(&format!("{}\\", util::system_drive()));
+        assert!(c.len() == 8 && c != "00000000" && made_as(&format!("{}\\", util::system_drive())) == c, "{c}");
+        assert_eq!((made_as(""), made_as(r"\\?\Volume{00000000-0000-0000-0000-000000000001}\\")), (String::new(), String::new()));
+    }
+
+    /// The folders asked for with a token are that account's (here: the desktop's, the same as this process's).
+    /// `cargo test --lib live_own_folders -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_own_folders() {
+        assert_eq!(crate::elevation::other_desktop(|_| ()), Ok(None), "the desktop is this account's");
+        let with = crate::elevation::with_desktop(|t| own_folders(Some(t))).unwrap();
+        assert_eq!((with.len(), &with), (10, &own_folders(None)));
+        println!("{} folders, the same with and without the desktop's token", with.len());
     }
 
     /// Windows knows every parameter this module hands to its methods, by name and type. Calls none.
