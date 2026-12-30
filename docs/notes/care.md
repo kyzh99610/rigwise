@@ -15,6 +15,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Until 0.8.29 the folder was emptied whatever Windows was doing with it (406 MB of KB5143899 while it was being installed, 9800X3D / X870E Taichi OCF; seen in the folder, not tried).
   Not checked: a clean while Windows really installs an update.
 - The junk page names the Delivery Optimization files Windows kept last time.
+- Only items of size 0 fold away under 现在是空的; what has a size but can't be cleaned now (a browser that is running, an unfinished Windows update, admin rights needed) stays in the table by size, with its reason and a tick box that can't be ticked.
+  Until 0.9.10 those were folded away too: on the BD790i Chrome's 1.11 GB weren't in sight while it ran, and the log's total didn't fit what the page showed (2026-12-30).
 - Razer's old logs (`razer_logs`, 2026-12-27, the maintainer asked): on the 7950X3D Synapse 4's log folder held 415 logs with 1.42 GB, back to 2025, so it is hardly ever emptied; with the older parts' folders 1.24 GB in 468 files was older than a week.
   Only files named like logs (`util::is_log`: `.log`, `.log.3`, `.log.bak`) directly in ten named folders and in `Razer Synapse3 Data\*\GameManager\Logs` count, when nothing was written to them for seven days, and every delete goes through `clear_logs_under` (no link on the way).
   The item is shown only when one of the folders is there, and is not ticked by default (the maintainer, 2026-12-27; it was in 0.9.5), so it doesn't count in the junk badge either.

@@ -5701,8 +5701,9 @@ function pageJunk() {
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
   const total = sel.reduce((a, b) => a + b.size, 0);
   const unknown = S.junk.filter((j) => !j.size_known).length;
-  // the largest first; what has nothing to clean folds away (it stood between the others)
-  const none = S.junk.filter((j) => j.size_known && (!j.available || !j.size) && !S.junkStatus[j.id]);
+  // the largest first; what has nothing to clean folds away (it stood between the others). What only
+  // can't be cleaned now isn't empty: Chrome's 1.11 GB were folded away while it ran (BD790i, 2026-12-30)
+  const none = S.junk.filter((j) => j.size_known && !j.size && !S.junkStatus[j.id]);
   const some = S.junk.filter((j) => !none.includes(j)).sort((a, b) => b.size - a.size);
   const big = some.filter((j) => j.available && !S.junkSel.has(j.id) && j.size >= 2 ** 30);
   if (unknown) h += `<div class="note">${esc(t("有 {n} 项需要管理员权限才能统计大小（表里显示“—”），实际能清理的可能比这里多。以管理员身份重新打开后能看到全部。", { n: unknown }))}</div>`;
