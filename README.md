@@ -80,10 +80,10 @@ RigWise needs administrator rights for much of its work. This is how it uses the
 - Updates come only from winget, Windows Update, the Microsoft Update Catalog, and Intel, AMD and NVIDIA.
 - An app's installer runs only after these checks:
   1. Its SHA-256 matches winget's catalog.
-  2. Its digital signature is valid. An unsigned installer is refused when your installed copy is signed.
+  2. Its digital signature is valid. An unsigned installer is refused when your installed copy is signed. When nothing shows who made it, RigWise asks you once for that app.
   3. The signer is the same as for your installed copy.
   4. The version has been out for at least 3 days. You can change this in the settings.
-  5. Microsoft Defender finds nothing in it.
+  5. Microsoft Defender finds nothing in it. If Defender can't scan it and no other antivirus is on, RigWise asks you first.
 
   If the signer changed or the version is too new, RigWise holds the update and asks you. These checks are there for the day a maker's download site gets hacked.
 - Every action is written to a log on your PC, in `%LOCALAPPDATA%\RigWise\logs`.
