@@ -636,14 +636,19 @@ pub fn get_ready(ids: &[String], kind: &str, rep: &Reporter) -> Ready {
                 results.push(r);
                 continue;
             }
+            // Asked for even when Windows calls the update downloaded: it says so for days after a clean-up emptied
+            // its cache, and the install then ends with 0x80070002 (13900KS, 2026-12-30: a driver fetched on 12-24,
+            // the files cleaned away on 12-26). With the files there this takes no time.
             let already = u.IsDownloaded().map(|b| b.as_bool()).unwrap_or(false);
-            if !already {
-                if let Err(e) = download_with_progress(&s, &one, &req, shown_size(size_of(&u), min_size_of(&u)), rep) {
+            if let Err(e) = download_with_progress(&s, &one, &req, shown_size(size_of(&u), min_size_of(&u)), rep) {
+                if !already {
                     r.message = e;
                     rep.send(&req, "error", &r.message);
                     results.push(r);
                     continue;
                 }
+                // without a connection what Windows has may still do; the install says so if not
+                crate::util::log(&format!("  '{title}' counts as downloaded, asking for it again failed: {e}"));
             }
             r.checks.push(tr!("✔ 已从微软服务器下载，Windows 更新已核对微软签名和哈希"));
             rep.send(&req, "ready", &crate::drivers::ready_message());
@@ -903,6 +908,23 @@ mod tests {
         for r in super::install(&[id], "Software", &super::Reporter::silent("winupdate")) {
             println!("{r:#?} in {} ms", t.elapsed().as_millis());
         }
+    }
+
+    /// Whether Windows calls the update in RIGWISE_WU_ID downloaded. RIGWISE_WU_DOWNLOAD=1: downloads it into
+    /// Windows' own cache the way the window does. Installs nothing.
+    #[test]
+    #[ignore]
+    fn live_wu_download() {
+        let id = std::env::var("RIGWISE_WU_ID").expect("RIGWISE_WU_ID");
+        let here = |s: &super::IUpdateSession| unsafe { super::search_local(s, &format!("UpdateID='{id}'")).and_then(|c| c.get_Item(0).ok()).map(|u| u.IsDownloaded().map(|b| b.as_bool())) };
+        println!("downloaded, says Windows, before: {:?}", here(&super::session().unwrap()));
+        if !std::env::var("RIGWISE_WU_DOWNLOAD").is_ok_and(|v| v == "1") {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let ready = super::get_ready(&[id.clone()], "", &super::Reporter::silent("winupdate"));
+        println!("{} ready, {:?} in {} ms", ready.fetched.len(), ready.results, t.elapsed().as_millis());
+        println!("after: {:?}", here(&super::session().unwrap()));
     }
 
     /// What became of the update in RIGWISE_WU_ID, had it been chosen: read-only.
