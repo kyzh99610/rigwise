@@ -86,10 +86,10 @@ static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// the profile …) or an installer's cache (an MSI product's or InstallShield's, which Windows and
 /// other products use too).
 fn own_dir(dir: &str) -> Option<PathBuf> {
-    let d = util::expand_env(dir.trim().trim_matches('"'));
-    let d = d.trim().trim_end_matches(['\\', '/']);
+    let d = util::expand_env(dir.trim().trim_matches('"')).replace('/', "\\");
+    let d = d.trim().trim_end_matches('\\');
     let p = PathBuf::from(d);
-    let low = format!("{}\\", d.replace('/', "\\").to_lowercase());
+    let low = format!("{d}\\").to_lowercase();
     let cache = ["\\package cache\\", "\\installshield installation information\\", "\\windows\\installer\\"];
     (p.is_absolute() && !apps::is_shared_dir(d) && !cache.iter().any(|c| low.contains(c))).then_some(p)
 }
@@ -100,6 +100,10 @@ const LEFTOVER_MAX_FILES: u64 = 200_000;
 /// What is left in `dir` (files and their size; links and junctions not followed). None when it
 /// holds no file (empty folders are left alone silently: Copilot leaves three) or too many to count.
 fn leftover(dir: &Path, pending: &HashSet<String>) -> Option<Leftover> {
+    files_in(dir, pending, LEFTOVER_MAX_FILES)
+}
+
+fn files_in(dir: &Path, pending: &HashSet<String>, max: u64) -> Option<Leftover> {
     let (mut files, mut size, mut all_pending) = (0u64, 0u64, true);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -114,7 +118,7 @@ fn leftover(dir: &Path, pending: &HashSet<String>) -> Option<Leftover> {
                 continue;
             }
             files += 1;
-            if files > LEFTOVER_MAX_FILES {
+            if files > max {
                 return None;
             }
             size += e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -122,6 +126,14 @@ fn leftover(dir: &Path, pending: &HashSet<String>) -> Option<Leftover> {
         }
     }
     (files > 0).then(|| Leftover { dir: dir.display().to_string(), files, size, at_restart: all_pending })
+}
+
+/// Lets `reveal` open a folder the window names.
+fn note_folder(dir: &str) {
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if !noted.iter().any(|d| d == dir) {
+        noted.push(dir.into());
+    }
 }
 
 /// Shows a folder a leftover note named in Explorer.
@@ -155,6 +167,8 @@ pub struct Uninstalled {
     pub startable: Vec<String>,
     /// files the uninstaller left in the program's own folder
     pub leftover: Option<Leftover>,
+    /// the uninstaller is gone and nothing ran: the program's folder, still there ("" = none); the window offers 显示
+    pub folder: String,
 }
 
 /// Programs that must not be uninstalled from here (compared by DisplayName).
@@ -330,6 +344,26 @@ fn at_path(p: &Path) -> Option<(bool, bool)> {
 fn uninstaller_gone(uninstall: &str) -> bool {
     let cmd = util::expand_env(uninstall.trim());
     cmd.trim().is_empty() || command_parts(&cmd).is_some_and(|(exe, _)| Path::new(&exe).is_absolute() && !Path::new(&exe).is_file())
+}
+
+/// What to say when an entry's uninstaller is gone (`uninstaller_gone`). Never the way to the
+/// 注册表 page: that lists an entry only when its named folder is gone too, and such an entry has no
+/// 卸载 button (`InstalledApp::gone`). A game of 40 GB whose platform had been removed was sent there,
+/// to a page that said there was nothing to clean (BD790i, 2026-12-30). `location`: the entry's own
+/// InstallLocation; a folder guessed from the uninstaller's path may belong to another program.
+fn without_uninstaller(name: &str, command: &str, location: &str) -> Uninstalled {
+    let left = own_dir(location).and_then(|d| files_in(&d, &HashSet::new(), u64::MAX));
+    let cmd = util::expand_env(command.trim());
+    let drive = command_parts(&cmd).and_then(|(exe, _)| Path::new(&exe).ancestors().last().map(Path::to_path_buf)).filter(|d| d.is_absolute() && !d.exists());
+    let message = if let Some(l) = &left {
+        note_folder(&l.dir);
+        tr!("{name} 的卸载程序已经不在了，但它的文件夹 {dir} 里还有 {n} 个文件（{size}）。重新安装一次 {name}，卸载程序就会回来，再点“卸载”就行；它是从游戏平台或启动器装的话，要重新安装的是那个平台", name, dir = l.dir.clone(), n = l.files, size = util::fmt_size(l.size))
+    } else if let Some(d) = drive {
+        tr!("{name} 的卸载程序在 {drive} 上，但现在读不到 {drive}。如果那是移动硬盘或网络位置，请先接上，再试一次", name, drive = d.display().to_string())
+    } else {
+        tr!("找不到 {name} 的卸载程序，可能已经被删掉了。重新安装一次 {name}，卸载程序就会回来，再点“卸载”就行；它是从游戏平台或启动器装的话，要重新安装的是那个平台", name)
+    };
+    Uninstalled { ok: false, message, remaining: vec![], startup: vec![], startable: vec![], leftover: None, folder: left.map(|l| l.dir).unwrap_or_default() }
 }
 
 /// Whether the arguments only pass an address to a game platform ("steam://uninstall/570",
@@ -627,20 +661,25 @@ fn uninstall_entry(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> R
     // which stands in for a game's when the entry names none
     let borrowed = apps::borrowed_dir(app);
     let own = if borrowed { None } else { own_dir(&app.dir) };
+    // the same rule as the registry page's, except that it doesn't read the user's 32-bit view
+    if app.gone && !(app.x86 && app.scope == "user") {
+        return Err(tr!("找不到 {name} 的卸载程序，可能已经被删掉了。这条残留记录可以在“注册表”页清掉", name));
+    }
     if !app.removable {
         return Err(tr!("{name} 不能在这里卸载", name));
     }
     let (hive, path) = entry_key(t);
     let k = RegKey::predef(hive).open_subkey_with_flags(&path, winreg::enums::KEY_READ).map_err(|_| tr!("找不到这个软件了，请重新扫描"))?;
     let command = apps::reg_str(&k, "UninstallString");
-    let p = plan(&command, apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name).ok_or_else(|| {
-        if uninstaller_gone(&command) {
-            tr!("找不到 {name} 的卸载程序，可能已经被删掉了。这条残留记录可以在“注册表”页清掉", name)
-        } else {
-            log(&format!("uninstall {name}: can't run {command}"));
-            tr!("机灵运行不了 {name} 的卸载命令。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name)
+    let Some(p) = plan(&command, apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name) else {
+        log(&format!("uninstall {name}: can't run {command}"));
+        if !uninstaller_gone(&command) {
+            return Err(tr!("机灵运行不了 {name} 的卸载命令。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name));
         }
-    })?;
+        let r = without_uninstaller(&name, &command, &app.location);
+        log(&format!("uninstall {name}: {}", r.message));
+        return Ok(r);
+    };
     let admin = util::is_admin();
     let user_entry = t.scope == "user";
     if !user_entry && !admin {
@@ -798,16 +837,13 @@ fn uninstall_entry(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> R
             } else {
                 tr!("卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）", name, dir, n, size)
             });
-            let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-            if !noted.contains(&l.dir) {
-                noted.push(l.dir.clone());
-            }
+            note_folder(&l.dir);
         }
         leftover
     } else {
         None
     };
-    Ok(Uninstalled { ok: done, message: msg, remaining, startup, startable, leftover })
+    Ok(Uninstalled { ok: done, message: msg, remaining, startup, startable, leftover, folder: String::new() })
 }
 
 // ------------------------------------------------------------------ deletes left for the restart
@@ -1005,9 +1041,75 @@ mod tests {
     }
 
     /// Callers that want only a message (updates, 系统精简) get an error when the program is still there.
+    /// Where an entry whose uninstaller is gone leads: to its folder while that is there.
+    #[test]
+    fn a_missing_uninstaller_names_the_folder() {
+        let d = std::env::temp_dir().join(format!("rw-no-uninst-{}", std::process::id()));
+        let (game, platform) = (d.join("Some Game"), d.join("Platform"));
+        std::fs::create_dir_all(game.join("data")).unwrap();
+        // a platform's game as it registers itself: forward slashes, the platform's exe with arguments
+        let command = format!("\"{}\" --uninstall-product=some_game", platform.join("Services.exe").display());
+        let location = format!("{}/", game.display().to_string().replace('\\', "/"));
+        assert!(uninstaller_gone(&command));
+        let r = without_uninstaller("G", &command, &location);
+        assert!(!r.ok && r.folder.is_empty() && r.leftover.is_none(), "an empty folder isn't named: {r:?}");
+        std::fs::write(game.join("data").join("a.bin"), [0u8; 3000]).unwrap();
+        let r = without_uninstaller("G", &command, &location);
+        assert_eq!(r.folder, game.display().to_string());
+        assert!(!r.ok && r.message.contains(&r.folder) && r.message.contains("3 KB"), "{}", r.message);
+        assert!(NOTED.lock().unwrap().contains(&r.folder), "显示 may open it");
+        // no folder in the entry: none is guessed from the platform's
+        std::fs::create_dir_all(&platform).unwrap();
+        std::fs::write(platform.join("other.dll"), "x").unwrap();
+        let none = without_uninstaller("G", &command, "");
+        assert!(none.folder.is_empty() && !none.message.contains("Platform"), "{}", none.message);
+        // a drive that isn't there now
+        let free = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()).unwrap();
+        let away = without_uninstaller("G", &format!("{free}G\\uninst.exe /S"), &format!("{free}G"));
+        assert!(away.folder.is_empty() && away.message.contains(&free), "{}", away.message);
+        for r in [&none, &away] {
+            assert!(!r.message.contains("注册表"), "{}", r.message);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same through a made-up entry of this user, beside what the registry page lists. Nothing is run or
+    /// deleted but the test's own entry and folder.
+    #[test]
+    #[ignore]
+    fn live_missing_uninstaller() {
+        let key = format!("RigWiseTestGame{}", std::process::id());
+        let path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
+        let d = std::env::temp_dir().join(&key);
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let (k, _) = hkcu.create_subkey(&path).unwrap();
+        k.set_value("DisplayName", &key).unwrap();
+        k.set_value("UninstallString", &format!("\"{}\" --uninstall", d.join("Platform").join("Services.exe").display())).unwrap();
+        let t = Target { key_name: key.clone(), scope: "user".into(), x86: false };
+        let try_it = |what: &str, location: &str| {
+            k.set_value("InstallLocation", &location).unwrap();
+            let listed = crate::registry::scan(&crate::settings::Settings::default()).iter().any(|i| i.key.ends_with(&key));
+            let r = uninstall(&t, &Reporter::silent("uninstall"));
+            println!("{what}\n  registry page lists it: {listed}\n  {r:?}");
+            (listed, r)
+        };
+        let game = d.join("Some Game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("a.bin"), [0u8; 3000]).unwrap();
+        let slashes = game.display().to_string().replace('\\', "/");
+        let there = try_it("the folder is there", &slashes);
+        let none = try_it("no folder named", "");
+        std::fs::remove_dir_all(&d).unwrap();
+        let gone = try_it("the folder is gone too", &game.display().to_string());
+        let _ = hkcu.delete_subkey_all(&path);
+        assert!(!there.0 && there.1.is_ok_and(|r| !r.ok && r.folder == game.display().to_string()));
+        assert!(!none.0 && none.1.is_ok_and(|r| !r.ok && r.folder.is_empty()));
+        assert!(gone.0 && gone.1.is_err_and(|e| e.contains("注册表")), "only an entry the registry page lists leads there");
+    }
+
     #[test]
     fn program_still_there_is_an_error() {
-        let r = |ok| Uninstalled { ok, message: "M".into(), remaining: vec![], startup: vec![], startable: vec!["Print Service".into()], leftover: None };
+        let r = |ok| Uninstalled { ok, message: "M".into(), remaining: vec![], startup: vec![], startable: vec!["Print Service".into()], leftover: None, folder: String::new() };
         assert_eq!(r(true).message(), Ok("M".into()));
         assert_eq!(r(false).message(), Err("M".into()));
     }

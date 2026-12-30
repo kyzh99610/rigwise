@@ -1022,6 +1022,16 @@ const CASES = {
       await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
     if (!(await js(`__until(() => /没卸掉[^]*SAMPLE STILL THERE/.test(document.querySelector("#main").innerText) && ${note})`))) out.push(`an uninstall that left the program there isn't shown: ${await text()}`);
     if (await js(`!!${note}?.querySelector('[data-act="nav"]')`)) out.push("a manual service isn't on the startup page, but the note leads there");
+    // its uninstaller is gone, its folder isn't: the row offers the folder, and nothing else is opened
+    const show = `document.querySelector('#main td [data-act="uninst-left-show"]')`;
+    if (await js(`!!${show}`)) out.push("a folder is offered where none was named");
+    const dir = "C:\\Sample <b>Games</b>\\One";
+    await change(`(x) => { x.uninstall_app = { ...x.uninstall_app, message: "SAMPLE NO UNINSTALLER", startable: [], folder: ${JSON.stringify(dir)} }; }`);
+    await js(`(async () => { await __until(() => !document.querySelector('#main [data-act="uninstall-app"]').disabled); document.querySelector('#main [data-act="uninstall-app"]').click();
+      await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
+    if (!(await js(`__until(() => /没卸掉[^]*SAMPLE NO UNINSTALLER/.test(document.querySelector("#main").innerText) && ${show})`))) out.push(`a program without its uninstaller has no way to its folder: ${await text()}`);
+    await js(`(() => { __args.length = 0; ${show}.click(); })()`);
+    if (!(await js(`__until(() => __args.some((x) => x[0] === "uninstall_reveal" && x[1].path === ${JSON.stringify(dir)}))`))) out.push("显示 doesn't open the folder that was named");
   },
 
   /** 系统精简: one button and one question for everything that is ticked; ticked is what the backend

@@ -42,6 +42,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The result then says "uninstalled", that the uninstaller is still open, and that its window can be closed or goes with a restart; the window isn't touched, and its TEMP folder stays.
   NVIDIA's uninstaller (595.97, 7700X, 2026-12-28) had removed the driver and its entry within 27 s, then its window stayed at "Removal in progress" with Cancel greyed out: no processor time, no file operations, its worker thread waiting for an event inside its own process.
   RigWise 0.9.7 would have waited 2 h; it said "uninstalled" as soon as the process was ended by hand. While the entry is still there a quiet uninstaller is waiting for the user, so nothing changes for it.
+- When an entry's uninstaller is gone nothing runs, and what the row says goes by what is left (`uninstall::without_uninstaller`): its InstallLocation still holds files = that folder with their number and size, a 显示 button (`Uninstalled::folder`) and the advice to install the program or its game platform again; the uninstaller's drive can't be read = connect it first; else only the advice to install it again.
+  It never leads to the 注册表 page: an entry that page lists (folder and uninstaller both gone) has no 卸载 button (`InstalledApp::gone`, the same rule), so up to 0.9.10 everyone who read that hint was sent to a page that had nothing to clean.
+  Found with a game of about 40 GB on the BD790i (0.9.9, 2026-12-30), whose platform had been removed; only a list from before the folder went away can still lead there.
+  A folder is named only when the entry names it: one guessed from the uninstaller's path would be the platform's.
+  `live_missing_uninstaller` tries the three cases with a made-up entry of this user and compares them with the registry page's list (13900KS, 2026-12-30: right).
+  Still open: `registry::check_path` can't read a path with forward slashes, so an entry written that way isn't listed on the registry page even when its folder is gone.
 - Never offered: NoRemove entries, entries whose folder and uninstaller are both gone, RigWise itself and the WebView2 runtime; names that look like a runtime or driver part (Visual C++ redistributables, .NET, DirectX, drivers, chipset …) get a warning in the confirm dialog (danger, Cancel focused).
 - No restore point: Windows Installer makes its own for MSI products.
 - After a successful uninstall the window rescans the registry and startup pages, so leftovers show there.
