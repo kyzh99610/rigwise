@@ -1022,6 +1022,16 @@ const CASES = {
       await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
     if (!(await js(`__until(() => /没卸掉[^]*SAMPLE STILL THERE/.test(document.querySelector("#main").innerText) && ${note})`))) out.push(`an uninstall that left the program there isn't shown: ${await text()}`);
     if (await js(`!!${note}?.querySelector('[data-act="nav"]')`)) out.push("a manual service isn't on the startup page, but the note leads there");
+    // its uninstaller is gone, its folder isn't: the row offers the folder, and nothing else is opened
+    const show = `document.querySelector('#main td [data-act="uninst-left-show"]')`;
+    if (await js(`!!${show}`)) out.push("a folder is offered where none was named");
+    const dir = "C:\\Sample <b>Games</b>\\One";
+    await change(`(x) => { x.uninstall_app = { ...x.uninstall_app, message: "SAMPLE NO UNINSTALLER", startable: [], folder: ${JSON.stringify(dir)} }; }`);
+    await js(`(async () => { await __until(() => !document.querySelector('#main [data-act="uninstall-app"]').disabled); document.querySelector('#main [data-act="uninstall-app"]').click();
+      await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
+    if (!(await js(`__until(() => /没卸掉[^]*SAMPLE NO UNINSTALLER/.test(document.querySelector("#main").innerText) && ${show})`))) out.push(`a program without its uninstaller has no way to its folder: ${await text()}`);
+    await js(`(() => { __args.length = 0; ${show}.click(); })()`);
+    if (!(await js(`__until(() => __args.some((x) => x[0] === "uninstall_reveal" && x[1].path === ${JSON.stringify(dir)}))`))) out.push("显示 doesn't open the folder that was named");
   },
 
   /** 系统精简: one button and one question for everything that is ticked; ticked is what the backend
@@ -1744,7 +1754,8 @@ const CASES = {
     a.scan_apps = { ...a.scan_apps, updates: ["old", "fresh", "gone"].map(upd), winget_error: "", offline: false };
     a.apps_waiting = [{ id: "fresh", version: "2.0", hours: 30 }];
     a.scan_drivers = { ...a.scan_drivers, wu_drivers: [drv("net"), drv("older", { older: true }), drv("bios", { class: "Firmware" })], system_updates: [wu("kb"), wu("defs", { definitions: true }), wu("extra", { optional: true })] };
-    a.scan_junk = [junk("small", 1, false), junk("temp", 50 * 2 ** 20, true), junk("huge", 3 * 2 ** 30, false), junk("none", 0, true)];
+    a.scan_junk = [junk("small", 1, false), junk("temp", 50 * 2 ** 20, true), junk("huge", 3 * 2 ** 30, false), junk("none", 0, true),
+      { ...junk("running", 1.5 * 2 ** 30, true), available: false, note: "SAMPLE STILL RUNNING" }];
     a.scan_registry = [{ ...structuredClone(FULL.scan_registry[0]), id: "dead", key: "dead", detail: "dead" }];
     a.scan_startup = structuredClone(FULL.scan_startup);
     a.apps_in_use = [];
@@ -1804,7 +1815,10 @@ const CASES = {
     // clean-up: the largest first, what is empty folded, a large one that isn't ticked is named
     await go("junk");
     const j = await js(`({ rows: [...document.querySelectorAll('#main input[data-sel="junk"]')].map((x) => x.dataset.id + (x.closest("details") ? " folded" : "")).join(), note: document.querySelector("#main .note")?.innerText ?? "" })`);
-    say("the clean-up list", j.rows === "huge,temp,small,none folded" && j.note.includes("Junk huge"), j);
+    say("the clean-up list", j.rows === "huge,running,temp,small,none folded" && j.note.includes("Junk huge") && !j.note.includes("Junk running"), j);
+    // what can't be cleaned now is no empty item: its size and the reason show, and it can't be ticked
+    const held = await js(`(() => { const x = document.querySelector('#main input[data-sel="junk"][data-id="running"]'); return { off: x.disabled && !x.checked, text: x.closest("tr").innerText }; })()`);
+    say("an item that can't be cleaned now", held.off && held.text.includes("SAMPLE STILL RUNNING") && held.text.includes(String(1.5 * 2 ** 30)), held);
 
     // startup: the filter
     await go("startup");

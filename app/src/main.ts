@@ -291,7 +291,7 @@ const S = {
   /** what 安装 on a peripheral card did, by winget id, until the next driver scan shows it */
   guideDone: {} as Record<string, { ok: boolean; message: string }>,
   // 卸载 on the installed list: the last outcome per entry (instId); a removed entry leaves the list
-  uninstDone: {} as Record<string, { ok: boolean; message: string; left?: boolean }>,
+  uninstDone: {} as Record<string, { ok: boolean; message: string; left?: boolean; folder?: string }>,
   /** program folders an uninstall left files in: a note above the list until 知道了 */
   uninstLeft: [] as UninstLeft[],
   uninstOn: [] as UninstOn[],
@@ -4433,7 +4433,7 @@ function uninstOutcome(id: string) {
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
   if (done?.left) return `<span class="status warn">${esc(t("还在"))}</span><div class="meta">${esc(done.message)}</div>`;
-  if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
+  if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>${done.folder ? `<button class="btn sm" style="margin-top:6px" data-act="uninst-left-show" data-id="${esc(done.folder)}" title="${esc(t("在资源管理器里显示"))}">${esc(t("显示"))}</button>` : ""}`;
   return "";
 }
 
@@ -4536,8 +4536,8 @@ async function uninstallApp(id: string) {
   if ((await modal({ title: t("卸载 {name}", { name: full }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
-    const r = await invoke<{ ok: boolean; message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; startup: StartupSwitched[]; startable: string[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
-    S.uninstDone[id] = { ok: r.ok, message: r.message };
+    const r = await invoke<{ ok: boolean; message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; startup: StartupSwitched[]; startable: string[]; leftover: Omit<UninstLeft, "name"> | null; folder: string }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
+    S.uninstDone[id] = { ok: r.ok, message: r.message, folder: r.folder };
     // said whatever came of the program itself: its uninstaller ran
     if (r.startup.length || r.startable.length) S.uninstOn = [...S.uninstOn.filter((x) => x.id !== id), { id, name, startup: r.startup, startable: r.startable }];
     if (!r.ok) {
@@ -5701,8 +5701,9 @@ function pageJunk() {
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
   const total = sel.reduce((a, b) => a + b.size, 0);
   const unknown = S.junk.filter((j) => !j.size_known).length;
-  // the largest first; what has nothing to clean folds away (it stood between the others)
-  const none = S.junk.filter((j) => j.size_known && (!j.available || !j.size) && !S.junkStatus[j.id]);
+  // the largest first; what has nothing to clean folds away (it stood between the others). What only
+  // can't be cleaned now isn't empty: Chrome's 1.11 GB were folded away while it ran (BD790i, 2026-12-30)
+  const none = S.junk.filter((j) => j.size_known && !j.size && !S.junkStatus[j.id]);
   const some = S.junk.filter((j) => !none.includes(j)).sort((a, b) => b.size - a.size);
   const big = some.filter((j) => j.available && !S.junkSel.has(j.id) && j.size >= 2 ** 30);
   if (unknown) h += `<div class="note">${esc(t("有 {n} 项需要管理员权限才能统计大小（表里显示“—”），实际能清理的可能比这里多。以管理员身份重新打开后能看到全部。", { n: unknown }))}</div>`;
