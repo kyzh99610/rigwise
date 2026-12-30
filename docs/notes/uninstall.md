@@ -47,7 +47,6 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Found with a game of about 40 GB on the BD790i (0.9.9, 2026-12-30), whose platform had been removed; only a list from before the folder went away can still lead there.
   A folder is named only when the entry names it: one guessed from the uninstaller's path would be the platform's.
   `live_missing_uninstaller` tries the three cases with a made-up entry of this user and compares them with the registry page's list (13900KS, 2026-12-30: right).
-  Still open: `registry::check_path` can't read a path with forward slashes, so an entry written that way isn't listed on the registry page even when its folder is gone.
 - Never offered: NoRemove entries, entries whose folder and uninstaller are both gone, RigWise itself and the WebView2 runtime; names that look like a runtime or driver part (Visual C++ redistributables, .NET, DirectX, drivers, chipset …) get a warning in the confirm dialog (danger, Cancel focused).
 - No restore point: Windows Installer makes its own for MSI products.
 - After a successful uninstall the window rescans the registry and startup pages, so leftovers show there.

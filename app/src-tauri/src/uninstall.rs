@@ -1101,10 +1101,13 @@ mod tests {
         let none = try_it("no folder named", "");
         std::fs::remove_dir_all(&d).unwrap();
         let gone = try_it("the folder is gone too", &game.display().to_string());
+        let gone_slashes = try_it("the same, with forward slashes", &slashes);
         let _ = hkcu.delete_subkey_all(&path);
         assert!(!there.0 && there.1.is_ok_and(|r| !r.ok && r.folder == game.display().to_string()));
         assert!(!none.0 && none.1.is_ok_and(|r| !r.ok && r.folder.is_empty()));
-        assert!(gone.0 && gone.1.is_err_and(|e| e.contains("注册表")), "only an entry the registry page lists leads there");
+        for g in [gone, gone_slashes] {
+            assert!(g.0 && g.1.is_err_and(|e| e.contains("注册表")), "only an entry the registry page lists leads there");
+        }
     }
 
     #[test]

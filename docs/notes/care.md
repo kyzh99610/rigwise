@@ -80,6 +80,10 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - Each row of a registry backup's index.json names its file (`RegIssue.file`), so a restore counts a row whose .reg is gone as failed (`registry::lost_rows`).
 - Old indexes: only when no .reg is left).
 - Registry and startup: a command without quotes is dead only when none of the programs it may mean exists (`programs_of`, at most 8 of them: a planted 1 MB value would need gigabytes).
+- Paths written with forward slashes count like the others (since 2026-12-30, `check_path`, `backslashes` for command lines): before, such an entry was never listed, not even with its folder and uninstaller gone.
+  A slash after a space or a quote begins a switch and stays.
+  On the 13900KS the page lists the same as before: of its 415 uninstall entries three name their folder that way (one game platform's), all of them there; a made-up one is listed once its folder is gone (`live_missing_uninstaller`).
+  The leftovers page doesn't read such paths yet (`leftovers::target_of`, through `program_of`).
 
 ## Startup (startup.rs)
 

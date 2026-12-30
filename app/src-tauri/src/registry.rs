@@ -99,9 +99,10 @@ fn replace_ci(s: &str, from: &str, to: &str) -> Option<String> {
 }
 
 /// Check one absolute path. "Missing" only if it is on a local fixed disk and every
-/// plausible variant (32/64-bit folders) is reported as not found.
+/// plausible variant (32/64-bit folders) is reported as not found. A path may be written with
+/// forward slashes (Riot's games register "C:/Riot Games/…"): Windows reads both alike.
 pub(crate) fn check_path(raw: &str, wow: bool) -> PathState {
-    let s = util::expand_env(raw.trim().trim_matches('"').trim());
+    let s = util::expand_env(raw.trim().trim_matches('"').trim()).replace('/', "\\");
     let s = s.trim_end_matches('\\').to_string();
     if s.is_empty() || s.contains('%') || s.contains('*') || s.contains('?') || s.starts_with("\\\\") {
         return PathState::Unknown;
@@ -216,10 +217,23 @@ fn hosted_program(c: &str, first: &str) -> Option<Option<String>> {
     }
 }
 
+/// A command line with its paths' forward slashes turned round. One after a space or a quote
+/// begins a switch ("/S") and stays.
+fn backslashes(cmd: &str) -> String {
+    let mut before = ' ';
+    cmd.chars()
+        .map(|c| {
+            let c = if c == '/' && !before.is_whitespace() && before != '"' { '\\' } else { c };
+            before = c;
+            c
+        })
+        .collect()
+}
+
 /// "Missing" only if none of the programs the command may mean is there.
 pub(crate) fn check_command(cmd: &str, wow: bool) -> PathState {
     let mut gone = None;
-    for p in programs_of(cmd) {
+    for p in programs_of(&backslashes(cmd)) {
         match check_path(&p, wow) {
             PathState::Missing(m) => gone = gone.or(Some(m)),
             s => return s,
@@ -424,7 +438,7 @@ fn scan_fonts(out: &mut Vec<RegIssue>) {
             if f.trim().is_empty() {
                 continue;
             }
-            let full = if f.contains(":\\") { f.clone() } else { format!("{fonts_dir}\\{f}") };
+            let full = if f.contains(":\\") || f.contains(":/") { f.clone() } else { format!("{fonts_dir}\\{f}") };
             if let PathState::Missing(m) = check_path(&full, false) {
                 out.push(issue("fonts", format!("{}\\{}", hive_name(h), path), Some(name.clone()), name, m));
             }
@@ -1637,6 +1651,17 @@ mod tests {
         for cmd in [format!(r"{d}\Node.js Tools\gone.exe -min"), format!(r#""{d}\Node.js Tools\gone" -min"#), format!(r"{d}\gone.exe {d}\Node.js Tools\tray.exe")] {
             assert!(matches!(check_command(&cmd, false), PathState::Missing(_)), "{cmd}");
         }
+        // the same with forward slashes; a switch stays a switch
+        let d = d.replace('\\', "/");
+        for cmd in [format!("{d}/Node.js Tools/tray.exe /min"), format!(r#""{d}/Node.js Tools/tray.exe" /min /D=C:/gone"#), format!(r"{d}/Node.js Tools\tray.exe"), format!("rundll32.exe {d}/Node.js Tools/tray.exe,Run")] {
+            assert!(matches!(check_command(&cmd, false), PathState::Exists), "{cmd}");
+        }
+        for cmd in [format!("{d}/Node.js Tools/gone.exe /min"), format!(r#""{d}/Node.js Tools/gone.exe" /min"#), format!("rundll32.exe {d}/gone.dll,Run")] {
+            assert!(matches!(check_command(&cmd, false), PathState::Missing(m) if !m.contains('/')), "{cmd}");
+        }
+        for cmd in ["steam://uninstall/570", "https://example.com/a.exe", "//server/share/a.exe /S", "/S", "a/b.exe", "cmd.exe /c C:/gone/a.exe"] {
+            assert!(matches!(check_command(cmd, false), PathState::Unknown), "{cmd}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1669,6 +1694,11 @@ mod tests {
         assert!(matches!(check_path(r"C:\Definitely\Not\Here\x.exe", false), PathState::Missing(_)));
         assert!(matches!(check_path(r"\\server\share\x.exe", false), PathState::Unknown));
         assert!(matches!(check_path(r"%NOPE_VAR%\x.exe", false), PathState::Unknown));
+        assert!(matches!(check_path("C:/Windows/explorer.exe", false), PathState::Exists));
+        assert!(matches!(check_path("C:/Windows/", false), PathState::Exists));
+        assert!(matches!(check_path("C:/Definitely/Not/Here/", false), PathState::Missing(m) if m == r"C:\Definitely\Not\Here"));
+        assert!(matches!(check_path("//server/share/x.exe", false), PathState::Unknown));
+        assert!(matches!(check_path("C:/Windows/system32/ntdll.dll", true), PathState::Exists));
         // 32-bit view: system32 maps to SysWOW64
         assert!(matches!(check_path(r"C:\Windows\system32\ntdll.dll", true), PathState::Exists));
     }
