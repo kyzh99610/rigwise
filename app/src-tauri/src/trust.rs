@@ -33,6 +33,7 @@ use winreg::RegKey;
 use crate::apps::{AppUpdate, InstalledApp, ItemAction, ItemResult};
 use crate::util;
 use crate::verify::{self, ScanInfo, ScanState, SigState};
+use crate::yaml::Yaml;
 use crate::Reporter;
 
 #[derive(Serialize, Deserialize, Default)]
@@ -604,18 +605,13 @@ pub fn hash_mismatch(id: &str, version: &str) -> HashMismatch {
 
 /// Every InstallerUrl of a winget manifest (the manifest-wide one and each installer's).
 fn installer_urls(yaml: &str) -> Vec<String> {
-    let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else { return vec![] };
+    let Ok(v) = Yaml::parse(yaml) else { return vec![] };
     let mut out: Vec<String> = vec![];
-    let mut add = |x: &serde_yaml::Value| {
-        if let Some(u) = x.get("InstallerUrl").and_then(|u| u.as_str()) {
-            if !out.iter().any(|o| o == u) {
-                out.push(u.to_string());
-            }
+    for x in std::iter::once(&v).chain(v["Installers"].items()) {
+        let u = x["InstallerUrl"].text();
+        if !u.is_empty() && !out.iter().any(|o| o == u) {
+            out.push(u.to_string());
         }
-    };
-    add(&v);
-    if let Some(list) = v.get("Installers").and_then(|l| l.as_sequence()) {
-        list.iter().for_each(&mut add);
     }
     out
 }

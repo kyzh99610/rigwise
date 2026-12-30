@@ -22,6 +22,7 @@ use crate::settings::Settings;
 use crate::trust::{self, SignerCheck, Stop};
 use crate::util::{self, log, sub_dir};
 use crate::verify::{self, SigState};
+use crate::yaml::Yaml;
 
 pub(crate) const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 pub(crate) const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -2389,13 +2390,8 @@ struct InstallerInfo {
     url: String,
 }
 
-fn ystr(v: &serde_yaml::Value) -> String {
-    match v {
-        serde_yaml::Value::String(s) => s.clone(),
-        serde_yaml::Value::Number(n) => n.to_string(),
-        serde_yaml::Value::Bool(b) => b.to_string(),
-        _ => String::new(),
-    }
+fn ystr(v: &Yaml) -> String {
+    v.text().to_string()
 }
 
 /// winget saves an .msixbundle as "….msix" when its manifest says `InstallerType: msix`, and Windows
@@ -2449,10 +2445,10 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
     let file = name_bundle(file.ok_or_else(|| tr!("下载目录里找不到安装包"))?);
     let yaml = yaml.ok_or_else(|| tr!("下载目录里找不到官方清单（manifest）"))?;
     let txt = fs::read_to_string(&yaml).map_err(|e| e.to_string())?;
-    let root: serde_yaml::Value = serde_yaml::from_str(&txt).map_err(|e| tr!("清单格式错误：{e}", e))?;
-    let inst = root["Installers"].get(0).cloned().unwrap_or(serde_yaml::Value::Null);
+    let root = Yaml::parse(&txt).map_err(|e| tr!("清单格式错误：{e}", e))?;
+    let inst = root["Installers"].items().first().cloned().unwrap_or_default();
     // installer-level value, falling back to the manifest root (winget's inheritance rule)
-    let get = |k: &str| -> serde_yaml::Value {
+    let get = |k: &str| -> Yaml {
         let v = &inst[k];
         if v.is_null() { root[k].clone() } else { v.clone() }
     };
@@ -2474,36 +2470,26 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
         url: ystr(&get("InstallerUrl")),
         ..Default::default()
     };
-    if let Some(seq) = get("InstallerSuccessCodes").as_sequence() {
-        info.success_codes = seq.iter().filter_map(|v| v.as_i64()).collect();
-    }
-    if let Some(seq) = get("ExpectedReturnCodes").as_sequence() {
-        for e in seq {
-            let code = e["InstallerReturnCode"].as_i64();
-            let resp = ystr(&e["ReturnResponse"]);
-            if let Some(c) = code {
-                if resp.starts_with("reboot") {
-                    info.reboot_codes.push(c);
-                }
-            }
+    info.success_codes = get("InstallerSuccessCodes").items().iter().filter_map(Yaml::int).collect();
+    for e in get("ExpectedReturnCodes").items() {
+        if e["ReturnResponse"].text().starts_with("reboot") {
+            info.reboot_codes.extend(e["InstallerReturnCode"].int());
         }
     }
     let pc = ystr(&get("ProductCode"));
     if !pc.is_empty() {
         info.product_codes.push(pc);
     }
-    if let Some(seq) = get("AppsAndFeaturesEntries").as_sequence() {
-        for e in seq {
-            let pc = ystr(&e["ProductCode"]);
-            if !pc.is_empty() {
-                info.product_codes.push(pc);
-            }
-            if info.itype == "exe" {
-                // "exe" wrappers often declare the real type here (e.g. inno)
-                let t = ystr(&e["InstallerType"]).to_lowercase();
-                if !t.is_empty() {
-                    info.itype = format!("exe:{t}");
-                }
+    for e in get("AppsAndFeaturesEntries").items() {
+        let pc = ystr(&e["ProductCode"]);
+        if !pc.is_empty() {
+            info.product_codes.push(pc);
+        }
+        if info.itype == "exe" {
+            // "exe" wrappers often declare the real type here (e.g. inno)
+            let t = ystr(&e["InstallerType"]).to_lowercase();
+            if !t.is_empty() {
+                info.itype = format!("exe:{t}");
             }
         }
     }

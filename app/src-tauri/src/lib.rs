@@ -29,6 +29,7 @@ mod repair;
 mod wu;
 mod wuerr;
 mod wufix;
+mod yaml;
 mod hw;
 mod igcl;
 mod nvml;

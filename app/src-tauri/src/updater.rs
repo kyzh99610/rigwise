@@ -971,13 +971,13 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
     fn release_workflow_signs_updates() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let text = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-        let wf: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let wf = crate::yaml::Yaml::parse(&text).unwrap();
         let sign = &wf["jobs"]["sign"];
-        assert_eq!(sign["environment"].as_str(), Some("release"));
-        assert_eq!(sign["if"].as_str(), Some("github.ref_type == 'tag'"));
-        let run: String = sign["steps"].as_sequence().unwrap().iter().filter_map(|s| s["run"].as_str()).collect();
+        assert_eq!(sign["environment"].text(), "release");
+        assert_eq!(sign["if"].text(), "github.ref_type == 'tag'");
+        let run: String = sign["steps"].items().iter().map(|s| s["run"].text()).collect();
         assert!(run.contains("app/scripts/sign-update.py sign") && run.contains("app/src-tauri/update-public-key.txt"));
-        let needs: Vec<&str> = wf["jobs"]["draft-release"]["needs"].as_sequence().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        let needs: Vec<&str> = wf["jobs"]["draft-release"]["needs"].items().iter().map(|v| v.text()).collect();
         assert!(needs.contains(&"sign"));
         assert_eq!(text.matches("secrets.UPDATE_SIGNING_KEY").count(), 1, "only the sign job may read the key");
         assert!(root.join("app/scripts/sign-update.py").is_file());
