@@ -1482,7 +1482,10 @@ const CASES = {
     await does('[data-act="und-save"]', `/没有保存：/.test(document.querySelector("#main").innerText)`);
     await change(`(x) => { x.undelete_scan = { found: 0, gone: 3, packed: 0, stopped: false, notes: [] }; }`);
     await does('[data-act="und-scan"][data-id="C:"]', `/没有找到还能保存的文件/.test(document.querySelector("#main").innerText)`);
-    await has("nothing found", "再试试“深度查找”");
+    await has("nothing found on an SSD", "它自己把内容清空了");
+    if ((await part()).includes("再试试“深度查找”")) out.push("a deep search is suggested for what an SSD cleared");
+    await does('[data-act="und-scan"][data-id="E:"]', `/E: STICK 上没有找到/.test(document.querySelector("#main").innerText)`);
+    await has("nothing found on a stick", "再试试“深度查找”");
     await change(`(x) => { __fail.add("undelete_scan"); }`);
     await does('[data-act="und-deep"][data-id="F:"]', `/没找成：/.test(document.querySelector("#main").innerText)`);
     if (await js(`!!document.querySelector("#und-list")`)) out.push("the last search's files stay under a failed one");

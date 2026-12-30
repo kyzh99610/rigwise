@@ -13,6 +13,8 @@ pub struct Geometry {
     pub cluster: u64,
     record: u64,
     mft: u64,
+    /// the size of the volume
+    room: u64,
 }
 
 pub fn geometry(src: &dyn Source) -> Option<Geometry> {
@@ -23,16 +25,16 @@ pub fn geometry(src: &dyn Source) -> Option<Geometry> {
     }
     let sector = u16_at(&b, 11)? as u64;
     let per = match b[13] {
-        n if n > 0x80 => 1u64 << (256 - n as u32),
+        n if n > 0x80 => 1u64.checked_shl(256 - n as u32)?,
         n => n as u64,
     };
-    let cluster = sector * per;
+    let cluster = sector.checked_mul(per)?;
     let record = match b[0x40] as i8 {
         n if n < 0 => 1u64.checked_shl(-(n as i32) as u32)?,
         n => n as u64 * cluster,
     };
     let sane = sector.is_power_of_two() && cluster.is_power_of_two() && (512..=2 << 20).contains(&cluster) && record.is_power_of_two() && (512..=65536).contains(&record);
-    sane.then_some(Geometry { cluster, record, mft: u64_at(&b, 0x30)?.checked_mul(cluster)? })
+    sane.then_some(Geometry { cluster, record, mft: u64_at(&b, 0x30)?.checked_mul(cluster)?, room: src.size() })
 }
 
 /// Puts back the last two bytes of every 512, which NTFS swaps for a check number. False: a torn or foreign record.
@@ -54,10 +56,13 @@ fn fixup(r: &mut [u8]) -> bool {
     true
 }
 
+/// More than any file on a PC has (1 PB). Sums of sizes and pieces up to this can't overflow.
+const MOST: u64 = 1 << 50;
+
 /// Where the content lies: pairs of length and distance from the piece before, both with as many bytes as the
-/// first half bytes say. A piece without a place is a hole.
-fn runs(mut b: &[u8], cluster: u64) -> Option<Vec<Run>> {
-    let (mut out, mut lcn) = (vec![], 0i64);
+/// first half bytes say. A piece without a place is a hole. `room`: how big the volume is.
+fn runs(mut b: &[u8], cluster: u64, room: u64) -> Option<Vec<Run>> {
+    let (mut out, mut lcn, mut real, mut all) = (vec![], 0i64, 0u64, 0u64);
     loop {
         let head = *b.first()?;
         if head == 0 {
@@ -78,7 +83,16 @@ fn runs(mut b: &[u8], cluster: u64) -> Option<Vec<Run>> {
             lcn = lcn.checked_add(d)?;
             Some(u64::try_from(lcn).ok()?.checked_mul(cluster)?)
         };
-        out.push((at, len.checked_mul(cluster)?));
+        let len = len.checked_mul(cluster).filter(|l| *l > 0)?;
+        all = all.checked_add(len).filter(|a| *a <= MOST)?;
+        if let Some(at) = at {
+            // inside the volume, and all pieces of a file together no more than it holds
+            real += len;
+            if at.checked_add(len)? > room || real > room {
+                return None;
+            }
+        }
+        out.push((at, len));
         b = &b[1 + n + m..];
     }
 }
@@ -101,15 +115,15 @@ impl<'a> Attr<'a> {
     }
 
     /// (first cluster in the file, its pieces, size, how much of that was ever written)
-    fn outside(&self, cluster: u64) -> Option<(u64, Vec<Run>, u64, u64)> {
+    fn outside(&self, g: &Geometry) -> Option<(u64, Vec<Run>, u64, u64)> {
         if *self.b.get(8)? != 1 {
             return None;
         }
         let first = u64_at(self.b, 16)?;
-        let pieces = runs(self.b.get(u16_at(self.b, 32)? as usize..)?, cluster)?;
+        let pieces = runs(self.b.get(u16_at(self.b, 32)? as usize..)?, g.cluster, g.room)?;
         // only the first part of a list says how long the whole is
         let (size, written) = if first == 0 { (u64_at(self.b, 48)?, u64_at(self.b, 56)?) } else { (0, 0) };
-        Some((first, pieces, size, written))
+        (size <= MOST && first <= MOST / g.cluster).then_some((first, pieces, size, written))
     }
 }
 
@@ -180,30 +194,33 @@ impl Table<'_> {
 /// Finds the file table. In a long used volume it lies in many pieces, and the list of them is itself spread
 /// over several records.
 fn table(src: &dyn Source, g: Geometry) -> Option<Table<'_>> {
-    let (cluster, record) = (g.cluster, g.record);
-    let mut t = Table { src, pieces: vec![(Some(g.mft), 16 * record)], g };
+    let mut t = Table { src, pieces: vec![(Some(g.mft), 16 * g.record)], g };
     let first = t.read(0)?;
     let all = attributes(&first);
-    let mut parts = vec![all.iter().find(|a| a.kind == DATA && !a.named)?.outside(cluster)?];
+    let mut parts = vec![all.iter().find(|a| a.kind == DATA && !a.named)?.outside(&t.g)?];
     t.pieces = parts[0].1.clone();
     if let Some(l) = all.iter().find(|a| a.kind == 0x20) {
         let list = match l.resident() {
             Some(b) => b.to_vec(),
             None => {
-                let (_, pieces, size, _) = l.outside(cluster)?;
+                let (_, pieces, size, _) = l.outside(&t.g)?;
                 read_all(src, &pieces, size.min(1 << 20))?
             }
         };
-        let mut at = 0;
+        let (mut at, mut last) = (0, 0);
         while let (Some(kind), Some(len)) = (u32_at(&list, at), u16_at(&list, at + 4)) {
             if len < 26 {
                 break;
             }
             let (start, r) = (u64_at(&list, at + 8)?, u64_at(&list, at + 16)? & NUMBER);
-            if kind == DATA && start > 0 && r != 0 {
+            if kind == DATA && start > last && r != 0 {
+                last = start;
                 let b = t.read(r)?;
-                parts.push(attributes(&b).iter().filter(|a| a.kind == DATA && !a.named).filter_map(|a| a.outside(cluster)).find(|p| p.0 == start)?);
-                t.pieces = parts.iter().flat_map(|p| p.1.clone()).collect();
+                parts.push(attributes(&b).iter().filter(|a| a.kind == DATA && !a.named).filter_map(|a| a.outside(&t.g)).find(|p| p.0 == start)?);
+                t.pieces.extend(parts[parts.len() - 1].1.iter().cloned());
+                if parts.len() > 4096 {
+                    return None;
+                }
             }
             at += len as usize;
         }
@@ -239,7 +256,10 @@ pub fn thrown_away(b: &[u8]) -> Option<(String, i64)> {
 pub fn bits(src: &dyn Source) -> Option<Bits> {
     let t = table(src, geometry(src)?)?;
     let r = t.read(6)?;
-    let (_, pieces, size, _) = attributes(&r).iter().find(|a| a.kind == DATA && !a.named)?.outside(t.g.cluster)?;
+    let (_, pieces, size, _) = attributes(&r).iter().find(|a| a.kind == DATA && !a.named)?.outside(&t.g)?;
+    if size > t.g.room / t.g.cluster / 8 + (1 << 20) {
+        return None;
+    }
     Some(Bits { bits: read_all(src, &pieces, size)?, base: 0, cluster: t.g.cluster })
 }
 
@@ -259,6 +279,10 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
     let mut buf = vec![0u8; 1 << 20];
     for (at, len) in &t.pieces {
         let mut off = 0;
+        if at.is_none() {
+            number += len / rec as u64; // a table has no holes, unless it is damaged
+            continue;
+        }
         while off < *len {
             let n = (*len - off).min(buf.len() as u64) as usize;
             let read = at.is_some_and(|a| src.read(a + off, &mut buf[..n]).is_ok());
@@ -273,7 +297,7 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
                 let all = attributes(r);
                 if base != 0 {
                     if !alive {
-                        more.entry(base).or_default().extend(all.iter().filter(|a| a.kind == DATA && !a.named).filter_map(|a| a.outside(cluster)).map(|p| (p.0, p.1)));
+                        more.entry(base).or_default().extend(all.iter().filter(|a| a.kind == DATA && !a.named).filter_map(|a| a.outside(&t.g)).map(|p| (p.0, p.1)));
                     }
                     continue;
                 }
@@ -300,7 +324,7 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
                     Some(d) => {
                         if let Some(b) = d.resident() {
                             (lost.size, lost.written, lost.body) = (b.len() as u64, b.len() as u64, Body::Inline(b.to_vec()));
-                        } else if let Some((0, pieces, size, written)) = d.outside(cluster) {
+                        } else if let Some((0, pieces, size, written)) = d.outside(&t.g) {
                             (lost.size, lost.written, lost.body) = (size, written, Body::Runs(pieces));
                         } else {
                             continue;
@@ -328,7 +352,8 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
         if let Body::Runs(have) = &mut files[i].1.body {
             for (start, pieces) in parts {
                 // a gap: a record in between belongs to another file by now
-                if have.iter().map(|p| p.1).sum::<u64>() == start * cluster {
+                let known = have.iter().map(|p| p.1).sum::<u64>();
+                if known == start * cluster && known <= MOST {
                     have.extend(pieces);
                 }
             }
@@ -393,17 +418,107 @@ fn resolve(f: &mut Lost, mut parent: u64, folders: &HashMap<u64, Folder>, bin: &
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    const C: usize = 1024;
+
+    fn record(flags: u16, seq: u16, base: u64, attrs: &[Vec<u8>]) -> Vec<u8> {
+        let mut r = vec![0u8; 0x38];
+        r[..4].copy_from_slice(b"FILE");
+        (r[4], r[6], r[0x30]) = (0x30, 3, 7); // the check number is 7, the bytes it stands for are 0
+        r[16..18].copy_from_slice(&seq.to_le_bytes());
+        r[20] = 0x38;
+        r[22..24].copy_from_slice(&flags.to_le_bytes());
+        r[32..40].copy_from_slice(&base.to_le_bytes());
+        attrs.iter().for_each(|a| r.extend(a));
+        r.extend([0xFF; 4]);
+        r.resize(1024, 0);
+        (r[510], r[1022]) = (7, 7);
+        r
+    }
+
+    fn attr(kind: u32, outside: bool, head: &[u8], body: &[u8]) -> Vec<u8> {
+        let len = (16 + head.len() + body.len()).next_multiple_of(8);
+        let mut a = [&kind.to_le_bytes()[..], &(len as u32).to_le_bytes(), &[outside as u8, 0, 0, 0, 0, 0, 0, 0], head, body].concat();
+        a.resize(len, 0);
+        a
+    }
+
+    fn inside(kind: u32, body: &[u8]) -> Vec<u8> {
+        attr(kind, false, &[&(body.len() as u32).to_le_bytes()[..], &[24, 0, 0, 0]].concat(), body)
+    }
+
+    /// `first`: the number of its first cluster within the file
+    fn outside(first: u64, size: u64, runs: &[u8]) -> Vec<u8> {
+        let head = [first, 0, 64, size, size, size].map(|n: u64| n.to_le_bytes()).concat();
+        attr(DATA, true, &head, runs)
+    }
+
+    fn called(name: &str, parent: u64, seq: u64) -> Vec<u8> {
+        let wide: Vec<u8> = name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        let mut b = vec![0u8; 66];
+        b[..8].copy_from_slice(&(parent | seq << 48).to_le_bytes());
+        (b[64], b[65]) = ((wide.len() / 2) as u8, 1);
+        inside(0x30, &[b, wide].concat())
+    }
+
+    /// 64 clusters of 1024 bytes: the table in two pieces (4 to 19, 24 to 27), the bitmap in cluster 30.
+    pub fn volume() -> Vec<u8> {
+        let mut d = vec![0u8; 64 * C];
+        d[..13].copy_from_slice(b"\xEB\x52\x90NTFS    \0\x02");
+        (d[13], d[0x30], d[0x40]) = (2, 4, (-10i8) as u8);
+        let mut put = |n: usize, r: Vec<u8>| {
+            let at = if n < 16 { 4 + n } else { 24 + n - 16 };
+            d[at * C..][..C].copy_from_slice(&r);
+        };
+        put(0, record(1, 1, 0, &[called("$MFT", 5, 5), outside(0, 20 * 1024, &[0x11, 16, 4, 0x11, 4, 20, 0])]));
+        put(5, record(3, 5, 0, &[called(".", 5, 5)]));
+        put(6, record(1, 6, 0, &[called("$Bitmap", 5, 5), outside(0, 8, &[0x11, 1, 30, 0])]));
+        put(8, record(0, 2, 0, &[called("sea.jpg", 11, 3), outside(0, 2500, &[0x11, 2, 40, 0x11, 1, 4, 0])]));
+        put(9, record(0, 2, 0, &[called("NOTE.TXT", 5, 5), inside(DATA, b"small")]));
+        put(10, record(1, 1, 0, &[called("alive.txt", 5, 5), inside(DATA, b"alive")]));
+        put(11, record(2, 4, 0, &[called("Trip", 5, 5)]));
+        // a file in so many pieces that the list of them goes on in the second part of the table
+        put(12, record(0, 2, 0, &[inside(0x20, &[0; 32]), called("long.bin", 5, 5), outside(0, 3000, &[0x11, 2, 48, 0])]));
+        put(17, record(0, 2, 12, &[outside(2, 0, &[0x11, 1, 52, 0])]));
+        for c in (0..20).chain(24..28).chain([30]) {
+            d[30 * C + c / 8] |= 1 << (c % 8);
+        }
+        for (c, b) in [(40, &[0xFF, 0xD8, 0xFF, 0xE0][..]), (41, b"x"), (44, b"y"), (48, b"long"), (52, b"end")] {
+            d[c * C..][..b.len()].copy_from_slice(b);
+        }
+        d
+    }
+
+    #[test]
+    fn a_whole_volume() {
+        let d = volume();
+        let got = deleted(&d, &mut |_, _| true).unwrap();
+        let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.folder.as_str(), f.size, f.cut, f.body.clone())).collect();
+        let at = |c: usize, n: usize| (Some((c * C) as u64), (n * C) as u64);
+        assert_eq!(
+            see,
+            [
+                ("sea.jpg", "Trip", 2500, false, Body::Runs(vec![at(40, 2), at(44, 1)])),
+                ("NOTE.TXT", "", 5, false, Body::Inline(b"small".to_vec())),
+                ("long.bin", "", 3000, false, Body::Runs(vec![at(48, 2), at(52, 1)])),
+            ]
+        );
+        let used = bits(&d).unwrap();
+        assert_eq!([19, 20, 27, 30, 40].map(|c| used.free((c * C) as u64)), [false, true, false, false, true]);
+    }
 
     #[test]
     fn pieces_of_a_file() {
         // 0x18 clusters at 0x5634, then 0x10 clusters 0x20 before that, then a hole of 8
         let b = [0x21, 0x18, 0x34, 0x56, 0x11, 0x10, 0xE0, 0x01, 0x08, 0x00];
-        assert_eq!(runs(&b, 1), Some(vec![(Some(0x5634), 0x18), (Some(0x5614), 0x10), (None, 8)]));
-        assert_eq!(runs(&b[..4], 1), None, "cut off");
-        assert_eq!(runs(&[0x11, 1, 0xFF, 0], 1), None, "before the start of the volume");
-        assert_eq!(runs(&[0], 4096), Some(vec![]));
+        assert_eq!(runs(&b, 1, 1 << 20), Some(vec![(Some(0x5634), 0x18), (Some(0x5614), 0x10), (None, 8)]));
+        assert_eq!(runs(&b[..4], 1, 1 << 20), None, "cut off");
+        assert_eq!(runs(&[0x11, 1, 0xFF, 0], 1, 1 << 20), None, "before the start of the volume");
+        assert_eq!(runs(&[0], 4096, 1 << 20), Some(vec![]));
+        assert_eq!(runs(&[0x11, 2, 9, 0], 1, 10), None, "beyond the end of the volume");
+        assert_eq!(runs(&[0x11, 6, 1, 0x11, 6, 0, 0], 1, 10), None, "more than the volume holds");
     }
 
     #[test]

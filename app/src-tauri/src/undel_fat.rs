@@ -63,9 +63,12 @@ pub fn open(src: &dyn Source) -> Option<Volume<'_>> {
         wide = count >= 65525;
         root = if wide { Root::Cluster(u32_at(&b, 44)?) } else { Root::Fixed(after, fixed) };
     }
-    // a wrong count must not ask for more memory than the table can hold
+    // a wrong number must not ask for more memory than the table can hold, nor lead out of the volume
     let width = if wide { 4 } else { 2 };
     let entries = (count as u64 + 2).min(fat_len / width);
+    if fat + entries * width > src.size() || heap + count as u64 * cluster > src.size() || entries > 1 << 28 {
+        return None;
+    }
     let mut table = vec![0u8; (entries * width) as usize];
     for (i, part) in table.chunks_mut(1 << 20).enumerate() {
         src.read(fat + ((i as u64) << 20), part).ok()?;
@@ -121,7 +124,13 @@ impl Volume<'_> {
     fn chain(&self, first: u32, size: u64) -> Vec<Run> {
         let mut out: Vec<Run> = vec![];
         let (mut c, mut have) = (first, 0);
-        while self.known(c) && have < size {
+        // a damaged chain can lead back into itself (Brent's way to notice)
+        let (mut mark, mut steps, mut until) = (0, 0u64, 1u64);
+        while self.known(c) && have < size && c != mark {
+            if steps == until {
+                (mark, steps, until) = (c, 0, until * 2);
+            }
+            steps += 1;
             match out.last_mut() {
                 Some((Some(at), len)) if *at + *len == self.at(c) => *len += self.cluster,
                 _ => out.push((Some(self.at(c)), self.cluster)),
@@ -275,9 +284,12 @@ pub fn deleted(v: &Volume, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> 
         Root::Fixed(at, len) => v.bytes(&[(Some(at), len)]),
     };
     let used = v.bits();
-    let mut todo: Vec<(Vec<u8>, String, bool)> = vec![(top, String::new(), true)];
-    let mut n = 0;
-    while let Some((bytes, path, alive)) = todo.pop() {
+    // what is in the folder being read, and the folders still to read: only their places, a volume may have millions
+    let mut bytes = top;
+    let (mut path, mut alive) = (String::new(), true);
+    let mut todo: Vec<(u32, Option<(u64, bool)>, String, bool)> = vec![];
+    let (mut n, mut places_kept) = (0, 0usize);
+    loop {
         n += 1;
         if !step(n, 0) {
             return vec![];
@@ -293,27 +305,34 @@ pub fn deleted(v: &Volume, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> 
                 let size = v.ex.then_some((e.lost.size, e.whole));
                 let places = if gone && e.half { firsts(v, e.first) } else { vec![e.first] };
                 for c in places {
-                    if !v.known(c) || seen.contains(&c) {
+                    // names inside each other without an end are no folders any more
+                    if !v.known(c) || seen.contains(&c) || inside.len() > 4096 {
                         continue;
                     }
-                    let b = v.folder(c, size, !gone);
                     // a deleted folder's place can hold something else by now
-                    if gone && !looks_like_folder(v, &b, c) {
+                    if gone && !looks_like_folder(v, &v.folder(c, size, false), c) {
                         continue;
                     }
                     seen.insert(c);
-                    todo.push((b, inside.clone(), !gone));
+                    todo.push((c, size, inside, !gone));
                     break;
                 }
                 continue;
             }
-            if !gone || e.lost.size == 0 || !v.known(e.first) && !e.half {
+            let room = v.count as u64 * v.cluster;
+            if !gone || e.lost.size == 0 || e.lost.size > room || !v.known(e.first) && !e.half {
                 continue;
             }
             e.lost.folder = path.clone();
             if e.half {
                 e.lost.maybe = firsts(v, e.first).into_iter().filter(|c| used.as_ref().is_none_or(|u| u.free(v.at(*c)))).map(|c| v.at(c)).collect();
                 let Some(at) = e.lost.maybe.first().copied() else { continue };
+                // hundreds of places each on a large volume: at some point only the first one is kept
+                if places_kept > 16 << 20 {
+                    e.lost.maybe.truncate(1);
+                }
+                places_kept += e.lost.maybe.len();
+                e.lost.maybe.shrink_to_fit();
                 e.lost.body = Body::Runs(vec![(Some(at), e.lost.size.next_multiple_of(v.cluster).min(v.heap + v.count as u64 * v.cluster - at))]);
             } else {
                 e.lost.body = Body::Runs(if e.whole { v.whole(e.first, e.lost.size) } else { v.chain(e.first, e.lost.size) });
@@ -322,8 +341,9 @@ pub fn deleted(v: &Volume, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> 
             e.lost.cut = p.iter().map(|p| p.1).sum::<u64>() < e.lost.size;
             out.push(e.lost);
         }
+        let Some((c, size, next, is)) = todo.pop() else { return out };
+        (bytes, path, alive) = (v.folder(c, size, is), next, is);
     }
-    out
 }
 
 /// The clusters whose number ends like that.
@@ -340,10 +360,10 @@ fn looks_like_folder(v: &Volume, b: &[u8], first: u32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn set(name: &str, first: u32, size: u64, whole: bool, dir: bool) -> Vec<u8> {
+    pub fn set(name: &str, first: u32, size: u64, whole: bool, dir: bool) -> Vec<u8> {
         let wide: Vec<u16> = name.encode_utf16().collect();
         let pieces = wide.len().div_ceil(15);
         let mut b = vec![0u8; 64];
@@ -364,13 +384,13 @@ mod tests {
         b
     }
 
-    fn unused(mut set: Vec<u8>) -> Vec<u8> {
+    pub fn unused(mut set: Vec<u8>) -> Vec<u8> {
         set.chunks_exact_mut(32).for_each(|e| e[0] &= 0x7F);
         set
     }
 
     /// 64 clusters of 512 bytes; the table at 1024, the clusters from 2048.
-    fn exfat(root: Vec<u8>, folder: Vec<u8>) -> Vec<u8> {
+    pub fn exfat(root: Vec<u8>, folder: Vec<u8>) -> Vec<u8> {
         let mut d = vec![0u8; 2048 + 64 * 512];
         d[3..11].copy_from_slice(b"EXFAT   ");
         for (at, v) in [(80, 2u32), (84, 1), (88, 4), (92, 64), (96, 4)] {

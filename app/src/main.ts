@@ -3137,7 +3137,7 @@ function undeleteHtml(): string {
   const busy = !!S.busy, l = S.und, on = S.undOn, sum = S.undSum, saved = S.undSaved;
   let h = `<h2>${esc(t("找回误删的文件"))}</h2><div class="panel wipe-head">
     <div class="tool"><div class="grow"><div>${esc(t("删掉的文件，只要原来的位置还没被别的东西占用，就可能找回来，清空过回收站也行。找的时候只读取，不改动那个盘；找到的文件存到另一个盘。"))}</div>
-      <div class="meta">${esc(t("发现误删后，先别再往那个盘里存东西。U盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，要尽快找。"))}</div></div>
+      <div class="meta">${esc(t("发现误删后，先别再往那个盘里存东西。U盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，常常不到一分钟就没了。"))}</div></div>
       <button class="btn" data-act="und-drives" ${S.undLoading || busy ? "disabled" : ""}>${S.undLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("查看能查找的盘"))}</button></div>`;
   for (const d of l ?? []) {
     const about = [d.fs || t("Windows 读不出它的格式"), t("{free} 空闲，共 {size}", { free: fmtSize(d.free), size: fmtSize(d.size) }), d.removable ? t("U盘 / 存储卡") : d.system ? t("装着 Windows") : ""].filter(Boolean).join(" · ");
@@ -3154,12 +3154,15 @@ function undeleteHtml(): string {
     h += `<div class="note ${saved.failed || saved.stopped || !saved.saved ? "warn" : "ok"} und-saved"><div class="grow">${text.map((x) => `<div>${esc(x)}</div>`).join("")}</div>${saved.saved ? `<button class="btn sm" data-act="und-show">${esc(t("打开文件夹"))}</button>` : ""}</div>`;
   }
   if (!sum || !on) return h;
+  const cleared = !sum.found && sum.gone > 0 && on.drive.trim === true;
   const lines = [
     sum.found ? t("{drive} 上找到 {n} 个还能保存的文件。", { drive: undName(on.drive), n: sum.found }) : t("{drive} 上没有找到还能保存的文件。", { drive: undName(on.drive) }),
     sum.stopped ? t("查找中途停止了，可能还有没找到的。") : "",
     sum.gone ? t("另有 {n} 个只剩名字，内容已经被覆盖或清掉，找不回来了。", { n: sum.gone }) : "",
     sum.packed ? t("{n} 个是用 Windows 的压缩或加密功能存的，机灵还不会找回这种文件。", { n: sum.packed }) : "",
-    !sum.found && !on.deep && !sum.stopped ? t("如果这个盘格式化过，可以再试试“深度查找”。") : "",
+    // the names are there, the content of every one is not: that is what TRIM leaves
+    cleared ? t("这是固态硬盘，文件删掉以后，它自己把内容清空了，换别的软件也找不回来。") : "",
+    !sum.found && !on.deep && !sum.stopped && !cleared ? t("如果这个盘格式化过，可以再试试“深度查找”。") : "",
     ...sum.notes,
   ].filter(Boolean);
   h += `<div class="note info">${lines.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`;

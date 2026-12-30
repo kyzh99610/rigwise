@@ -206,6 +206,50 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Unchecked: signatures and manuals of the other eight, the GC PRO, GA PRO and G70 PRO ones among them.
   Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
   A version the list doesn't have, another model and drives behind USB get no guide.
+## Finding deleted files (undelete.rs, undel_ntfs.rs, undel_fat.rs, undel_raw.rs)
+
+- 找回误删的文件, below the drives in 硬盘健康 (the maintainer's wish, 2026-12-30), lists what the file system still knows about deleted files and copies the chosen ones to another drive.
+- It only ever reads the drive it searches: the volume is opened for reading, nothing is mounted, repaired or marked.
+  Saving to the same volume is refused, because the copy could overwrite what hasn't been saved yet.
+- NTFS: the records in the file table stay until another file gets them, with name, folder, times and the places of the content.
+  A file that went through the recycle bin has lost its name there; the `$I…` file beside it still tells the old name and folder, also when both are deleted.
+  Compressed and encrypted files are counted and named as such, not recovered.
+- exFAT keeps the entry and the chain of a deleted file, so files in several pieces come back too.
+- FAT32 wipes the chain, and Windows also wipes the upper half of the first cluster's number: the file is taken to lie in one piece, and of the places it may begin at the one is taken where such a file begins (`Lost::maybe`).
+  A file that lay in several pieces comes back wrong, so the page says that about every FAT drive.
+- What is said about a file (`State`) comes from three things: whether its clusters are free in the allocation bitmap, what stands at the start, middle and end of each piece (zeros: emptied by the SSD; the start of another kind of file: overwritten), and whether a file deleted later lay in the same place.
+  A file whose kind has no known start is called good when its place is free and not empty; that isn't proof.
+- 深度查找 goes through the free space and finds JPEG, PNG, WebP, WAV, AVI, MP4, MOV, HEIC, CR3, PDF, ZIP and Office files by their content, without names, and only those that lay in one piece.
+  It is meant for a card that was formatted.
+- An SSD with TRIM empties the content by itself: on a Samsung 980 PRO in a USB enclosure (13900KS, 2026-12-30) a deleted file could still be read right after the deletion and was all zeros 25 s later.
+  So the page says before the search that little is left on an SSD, and afterwards that no other program can bring it back either.
+- The copies go into a new folder; every folder made there is held open without delete sharing until the end, and names are cleaned, so that a name on the searched drive can't lead anywhere else.
+  The log holds numbers only, no names of files.
+- Damaged drives are what this is used on, so no number on the volume is taken for granted: pieces must lie inside the volume, chains that lead back into themselves end, and nothing asks for more memory than the volume can fill.
+  `a_damaged_volume_does_no_harm` changes random bytes on a small NTFS and a small exFAT volume; 250,000 rounds on each found one crash (a cluster size beyond any limit in the boot sector), fixed.
+- Tried on the 13900KS (2026-12-30), files put there, deleted, found and compared byte by byte: a 16 GB stick with exFAT 16 of 16 and 17 of 17, NTFS on an SSD in a USB enclosure 16 of 16 (also through the emptied recycle bin), the stick as FAT32 14 of 16 (the two files in several pieces came back wrong and were marked).
+  After a quick format of the stick, the deep search brought back 12 of 12 photos in 12.6 minutes, but no text file and none of the files without a known start.
+  Drive C (read only): 44,488 files in 18 s.
+  In the real window: list, search, filter, saving nine files.
+- Never tried: a hard disk, a drive with BitLocker, a drive with real read errors, Windows 10.
+
+## Moving to a new drive (moving.rs)
+
+- 搬到新硬盘 reads how much drive C holds, which other drives are connected and whether that would fit, and names the free tool of the new drive's maker with its official page.
+  RigWise clones nothing itself (the maintainer agreed, 2026-12-30): copying a running Windows with its boot partitions is what those tools are made for, and a mistake there costs the whole installation.
+- It is only read on a click, like the wipe list.
+- The drive is recognised by its own model name, also inside a USB enclosure (`disk::inside_enclosure`).
+- When the new drive holds something, the page says that the tool will overwrite it; when drive C is locked with BitLocker, it says so too.
+- The tools, looked up on 2026-12-30:
+  Samsung Magician (Data Migration; only drives sold in shops, not OEM ones whose model begins with MZ);
+  Acronis True Image for Sandisk (support-en.sandisk.com) for WD_BLACK, WD Blue, Green and Red SSDs, Acronis True Image for Western Digital (support-en.wd.com) for WD's hard disks;
+  Acronis for Crucial (BX and MX by name) and for Kingston: both pages answer programs with a check, so they are linked, not read;
+  CORSAIR SSD Toolbox; Lexar DiskMaster (the new drive must not be smaller);
+  SK hynix System Migration Utility from Macrium (from 2022, its guide ends with Windows 10, so the page says that it is old).
+- No tool was found for Solidigm, TEAMGROUP, ADATA, Netac and other brands, and Seagate's DiscWizard page is gone; the page then says that it knows none, and names no other program.
+- Checked on the 13900KS: a Samsung 980 PRO and a WD_BLACK SN850X in two USB enclosures were recognised by their own names (2026-12-30).
+  None of the tools was started.
+
 ## Wiping a whole drive (wipe.rs)
 
 - 清空整块硬盘, at the bottom of 硬盘健康, takes every partition off one drive, the EFI, reserved and recovery ones too, which Explorer's Format leaves (the maintainer's wish for spare SSDs out of test PCs, 2026-12-28).

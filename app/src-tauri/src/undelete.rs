@@ -30,8 +30,12 @@ const TASK_ITEM: &str = "undelete";
 // ------------------------------------------------------------------ what the readers share
 
 /// Somewhere to read bytes from: a volume, or a made-up one in a test.
+///
+/// What is read may be damaged, or a stick somebody made up to harm: the readers take no length and no place for
+/// granted, so nothing asks for more memory than the volume can fill, and every long loop can be stopped.
 pub trait Source {
     fn read(&self, at: u64, buf: &mut [u8]) -> std::io::Result<()>;
+    fn size(&self) -> u64;
 }
 
 impl Source for Vec<u8> {
@@ -39,6 +43,10 @@ impl Source for Vec<u8> {
         let b = usize::try_from(at).ok().and_then(|at| self.get(at..at.checked_add(buf.len())?)).ok_or(std::io::ErrorKind::UnexpectedEof)?;
         buf.copy_from_slice(b);
         Ok(())
+    }
+
+    fn size(&self) -> u64 {
+        self.len() as u64
     }
 }
 
@@ -81,6 +89,10 @@ impl Source for Volume {
         whole(from, &mut b)?;
         buf.copy_from_slice(&b[(at - from) as usize..][..buf.len()]);
         Ok(())
+    }
+
+    fn size(&self) -> u64 {
+        self.size
     }
 }
 
@@ -436,6 +448,12 @@ struct Results {
 
 static RESULTS: Mutex<Option<Arc<Results>>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// The user clicked 停止.
+pub fn stopped() -> bool {
+    CANCEL.load(Ordering::Relaxed)
+}
+
 /// the last folder files were saved into: the only one `show` opens
 static FOLDER: Mutex<String> = Mutex::new(String::new());
 
@@ -489,7 +507,7 @@ fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -
         let files = undel_fat::deleted(&v, &mut |n, _| show(tr!("正在读文件夹（{n} 个）…", n), 0, 0));
         (files, v.bits().ok_or_else(|| tr!("没能读懂这个分区的格式，它可能坏了。"))?)
     };
-    let mut open: Vec<usize> = (0..files.len()).filter(|i| judge(&mut files[*i], &used)).collect();
+    let mut open: Vec<usize> = (0..files.len()).filter(|i| !stopped() && judge(&mut files[*i], &used)).collect();
     let begin = |f: &Lost| match &f.body {
         Body::Runs(p) => p.iter().find_map(|p| p.0).unwrap_or(0),
         _ => 0,
@@ -732,7 +750,8 @@ fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &
     let long = PathBuf::from(format!(r"\\?\{}", root.display()));
     let mut dirs = Folders { held: HashMap::new() };
     dirs.make(&long)?;
-    let mut names: HashSet<String> = HashSet::new();
+    // every name that is taken, and the number the next file of that name gets
+    let mut names: HashMap<String, usize> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
         if !tick(i, 0) {
             out.stopped = true;
@@ -752,11 +771,14 @@ fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &
             let name = plain(&f.name);
             let (stem, ext) = name.rsplit_once('.').map(|(a, b)| (a, format!(".{b}"))).unwrap_or((&name, String::new()));
             let mut path = dir.join(&name);
-            let mut n = 2;
-            while !names.insert(path.to_string_lossy().to_lowercase()) {
+            let key = |p: &Path| p.to_string_lossy().to_lowercase();
+            let first = key(&path);
+            while names.contains_key(&key(&path)) {
+                let n = names.entry(first.clone()).or_insert(2);
                 path = dir.join(format!("{stem} ({n}){ext}"));
-                n += 1;
+                *n += 1;
             }
+            names.insert(key(&path), 2);
             // never over something that is there already
             let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
             let r = copy(f, src, &mut to, &mut |n| tick(i, n));
@@ -812,8 +834,8 @@ pub fn save(ids: &[usize], letter: &str, rep: &Reporter) -> Result<Saved, String
     if to.id == r.id {
         return Err(tr!("不能存回同一个盘：那样可能正好盖掉还没找回的文件。请选别的盘。"));
     }
-    let need: u64 = files.iter().map(|f| f.size).sum();
-    if need + (64 << 20) > to.free {
+    let need = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
+    if need.saturating_add(64 << 20) > to.free {
         return Err(tr!("{letter} 只剩 {free}，选中的文件有 {need}，放不下。", letter = to.letter, free = fmt_size(to.free), need = fmt_size(need)));
     }
     let src = Volume::open(&r.id).map_err(|e| tr!("打不开这个分区：{e}", e))?;
@@ -849,6 +871,53 @@ mod tests {
 
     fn lost(name: &str, runs: &[(u64, u64)], size: u64) -> Lost {
         Lost { name: name.into(), size, written: size, body: Body::Runs(runs.iter().map(|(at, n)| (Some(at * C), n * C)).collect()), ..Default::default() }
+    }
+
+    /// Sticks and cards come here because something is wrong with them: whatever stands on one, the search ends
+    /// soon, without a crash and without asking for more memory than there is.
+    #[test]
+    fn a_damaged_volume_does_no_harm() {
+        use crate::undel_fat::tests::{exfat, set, unused};
+        let names = [set("Folder", 8, 512, true, true), unused(set("two.bin", 20, 600, false, false)), unused(set("sea.jpg", 14, 1000, true, false))].concat();
+        let mut card = exfat(names, unused(set("inside.txt", 12, 10, true, false)));
+        let mut at = 2048 + 31 * 512;
+        for f in crate::undel_raw::tests::samples() {
+            card[at..][..f.len()].copy_from_slice(&f);
+            at = (at + f.len() - 2048).next_multiple_of(512) + 2048;
+        }
+        let ntfs = crate::undel_ntfs::tests::volume();
+        let rep = Reporter::silent("test");
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for whole in [&card, &ntfs] {
+            assert!(search(whole, None, true, &rep).unwrap().1.found > 0);
+            // where something stands at all: a change among zeros mostly tells nothing
+            let places: Vec<usize> = (0..whole.len()).filter(|i| whole[*i] != 0).collect();
+            let mut read = 0;
+            for _ in 0..4000 {
+                let mut d = whole.clone();
+                for _ in 0..=next(6) {
+                    let at = (places[next(places.len())] + next(9)).saturating_sub(4).min(d.len() - 1);
+                    d[at] = [0, 1, 0x7F, 0x80, 0xFF, next(256) as u8][next(6)];
+                }
+                if next(8) == 0 {
+                    d.truncate(next(whole.len()));
+                }
+                let Ok((files, _)) = search(&d, None, next(4) == 0, &rep) else { continue };
+                read += 1;
+                for f in files {
+                    if let Body::Runs(p) = &f.body {
+                        assert!(p.iter().all(|(at, n)| at.is_none_or(|a| a + n <= whole.len() as u64)), "{f:?}");
+                    }
+                }
+            }
+            assert!(read > 1000, "{read}");
+        }
     }
 
     #[test]

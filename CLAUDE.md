@@ -92,6 +92,8 @@ Never parse a maker's HTML pages, never get around bot protection (MSI's and GIG
   One disk at a time, after a dialog that lists what is on it and a tick that all of it may go (`confirmed`); the disk is named by path, size, serial number and partitions, read again right before the wipe, never by its number; a volume in use is never forced.
   A development build wipes virtual disks only (`wipe::may_wipe`; `RIGWISE_ALLOW_WIPE=1` lifts it for one test the owner of the disk agreed to).
   Never promise that nothing can be recovered.
+- Finding deleted files (`undelete.rs`, 2026-12-30) only reads the drive it searches, never saves onto that drive, and says what may be damaged; file names stay out of the log.
+  RigWise clones no drive: 搬到新硬盘 (`moving.rs`) names the new drive's own maker's tool.
 - Installs need admin rights.
   The exe is `asInvoker` (`app.manifest`, embedded in every build); on an admin account a release build asks UAC itself at start (`elevation.rs`).
   "是" → the elevated copy runs and the first process exits before it opens anything; "否" → normal-rights (scan-only) mode with the "以管理员身份重新打开" banner (`relaunch_admin`).
@@ -132,7 +134,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `armoury.rs` `lighting.rs` | `armoury.md` | RigWise downloads no ASUS component; both repairs use a setup ASUS already put on the PC |
 | `uninstall.rs` `storeapps.rs` `debloat.rs` `leftovers.rs` `orphans.rs` | `uninstall.md` | leftovers only of programs uninstalled through RigWise, with two exceptions (the maintainer's decisions): what a vanished Armoury Crate left (`orphans.rs`, 2026-12-25), never on ASUS boards or laptops, switched off first and deleted only after a restart; and what a graphics card of NVIDIA's, AMD's or Intel's that was taken out left (`oldgpu.rs`, 2026-12-26 and 12-30), never on a laptop, while a card of that maker may be in the PC or when that couldn't be read, the maker's own uninstallers first, then its driver packages without /force, Windows' records of the card's absent devices and NVIDIA's folders and settings by known names only; beside graphics in the processor that use the same driver nothing but the card's records; folders and shortcuts go to the Recycle Bin; Store apps go for the own account only, after a question that says their data goes too |
 | `defender.rs` | `safety.md` | a scan starts only on a click; see the safety rules |
-| `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `storestart.rs` `repair.rs` `disk.rs` `ssdfw.rs` `wipe.rs` | `care.md` | never cookies, history or passwords; no real disk is ever wiped in a test; startup items are turned off, never deleted |
+| `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `storestart.rs` `repair.rs` `disk.rs` `ssdfw.rs` `wipe.rs` `undelete.rs` `undel_*.rs` `moving.rs` | `care.md` | never cookies, history or passwords; no real disk is ever wiped in a test; startup items are turned off, never deleted |
 | `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `nvasic.rs` `adlx.rs` `igcl.rs` `gddr.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
 | `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |

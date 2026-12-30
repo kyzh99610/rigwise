@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::undelete::{u16_at, u32_at, Bits, Body, Lost, Source};
+use crate::undelete::{stopped, u16_at, u32_at, Bits, Body, Lost, Source};
 
 const BLOCK: usize = 4 << 20;
 /// longer than any single photo; a video or an archive may be as long as the free space after it
@@ -35,7 +35,7 @@ impl<'a> Reader<'a> {
             let at = self.pos & !0xFFFF;
             self.buf.resize((1u64 << 18).min(self.end - at) as usize, 0);
             self.buf_at = at;
-            if self.src.read(self.start + at, &mut self.buf).is_err() {
+            if stopped() || self.src.read(self.start + at, &mut self.buf).is_err() {
                 self.buf.clear();
                 return None;
             }
@@ -233,9 +233,9 @@ fn boxes(r: &mut Reader) -> Option<Told> {
 
 /// Seconds since 1904, first thing in the index of a film.
 fn movie_time(b: &[u8]) -> Option<i64> {
-    let secs = match (&b[4..8], b[8]) {
-        (b"mvhd", 0) => u32::from_be_bytes(b[12..16].try_into().ok()?) as i64,
-        (b"mvhd", 1) => i64::from_be_bytes(b[12..20].try_into().ok()?),
+    let secs = match (b.get(4..8)?, b.get(8)?) {
+        (b"mvhd", 0) => u32::from_be_bytes(b.get(12..16)?.try_into().ok()?) as i64,
+        (b"mvhd", 1) => i64::from_be_bytes(b.get(12..20)?.try_into().ok()?),
         _ => return None,
     };
     // many cameras leave it empty
@@ -369,7 +369,7 @@ pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn photo(body: usize) -> Vec<u8> {
@@ -396,28 +396,43 @@ mod tests {
         [one(b"ftyp", &[&brand[..], &[0; 8]].concat()), one(b"mdat", &[9; 3000]), one(b"moov", &one(b"mvhd", &[&[0; 4][..], &time, &[0; 90]].concat()))].concat()
     }
 
+    fn pdf(body: &str, x: usize) -> String {
+        format!("{body}startxref\n{x}\n%%EOF\n")
+    }
+
+    fn docx() -> Vec<u8> {
+        let local = [&b"PK\x03\x04"[..], &[0; 26], b"word/document.xml", &[7; 500]].concat();
+        let list = [&b"PK\x01\x02"[..], &[0; 42], b"word/document.xml"].concat();
+        [&local[..], &list, b"PK\x05\x06", &[0; 8], &(list.len() as u32).to_le_bytes(), &(local.len() as u32).to_le_bytes(), &[0, 0]].concat()
+    }
+
+    fn png() -> Vec<u8> {
+        let chunk = |k: &[u8], n: u32| [&n.to_be_bytes()[..], k, &vec![1; n as usize + 4]].concat();
+        [&b"\x89PNG\r\n\x1a\n"[..], &chunk(b"IHDR", 13), &chunk(b"IDAT", 2000), &chunk(b"IEND", 0)].concat()
+    }
+
+    /// One file of every kind, a few hundred to a few thousand bytes each.
+    pub fn samples() -> Vec<Vec<u8>> {
+        let wav = [&b"RIFF"[..], &1000u32.to_le_bytes(), b"WAVE", &[1; 996]].concat();
+        vec![photo(400), film(b"isom"), png(), wav, pdf("%PDF-1.4\n1 0 obj\nxref\n0 1\n", 17).into_bytes(), docx()]
+    }
+
     #[test]
     fn every_kind_tells_its_length() {
         let p = photo(4000);
         assert_eq!(sized(&p), Some((p.len() as u64, "jpg")));
         assert_eq!(sized(&p[..p.len() - 2]), None, "no end");
-        let chunk = |k: &[u8], n: u32| [&n.to_be_bytes()[..], k, &vec![1; n as usize + 4]].concat();
-        let png = [&b"\x89PNG\r\n\x1a\n"[..], &chunk(b"IHDR", 13), &chunk(b"IDAT", 2000), &chunk(b"IEND", 0)].concat();
-        assert_eq!(sized(&png), Some((png.len() as u64, "png")));
+        assert_eq!(sized(&png()), Some((png().len() as u64, "png")));
         for (brand, ext) in [(b"isom", "mp4"), (b"qt  ", "mov"), (b"heic", "heic")] {
             assert_eq!(sized(&film(brand)), Some((film(brand).len() as u64, ext)));
         }
         let wav = [&b"RIFF"[..], &1000u32.to_le_bytes(), b"WAVE", &[1; 996]].concat();
         assert_eq!(sized(&wav), Some((1008, "wav")));
-        let pdf = |body: &str, x: usize| format!("{body}startxref\n{x}\n%%EOF\n");
         let one = pdf("%PDF-1.4\n1 0 obj\nxref\n0 1\n", 17);
         let two = pdf(&format!("{one}2 0 obj\nxref\n0 1\n"), one.len() + 8);
         assert_eq!(sized(one.as_bytes()), Some((one.len() as u64, "pdf")));
         assert_eq!(sized(two.as_bytes()), Some((two.len() as u64, "pdf")), "changed once");
-        let local = [&b"PK\x03\x04"[..], &[0; 26], b"word/document.xml", &[7; 500]].concat();
-        let list = [&b"PK\x01\x02"[..], &[0; 42], b"word/document.xml"].concat();
-        let docx = [&local[..], &list, b"PK\x05\x06", &[0; 8], &(list.len() as u32).to_le_bytes(), &(local.len() as u32).to_le_bytes(), &[0, 0]].concat();
-        assert_eq!(sized(&docx), Some((docx.len() as u64, "docx")));
+        assert_eq!(sized(&docx()), Some((docx().len() as u64, "docx")));
         assert_eq!(sized(&[0u8; 3000]), None);
     }
 
