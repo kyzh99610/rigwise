@@ -5126,5 +5126,6 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "它没有盘符，所以在“此电脑”里看不到。可以在 Windows 的“磁盘管理”里给它添加一个；上面的东西都不要的话，也可以用这一页下面的“清空整块硬盘”重新格式化": "Es hat keinen Laufwerksbuchstaben und erscheint deshalb nicht unter „Dieser PC“. In der Datenträgerverwaltung von Windows können Sie einen hinzufügen; wenn Sie nichts darauf brauchen, können Sie es auch weiter unten auf dieser Seite mit „Ganzes Laufwerk leeren“ neu formatieren"
 }

@@ -220,6 +220,13 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   The first 64 KB are also read from the disk itself before and after (`kept`): a defective 2 TB microSD card, which takes every write and stores none, answered `Clear` without an error on the 13900KS (2026-12-28), and its partition table and 60 of 60 places read before were unchanged.
   The page then says that nothing was wiped; such a card can't be emptied by software.
   Not known: whether another defective card shows the change until it is plugged in again.
+- `Clear` takes the drive letters away first, and for a card reader Windows remembers "no letter" for the slot, not for the card (a value `#{…}` under `HKLM\SYSTEM\MountedDevices` that holds the slot's device path):
+  after the wipe of the defective card had failed, every later card in that slot had no letter and was missing from Explorer (13900KS, 2026-12-28 to 12-30).
+  So when a wipe fails, the volumes that are still there get their old letters back (`letters_back`), and the new volume gets its letter also when its format failed.
+  Windows takes the partitions for gone after `Clear`, also when the card stored no change, so the partition table is read again first (IOCTL_DISK_UPDATE_PROPERTIES).
+  Tried on a virtual disk whose start and end were written back after `Clear` (`live_letter_after_a_card_that_kept_all`, 13900KS, 2026-12-30): without that no volume was there after 5 s, with it the old letter was back; not tried with a really defective card.
+  Not checked: whether a card that is wiped and left without a volume leaves its slot without a letter too.
+- The disk page says so when an external drive holds a partition for files and none of its partitions has a letter (`disk::letterless`), and names Disk Management and the wipe as ways out.
 - 彻底擦除 has an NVMe drive destroy its data itself through IOCTL_STORAGE_REINITIALIZE_MEDIA (Windows 11, data disks only; Microsoft gives no guarantee of what the drive does).
   Offered only when the drive's identify data name crypto erase or block erase (SANICAP, bits 0 and 1).
   It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same; a drive that stays silent for two minutes is judged by those places alone, and the page says so (`verdict`).

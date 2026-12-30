@@ -751,6 +751,45 @@ struct AddAccessPath {
     AssignDriveLetter: bool,
 }
 
+/// The volumes that need their old letter back: they are still there, have none now, and nothing else has taken
+/// the letter.
+fn without_letter<'a>(before: &'a [(String, String)], now: &dyn Fn(&str) -> Option<bool>, taken: &dyn Fn(&str) -> bool) -> Vec<&'a (String, String)> {
+    before.iter().filter(|(v, l)| !l.is_empty() && now(v) == Some(false) && !taken(l)).collect()
+}
+
+/// Whether a volume (`\\?\Volume{…}\`) has a drive letter; None: there is no such volume.
+fn has_letter(volume: &str) -> Option<bool> {
+    use windows::Win32::Storage::FileSystem::GetVolumePathNamesForVolumeNameW;
+    let mut names = [0u16; 1024];
+    let mut n = 0u32;
+    unsafe { GetVolumePathNamesForVolumeNameW(&windows::core::HSTRING::from(volume), Some(&mut names), &mut n) }.ok()?;
+    let names = String::from_utf16_lossy(&names[..(n as usize).min(names.len())]);
+    Some(names.split('\0').any(|p| p.len() == 3 && drive(p).is_some()))
+}
+
+/// Gives the volumes that are still there the letters they had. `Clear` takes the letters away first, and
+/// Windows remembers for a card reader's slot that it shall have none: after a card that stored no change,
+/// every later card in that slot was missing from Explorer (13900KS, 2026-12-28 to 12-30).
+fn letters_back(d: &WipeDisk) {
+    use windows::Win32::Storage::FileSystem::{GetLogicalDrives, SetVolumeMountPointW};
+    let taken = |l: &str| l.bytes().next().is_some_and(|c| unsafe { GetLogicalDrives() } & (1 << (c.to_ascii_uppercase() - b'A')) != 0);
+    // after `Clear` Windows takes the partitions for gone, also on a card that stored no change: it has to read
+    // the partition table again, and needs a moment to find the volumes
+    match open(&d.path, false) {
+        Ok(f) => {
+            if let Err(e) = control(&f, windows::Win32::System::Ioctl::IOCTL_DISK_UPDATE_PROPERTIES, &[], 0) {
+                log(&format!("  reading the partition table again: {e}"));
+            }
+        }
+        Err(e) => log(&format!("  the disk can't be opened again: {e}")),
+    }
+    let _ = wait_for(10, || d.volumes.iter().all(|(v, l)| l.is_empty() || has_letter(v).is_some()).then_some(()));
+    for (volume, letter) in without_letter(&d.volumes, &has_letter, &taken) {
+        let r = unsafe { SetVolumeMountPointW(&windows::core::HSTRING::from(format!("{letter}\\")), &windows::core::HSTRING::from(volume.as_str())) };
+        log(&format!("  the letter {letter} back: {r:?}"));
+    }
+}
+
 /// (partition style, file system) of the one volume an empty disk gets. A stick or card up to 2 TB: what
 /// cameras, phones and televisions read too.
 fn layout(removable: bool, size: u64) -> (u16, &'static str) {
@@ -797,8 +836,11 @@ fn make_volume(w: &WMIConnection, d: &WipeDisk) -> Result<String, String> {
         Some((p, v))
     })
     .ok_or_else(|| tr!("Windows 没有认出新建的分区。"))?;
-    call::<VolumePath>(w, &volume.__Path, "Format", Format { FileSystem: fs.into(), Full: false })?;
-    call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AssignDriveLetter: true })?;
+    let formatted = call::<VolumePath>(w, &volume.__Path, "Format", Format { FileSystem: fs.into(), Full: false });
+    // also when that failed: without a letter nobody could format it by hand, nor use the next card in this slot
+    let letter = call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AssignDriveLetter: true });
+    formatted?;
+    letter?;
     wait_for(15, || drive(&mine()?.DriveLetter?)).ok_or_else(|| tr!("新建的分区没有分到盘符。"))
 }
 
@@ -832,6 +874,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
         Ok(Wiped { ok: false, messages: vec![m] })
     };
     if let Err(e) = clear(&w, &d) {
+        letters_back(&d);
         // the error can come after part of the work: then "nothing was wiped" would be wrong
         return if changed_table(table.as_deref(), head(&d).as_deref()) {
             unclear(tr!("⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。", e))
@@ -851,6 +894,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
     });
     if kept(table.as_deref(), head(&d).as_deref()) {
         log(&format!("  {name}: the partition table on the disk is unchanged"));
+        letters_back(&d);
         return Err(tr!("Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。"));
     }
     if gone.is_none() && seen.is_none() {
@@ -858,6 +902,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
     }
     if gone.is_none() {
         log(&format!("  {name}: partitions are still there"));
+        letters_back(&d);
         return Err(tr!("Windows 说已经清空，但重新读取时还能看到分区。请重新查看。"));
     }
     log(&format!("  {name}: no partitions left"));
@@ -916,6 +961,87 @@ mod tests {
             assert!(guard < act, "{f}");
         }
         assert_eq!((source.matches("\"Clear\"").count(), source.matches("control(&f, IOCTL_STORAGE_REINITIALIZE_MEDIA").count()), (1, 1));
+    }
+
+    #[test]
+    fn a_volume_gets_its_own_letter_back() {
+        let all: Vec<(String, String)> = [("kept", "F:"), ("has one", "G:"), ("gone", "H:"), ("never had one", ""), ("its letter is taken", "D:")].map(|(v, l)| (v.into(), l.into())).into();
+        let now = |v: &str| match v {
+            "gone" => None,
+            v => Some(v == "has one"),
+        };
+        assert_eq!(without_letter(&all, &now, &|l| l == "D:"), [&all[0]]);
+        // read-only: Windows' own volume has a letter, a made-up one isn't there
+        let c = scan_volume_of(&util::system_drive());
+        assert_eq!((has_letter(&c), has_letter(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\")), (Some(true), None));
+    }
+
+    fn scan_volume_of(drive: &str) -> String {
+        use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+        let mut b = [0u16; 64];
+        unsafe { GetVolumeNameForVolumeMountPointW(&windows::core::HSTRING::from(format!("{}\\", drive.trim_end_matches('\\'))), &mut b) }.unwrap();
+        String::from_utf16_lossy(&b).trim_end_matches('\0').to_string()
+    }
+
+    /// Takes the letter off the virtual disk whose file RIGWISE_WIPE_VHD names, as `Clear` does, and gives it back.
+    #[test]
+    #[ignore]
+    fn live_letters_back() {
+        let file = std::env::var("RIGWISE_WIPE_VHD").unwrap_or_default();
+        if file.is_empty() {
+            return println!("RIGWISE_WIPE_VHD isn't set");
+        }
+        let told = ask(&storage().unwrap()).unwrap();
+        let n = told.disks.iter().find(|d| text(d, "Location").eq_ignore_ascii_case(&file)).map(|d| number(d, "Number") as u32).expect("the disk isn't attached");
+        let find = || scan().unwrap().into_iter().find(|d| d.number == n).unwrap();
+        let d = find();
+        assert_eq!(d.bus_type, FILE_BACKED);
+        let (volume, letter) = d.volumes.iter().find(|(_, l)| !l.is_empty()).cloned().expect("no letter");
+        letters_back(&d);
+        assert_eq!(has_letter(&volume), Some(true), "nothing to do");
+        unsafe { windows::Win32::Storage::FileSystem::DeleteVolumeMountPointW(&windows::core::HSTRING::from(format!("{letter}\\"))) }.unwrap();
+        assert_eq!(has_letter(&volume), Some(false));
+        letters_back(&d);
+        println!("{letter} gone and back: {:?}", find().volumes);
+        assert_eq!(find().volumes, d.volumes);
+    }
+
+    /// The virtual disk whose file RIGWISE_WIPE_VHD names plays a card that stores no change: after `Clear` its
+    /// start and end are written back as they were.
+    #[test]
+    #[ignore]
+    fn live_letter_after_a_card_that_kept_all() {
+        use std::os::windows::fs::FileExt;
+        let file = std::env::var("RIGWISE_WIPE_VHD").unwrap_or_default();
+        if file.is_empty() {
+            return println!("RIGWISE_WIPE_VHD isn't set");
+        }
+        let w = storage().unwrap();
+        let find = || {
+            let n = ask(&w).unwrap().disks.iter().find(|d| text(d, "Location").eq_ignore_ascii_case(&file)).map(|d| number(d, "Number") as u32).expect("the disk isn't attached");
+            scan().unwrap().into_iter().find(|d| d.number == n).unwrap()
+        };
+        let d = find();
+        assert_eq!(d.bus_type, FILE_BACKED);
+        assert!(d.volumes.iter().any(|(_, l)| !l.is_empty()), "no letter");
+        const PIECE: usize = 4 << 20;
+        let places = [0, d.size - PIECE as u64];
+        let before = places.map(|at| {
+            let mut b = vec![0u8; PIECE];
+            assert_eq!(open(&d.path, false).unwrap().seek_read(&mut b, at).unwrap(), PIECE);
+            b
+        });
+        release_volumes(&d).unwrap();
+        clear(&w, &d).unwrap();
+        println!("after Clear: {:?}", find().volumes);
+        for (at, b) in places.iter().zip(&before) {
+            assert_eq!(open(&d.path, true).unwrap().seek_write(b, *at).unwrap(), PIECE);
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        println!("5 s after everything was written back: {:?}", find().volumes);
+        letters_back(&d);
+        println!("after letters_back: {:?}", find().volumes);
+        assert_eq!(find().volumes, d.volumes);
     }
 
     #[test]
