@@ -255,14 +255,24 @@ fn parent(n: u32) -> Option<u32> {
     (unsafe { CM_Get_Parent(&mut p, n, 0) } == CR_SUCCESS).then_some(p)
 }
 
-/// "1002" from a PCI instance id "PCI\VEN_1002&DEV_…"
-fn vendor_of(n: u32) -> Option<String> {
+/// The instance ids of everything a present device sits on, the nearest first, upper case.
+#[cfg(test)]
+pub(crate) fn above(instance: &str) -> Vec<String> {
+    std::iter::successors(node(instance).and_then(parent), |n| parent(*n)).filter_map(id_of).collect()
+}
+
+fn id_of(n: u32) -> Option<String> {
     let mut buf = [0u16; 512];
     if unsafe { CM_Get_Device_IDW(n, &mut buf, 0) } != CR_SUCCESS {
         return None;
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let id = String::from_utf16_lossy(&buf[..len]).to_ascii_uppercase();
+    Some(String::from_utf16_lossy(&buf[..len]).to_ascii_uppercase())
+}
+
+/// "1002" from a PCI instance id "PCI\VEN_1002&DEV_…"
+fn vendor_of(n: u32) -> Option<String> {
+    let id = id_of(n)?;
     let v: String = id.strip_prefix("PCI\\VEN_")?.chars().take(4).collect();
     (v.len() == 4).then_some(v)
 }

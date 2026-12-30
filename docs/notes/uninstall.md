@@ -298,6 +298,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - AMD names its display package after each release, so its device class tells (`leftovers::package_class`, from the driver database's `Version` value); the other packages go by the names seen on the 7700X and the 8700G.
   The class also covers a package that is left while no record leads to it.
 - A Radeon's own PCIe switch (DEV_1478, DEV_1479) and its sound controller (DEV_AB40 on the RX 9070 XT) carry AMD's SUBSYS number, not the card's, so they are known by their device numbers.
+- A PC maker may give the whole PC one SUBSYS number: on the 5980HX (ASUS, 2026-12-30) the RX 6800M, its sound, the graphics in the processor, that one's sound (DEV_1637) and AMD's chipset devices all carry the same.
+  Up to 118266e the processor's sound controller could have been listed there, with the package both sound controllers use, once its graphics were off too (never released).
+  For AMD and Intel the number now counts only while no device that is in and no graphics in a processor have it (`records`, test `one_number_for_the_whole_pc`).
+- The two graphics chips of that laptop have a driver package each (u0206915 for the card, u0206598 for the processor's) and share the extension amdwddme.inf and the sound bus driver amdafd.inf: only the card's own is listed, with AMD's support package of the same number.
 - What NVIDIA's uninstallers leave (`oldgpu::rest`; 2026-12-30): folders, keys, tasks and services by known names only (`PARTS`, `KEYS`), collected on the 13900KS with the card in and compared with the 7700X two days after the uninstall.
   There were left: 775 MB of NGX files and logs in `ProgramData\NVIDIA`, `Drs`, `DisplayDriverRAS`, `GameSessionTelemetry` and `NvVAD` in `ProgramData\NVIDIA Corporation`, 88 MB of `NVIDIA Overlay` in the user's folder and the keys `Global`, `NvContainer`, `NVDisplay.Container`, `Uxd`, `Ansel` and `NVControlPanel2`; no task and no service that starts with Windows.
   PhysX and FrameView were still installed there, and both uninstall through `NVIDIA Corporation\Installer2`: while one of them is, that folder, theirs and their keys stay (`Level::Kept`).
@@ -311,6 +315,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Packages and records are the card's when `look` lists them; right before each one goes only what would make that wrong is asked again (`still_free`, `record_goes`).
   Up to a1e6afb it was asked again whose they are, and the clean-up would have stopped half way: the display driver's package takes the card's own record along, and without that the sound controller's record no longer counted as the card's (found by reading, 2026-12-30; never released; test `nothing_stops_half_way`).
 - `live_old_gpu_as_if` shows what would be listed if this PC's card were taken out, on a laptop too, and changes nothing.
+  Out goes everything that sits on the card's slot in the device tree; its second pass drops the uninstallers' own entries, so the folders and settings show too.
+  On the i7-11800H (AERO 15, 118266e, 2026-12-30) nothing of the UHD Graphics' (iigd_dch.inf) and nothing of GIGABYTE's was listed for the RTX 3080 Laptop; nvpcf.inf stays there, because its device ACPI\NVDA0820 belongs to the mainboard.
+- NVIDIA's display driver has another INF name for each PC maker (nvgbi.inf on the AERO 15), so its device class tells too (`ours`).
+- Four folders of older drivers in that laptop's driver store hold nothing but `nvcubins.bin` (319 MB together); RigWise never deletes inside the driver store.
   On the 8700G (118266e, 2026-12-30) it listed the RX 9070 XT's four records (DEV_7550, DEV_AB40, 1479, 1478) and no driver package, because the 780M uses the same one.
 - The switch's extension `amdpcibridgeextension.inf` is never listed: on the 8700G it names only 1478 and 1479 and came with graphics drivers, so it is the card's, but one PC doesn't prove that for all.
 - Not tried on a real card that was taken out: AMD, Intel, and NVIDIA's folders (2026-12-30); the unit tests use the lists of the 7700X and the 8700G.

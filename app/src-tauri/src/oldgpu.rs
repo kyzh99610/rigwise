@@ -137,14 +137,16 @@ struct Facts {
     /// Windows' list of installed programs could be read
     apps_read: bool,
     apps: Vec<apps::InstalledApp>,
+    /// the key names of NVIDIA's uninstall entries, hidden ones too; None when they couldn't be read
+    nvidia: Option<Vec<String>>,
     packages: Vec<Package>,
 }
 
 /// Windows' device class of graphics.
 const DISPLAY_CLASS: &str = "{4d36e968-e325-11ce-bfc1-08002be10318}";
 
-/// A package of the maker's graphics driver, by its own INF or its class. NVIDIA's: the display driver under
-/// its several names, the card's sound, its power and USB-C controllers and the virtual sound card of its app,
+/// A package of the maker's graphics driver, by its own INF or its class. NVIDIA's: the display driver, whose name
+/// is another one for each PC maker (nv_dispi.inf, nvgbi.inf on the AERO 15), the card's sound, its power and USB-C controllers and the virtual sound card of its app,
 /// as they were on the COLORFUL X870E (drivers 610.88 and 621.47, 2026-12-26). AMD names the display driver
 /// after each release (u0206915.inf), so its class tells; the others are what AMD Software put on the 7700X and
 /// the 8700G (2026-12-30): sound, streaming sound, controller emulation, OpenCL, OpenGL, Vulkan, noise
@@ -154,7 +156,7 @@ fn ours(m: Maker, p: &Package) -> bool {
     let (name, provider) = (p.name.to_lowercase(), provider(p));
     let any = |l: &[&str]| l.contains(&name.as_str());
     match m {
-        Maker::Nvidia => makes(m, &provider) && ((name.starts_with("nv_disp") && name.ends_with(".inf")) || any(&["nvhda.inf", "nvpcf.inf", "nvppc.inf", "nvvad.inf"])),
+        Maker::Nvidia => makes(m, &provider) && (p.class == DISPLAY_CLASS || (name.starts_with("nv_disp") && name.ends_with(".inf")) || any(&["nvhda.inf", "nvpcf.inf", "nvppc.inf", "nvvad.inf"])),
         Maker::Amd => {
             makes(m, &provider)
                 && (p.class == DISPLAY_CLASS || name.starts_with("amdwin-u") || any(&["atihdwt6.inf", "amdsafd.inf", "amdxe.inf", "amdocl.inf", "amdogl.inf", "amdvlk.inf", "amdfdans.inf", "amdfendr.inf"]))
@@ -293,13 +295,14 @@ fn judge(m: Maker, f: &Facts) -> Option<OldCard> {
     Some(OldCard { maker: m.name(), card: names.join(", "), phase, programs, shared })
 }
 
-/// "SUBSYS_891D1043": the maker's number of the card, which every part of it on the PCI bus carries.
+/// "SUBSYS_891D1043": the maker's number of the card, which every part of it on the PCI bus carries. A PC maker
+/// may give one number to the whole PC instead (`records`).
 fn subsys(id: &str) -> Option<&str> {
     id.split(['&', '\\']).find(|p| p.starts_with("SUBSYS_"))
 }
 
 /// A part of a Radeon that carries AMD's number instead of the card's: 1478 / 1479 are its own PCIe switch,
-/// AB40 is an RX 9070 XT's sound (8700G); a processor's sound is 1640.
+/// AB40 is an RX 9070 XT's sound (8700G), AB28 an RX 6800M's; a processor's sound is 1640 or 1637.
 fn radeon_part(id: &str) -> bool {
     matches!(chip_id(id), Some(0x1478 | 0x1479 | 0xAA00..=0xABFF))
 }
@@ -308,12 +311,16 @@ fn radeon_part(id: &str) -> bool {
 /// PCI bus (sound, USB-C) and the sound device on top of them, which comes first because it sits below one of
 /// those, and a card's own switch last, which everything sits on. NVIDIA's mainboard chips of old have another number and stay. The sound device of a processor's graphics
 /// looks like the card's, so with those it stays too.
+/// Where the maker also makes processors, the number tells nothing once a device that is still in, or the
+/// processor's graphics, has it as well: ASUS gave a whole laptop one number, the graphics and the sound of its
+/// processor included (5980HX, 2026-12-30).
 fn records(m: Maker, devices: &[system::KnownDevice]) -> Vec<&system::KnownDevice> {
     let gone = || devices.iter().filter(|d| !d.present && of(m, d));
     let on_pci = |d: &&system::KnownDevice| d.id.starts_with(r"PCI\");
     let card = |d: &system::KnownDevice| display(d) && discrete(m, d);
     let cards: Vec<&str> = gone().filter(on_pci).filter(|d| card(d)).filter_map(|d| subsys(&d.id)).collect();
-    let part = |d: &system::KnownDevice| !display(d) && subsys(&d.id).is_some_and(|s| cards.contains(&s));
+    let whole_pc = |s: &str| m != Maker::Nvidia && devices.iter().any(|d| subsys(&d.id) == Some(s) && (d.present || (of(m, d) && display(d) && !discrete(m, d))));
+    let part = |d: &system::KnownDevice| !display(d) && subsys(&d.id).is_some_and(|s| cards.contains(&s) && !whole_pc(s));
     let radeon = |d: &system::KnownDevice| m == Maker::Amd && !cards.is_empty() && radeon_part(&d.id);
     let sound = out(m, devices) == Some(false) && (m == Maker::Nvidia || !cards.is_empty());
     let sound = gone().filter(move |d| sound && d.id.starts_with(r"HDAUDIO\"));
@@ -386,7 +393,7 @@ fn facts(makers: &[Maker]) -> Option<Facts> {
         return None;
     }
     let apps = apps::installed_apps();
-    Some(Facts { laptop, devices, apps_read: !apps.is_empty(), apps, packages: leftovers::packages() })
+    Some(Facts { laptop, devices, apps_read: !apps.is_empty(), apps, nvidia: apps::publisher_entries("nvidia"), packages: leftovers::packages() })
 }
 
 /// The card's packages: the ones known by name or class, and the maker's others that a record of the card
@@ -455,7 +462,7 @@ fn look_at(m: Maker, f: &Facts) -> Option<Look> {
         }));
         items.extend(records(m, &f.devices).into_iter().map(|d| leftovers::item("device", &d.id, &record_shown(d), true)));
         if !state.shared {
-            items.extend(rest(m, apps::publisher_entries("nvidia").map_or(Level::Other, |e| level(&e))));
+            items.extend(rest(m, f.nvidia.as_deref().map_or(Level::Other, level)));
         }
     }
     (state.phase == "programs" || items.iter().any(tells)).then_some(Look { state, items })
@@ -774,6 +781,7 @@ mod tests {
             ],
             apps_read: true,
             apps: vec![driver()],
+            nvidia: None,
             packages: vec![package("oem29.inf", "nv_dispi.inf", "NVIDIA"), graphics("oem72.inf", "iigd_dch_d.inf", "Intel Corporation")],
         }
     }
@@ -839,7 +847,7 @@ mod tests {
             entry("{3859E3AD-CAA3-407D-A61F-3693899182C9}", "AMD Install Manager", "Advanced Micro Devices, Inc."),
             entry("{050F54BA-064E-4A0A-A2E7-857939DA9170}", "HIP SDK Core", "Advanced Micro Devices, Inc."),
         ];
-        Facts { laptop: false, devices, apps_read: true, apps, packages: vec![graphics("oem23.inf", "u0206916.inf", "Advanced Micro Devices, Inc.")] }
+        Facts { laptop: false, devices, apps_read: true, apps, nvidia: Some(vec![]), packages: vec![graphics("oem23.inf", "u0206916.inf", "Advanced Micro Devices, Inc.")] }
     }
 
     #[test]
@@ -878,6 +886,50 @@ mod tests {
         assert_eq!(judge(AMD, &f).unwrap().card, "");
         f.packages = vec![package("oem1.inf", "amdsdwc.inf", "AMD"), package("oem2.inf", "amdocl.inf", "Advanced Micro Devices, Inc.")];
         assert!(judge(AMD, &f).is_none());
+    }
+
+    /// ASUS's laptop with a 5980HX and an RX 6800M (2026-12-30), as if it were a desktop PC: one number for all of
+    /// it, a driver package for each of the two, and one for both sound controllers.
+    #[test]
+    fn one_number_for_the_whole_pc() {
+        const AMD: Maker = Maker::Amd;
+        let id = |dev: &str, n: u32| format!(r"PCI\VEN_1002&DEV_{dev}&SUBSYS_16C21043&REV_00\{n}");
+        let pc = |graphics_in_processor: bool| {
+            let mut f = radeon(false, false);
+            f.devices = vec![
+                device(&id("73DF", 1), "Display", "AMD Radeon RX 6800M", false),
+                device(&id("AB28", 2), "System", "High Definition Audio Bus", false),
+                device(&id("1638", 3), "Display", "AMD Radeon(TM) Graphics", graphics_in_processor),
+                device(&id("1637", 4), "System", "High Definition Audio Bus", graphics_in_processor),
+                device(r"PCI\VEN_10DE&DEV_2F04&SUBSYS_1\4&9", "Display", "NVIDIA GeForce RTX 5070", true),
+            ];
+            let amd = "Advanced Micro Devices, Inc.";
+            f.packages = vec![graphics("oem357.inf", "u0206915.inf", amd), graphics("oem344.inf", "u0206598.inf", amd), package("oem119.inf", "amdafd.inf", amd), package("oem359.inf", "amdwin-u0206915.inf", amd)];
+            for (dev, infs) in [("DEV_73DF", ["oem357.inf", "oem117.inf"]), ("DEV_1638", ["oem344.inf", "oem117.inf"]), ("DEV_AB28", ["oem119.inf", ""]), ("DEV_1637", ["oem119.inf", ""])] {
+                uses(&mut f, dev, &infs);
+            }
+            f
+        };
+        let shown = |f: &Facts| records(AMD, &f.devices).into_iter().map(record_shown).collect::<Vec<_>>();
+        let own = [r"AMD Radeon RX 6800M (PCI\VEN_1002&DEV_73DF)", r"High Definition Audio Bus (PCI\VEN_1002&DEV_AB28)"];
+        let packages = |f: &Facts| own_packages(AMD, f, true).into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        // also with the processor's graphics switched off, whose records stay
+        for on in [true, false] {
+            let f = pc(on);
+            assert!(judge(AMD, &f).unwrap().shared);
+            assert_eq!(shown(&f), own, "{on}");
+            assert_eq!(packages(&f), ["u0206915.inf", "amdwin-u0206915.inf"], "{on}");
+        }
+        // Windows forgot the graphics in the processor: another device that is in has the number
+        let mut f = pc(false);
+        f.devices.retain(|d| !d.id.contains("DEV_1638"));
+        f.devices.push(device(r"PCI\VEN_1022&DEV_1630&SUBSYS_16C21043&REV_00\5", "System", "PCI standard host CPU bridge", true));
+        assert_eq!(shown(&f), own);
+        // a number of the card's own tells its other parts, such as the USB-C port
+        let mut f = radeon(false, true);
+        let number = subsys(XT).unwrap();
+        f.devices.push(device(&format!(r"PCI\VEN_1002&DEV_73A6&{number}&REV_00\6&4"), "USB", "USB xHCI", false));
+        assert!(shown(&f).iter().any(|x| x.contains("DEV_73A6")));
     }
 
     /// Which devices name which package.
@@ -1089,6 +1141,8 @@ mod tests {
         for u in [DriverUse { boot: true, ..Default::default() }, DriverUse { filter: true, ..Default::default() }, DriverUse { net: true, ..Default::default() }, DriverUse { unsure: true, ..Default::default() }] {
             assert!(!may_go(&disp, &u, &present), "{u:?}");
         }
+        // a PC maker's name for the same driver, by its class
+        assert!(ours(NV, &graphics("oem123.inf", "nvgbi.inf", "NVIDIA")) && !ours(NV, &package("oem123.inf", "nvgbi.inf", "NVIDIA")));
         // Windows' own drivers whose names start with "nv", other makers', and NVIDIA's that no card needs
         for p in [package("nvmedisk.inf", "nvmedisk.inf", "Microsoft"), package("oem5.inf", "nvstor.inf", "NVIDIA"), package("oem6.inf", "nv_dispi.inf", "Somebody"), package("nv_dispi.inf", "nv_dispi.inf", "NVIDIA"), package("oem7.inf", "nvusb.inf", "NVIDIA")] {
             assert!(!may_go(&p, &uses(&[]), &present), "{p:?}");
@@ -1204,15 +1258,13 @@ mod tests {
             println!("display: {} present {} discrete {:?} {:?}", record_shown(d), d.present, Maker::ALL.iter().find(|m| of(**m, d)).map(|m| kind(*m, d)), d.infs);
         }
         for m in Maker::ALL {
-            let cards: Vec<String> = devices.iter().filter(|d| of(m, d) && display(d) && d.present && discrete(m, d)).filter_map(|d| subsys(&d.id)).map(|s| s.to_string()).collect();
-            if cards.is_empty() {
+            // the slot of each card: what it sits on, above its own switch. All that sits on that would go too
+            let cards = devices.iter().filter(|d| of(m, d) && display(d) && d.present && discrete(m, d));
+            let slots: Vec<String> = cards.filter_map(|d| crate::pcie::above(&d.id).into_iter().find(|x| !(m == Maker::Amd && radeon_part(x)))).collect();
+            if slots.is_empty() {
                 continue;
             }
-            let alone = !devices.iter().any(|d| of(m, d) && display(d) && !discrete(m, d));
-            let goes = |d: &system::KnownDevice| {
-                let part = subsys(&d.id).is_some_and(|s| cards.iter().any(|c| c == s)) || (m == Maker::Amd && radeon_part(&d.id) && d.id.starts_with(r"PCI\"));
-                of(m, d) && (part || m == Maker::Nvidia || (alone && d.id.starts_with(r"HDAUDIO\")))
-            };
+            let goes = |d: &system::KnownDevice| crate::pcie::above(&d.id).iter().any(|x| slots.contains(x)) || (m == Maker::Nvidia && of(m, d));
             let mut devices: Vec<system::KnownDevice> = devices.iter().map(|d| system::KnownDevice { present: d.present && !goes(d), ..d.clone() }).collect();
             if !devices.iter().any(|d| d.present && display(d)) {
                 println!("(another maker's card stands in for the only one in this PC)");
@@ -1220,7 +1272,12 @@ mod tests {
             }
             for with_programs in [true, false] {
                 let apps: Vec<apps::InstalledApp> = apps.iter().filter(|a| with_programs || !programs(m, std::slice::from_ref(a)).iter().any(|p| p.first)).cloned().collect();
-                let f = Facts { laptop: false, devices: devices.clone(), apps_read: !apps.is_empty(), apps, packages: leftovers::packages() };
+                // the driver's uninstaller takes its hidden parts along, as on the 7700X
+                let mut nvidia = apps::publisher_entries("nvidia");
+                if let Some(l) = nvidia.as_mut().filter(|_| !with_programs) {
+                    l.retain(|e| level(std::slice::from_ref(e)) != Level::Other || !e.starts_with(SETUP));
+                }
+                let f = Facts { laptop: false, devices: devices.clone(), apps_read: !apps.is_empty(), apps, nvidia, packages: leftovers::packages() };
                 let Some(s) = judge(m, &f) else {
                     println!("== {}: nothing would be shown (programs kept {with_programs})", m.name());
                     continue;
