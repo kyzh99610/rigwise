@@ -279,4 +279,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Between the two steps Windows reports NVIDIA's virtual sound card (`ROOT\UNNAMED_DEVICE\0000`, hardware ID `USB\VID_0955&PID_9000`, nvvad.inf) with code 32: NVIDIA's uninstaller switches its service off and leaves the device.
   While the card shows here, the device lists say to clean it up here instead of looking for a driver (`oldgpu::left_behind`); the package's removal takes the device along.
 - Not covered: AMD's and Intel's old drivers, and the record of the card's sound controller, which runs on Windows' own driver and does no harm.
+- Open, found on the 7700X (2026-12-30): the driver packages can come back.
+  Step 2 removed five of them on 2026-12-28 at 13:40; at 19:39 that day Windows Update put NVIDIA's 610.88 in again for the card that isn't there (PCI\VEN_10DE&DEV_2805), four packages.
+  The records of the card and of its sound controller were still there: they name two packages that NVIDIA's own uninstaller had deleted before, and step 2 finds a record only through a package that is left (`leftovers::driver_use`).
 - `live_old_gpu` prints what it finds.

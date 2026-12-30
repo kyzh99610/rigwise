@@ -35,7 +35,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   A failure after which Defender noted an update of its definitions (event 2000, type 1), wherever it came from, is over and isn't listed.
   A log that couldn't be read is named as such, and so is one that says nothing about the failure.
   The advice leaves out the component store, the catalog (which has the definitions as a program that DISM can't install) and 一键强力修复, which could take an hour and ends with reinstalling Windows (`wuerr::for_definitions`).
-  Windows Update's history and event 2000 agree to the second for updates that went in (13900KS, 2026-12-30, 141 notes in 60 days, read in 52 ms with normal rights); the 13900KS has no event 2001, so the reading of a real one is still to be checked, on the 7700X.
+  Windows Update's history and event 2000 agree to the second for updates that went in (13900KS, 2026-12-30, 141 notes in 60 days, read in 52 ms with normal rights); the 13900KS has no event 2001.
+  The 7700X's records of that failure (read by its session, 2026-12-30): two events 2001 at 19:39:37 UTC, one against viruses and one against spyware, both 0x80070241 and one second before the end of the installer in `C:\Windows\Temp\MpSigStub.log`; the test in `defender.rs` has its fields.
+  The same failure was 0x80070643 in RigWise's window and 0x8024200B in the System log (WindowsUpdateClient, event 20), so both count as "the installer failed" (`wuerr::INSTALLER_FAILED`).
+  In event 2001 "Current" is the version that didn't go in and "Previous" the one in use.
+  After a retry had put the same version in at 20:30, Windows Update's history had no entry of the failure; whether it had one before isn't known.
+  Not tried: the new text in the window during a real failure.
 - Optional updates, the ones Settings shows with a "Download & install" link of their own, are found only by a search that asks for `DeploymentAction='OptionalInstallation'`: Microsoft documents that a search naming no action means 'Installation'.
   Until 0.8.34 RigWise named none, so on the COLORFUL X870E (2026-12-25) the page said that Windows was up to date while Settings offered KB5143899 (26300.10253).
   `wu::offered_criteria` asks for both in one search (3.4 s there, the old one 3.8 s), for the page and again at the install.

@@ -1938,8 +1938,8 @@ mod tests {
         scheduled[0].data.push(("Scan Trigger Index".into(), "55".into()));
         assert_eq!(end_of_scan(&scheduled, "1").0, End::Missing);
         assert!(events_in("").is_empty());
-        // its notes about the definitions: 2000 as it was on the 13900KS (2026-12-30), 2001 put together from the
-        // fields Windows names for it
+        // its notes about the definitions: 2000 as on the 13900KS, 2001 as on the 7700X (both 2026-12-30). "Current"
+        // is the version that didn't go in there, "Previous" the one in use
         let note = |id: u32, data: &str| {
             let xml = format!("<Event xmlns='x'><System><EventID>{id}</EventID><TimeCreated SystemTime='2026-12-30T08:14:35.5Z'/><EventRecordID>9</EventRecordID></System><EventData>{data}</EventData></Event>");
             events_in(&xml).first().and_then(definition_note).map(|n| (n.at - 1_798_618_475, n.failed))
@@ -1947,7 +1947,11 @@ mod tests {
         assert_eq!(note(2000, "<Data Name='Security intelligence Type Index'>1</Data>"), Some((0, None)));
         assert_eq!(note(2000, "<Data Name='Security intelligence Type Index'>2</Data>"), None);
         assert_eq!(note(2000, "<Data Name='Signature Type Index'>2</Data>"), None);
-        assert_eq!(note(2001, "<Data Name='Error Code'>0x80070241</Data><Data Name='Error Description'>A &amp; B </Data>"), Some((0, Some((0x80070241, "A & B".into())))));
+        let failed = "<Data Name='Current security intelligence Version'>1.469.44.0</Data><Data Name='Previous security intelligence Version'>1.469.41.0</Data>\
+            <Data Name='Update Source Index'>1</Data><Data Name='Update Source'>User</Data><Data Name='Unused'></Data><Data Name='Security intelligence Type Index'>1</Data>\
+            <Data Name='Security intelligence Type'>AntiVirus</Data><Data Name='Update Type Index'>2</Data><Data Name='Error Code'>0x80070241</Data>\
+            <Data Name='Error Description'>A &amp; B </Data><Data Name='Update State Index'>3</Data><Data Name='Update State'>Install</Data><Data Name='Source Path'></Data>";
+        assert_eq!(note(2001, failed), Some((0, Some((0x80070241, "A & B".into())))));
         assert_eq!(note(2001, "<Data Name='Error Code'>0x00000000</Data>"), None);
         assert_eq!(note(2001, "<Data Name='Error Code'></Data>"), None);
         assert_eq!(note(1000, ""), None);

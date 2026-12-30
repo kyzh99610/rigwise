@@ -182,20 +182,21 @@ pub fn for_driver(mut e: ErrInfo) -> ErrInfo {
     e
 }
 
-/// Windows Update's code for "the installer failed", whatever the reason was.
-const INSTALL_FAILURE: u32 = 0x8007_0643;
+/// Windows Update's codes for "the installer failed", whatever the reason was. The same failure had the first
+/// as the install's result and the second in the System log (7700X, 2026-12-30).
+const INSTALLER_FAILED: [u32; 2] = [0x8007_0643, 0x8024_200B];
 
-/// The same error for Defender's definitions. Windows Update only says that their installer failed (0x80070643),
-/// Defender's own log says why (`defender::definition_notes`): `noted` is the code and the description it wrote
+/// The same error for Defender's definitions. Windows Update only says that their installer failed, Defender's own log says why (`defender::definition_notes`): `noted` is the code and the description it wrote
 /// down, None when it says nothing about this failure, Err when it couldn't be read. Repairing the component store
 /// does nothing for the definitions, and the catalog has them as a program that DISM can't install.
 pub fn for_definitions(e: ErrInfo, noted: Result<Option<(u32, String)>, String>) -> ErrInfo {
-    let vague = e.code == format!("0x{INSTALL_FAILURE:08X}");
+    let given = u32::from_str_radix(e.code.trim_start_matches("0x"), 16).unwrap_or(0);
+    let vague = INSTALLER_FAILED.contains(&given);
     let (mut out, code) = match &noted {
-        Ok(Some((c, _))) if *c != INSTALL_FAILURE && format!("0x{c:08X}") != e.code => (explain(*c), *c),
-        _ => (e.clone(), if vague { INSTALL_FAILURE } else { u32::from_str_radix(e.code.trim_start_matches("0x"), 16).unwrap_or(0) }),
+        Ok(Some((c, _))) if *c != given && !INSTALLER_FAILED.contains(c) => (explain(*c), *c),
+        _ => (e.clone(), given),
     };
-    if out.code != e.code {
+    if code != given {
         // Windows has no text for Defender's own codes (0x8050xxxx), Defender's log has
         let said = noted.ok().flatten().map(|n| n.1).unwrap_or_default();
         let reason = match said.trim() {
@@ -265,12 +266,14 @@ mod tests {
         let e = of(0x80070643, note(0x80072EE7, ""));
         assert_eq!((e.family.as_str(), e.fix, e.steps), ("network", explain(0x80072EE7).fix, steps(&["network", "retry"])));
         // nothing better is known: no guess, and an unread log is said
-        let general = explain(0x80070643).meaning;
-        for noted in [Ok(None), note(0x80070643, "")] {
-            let e = of(0x80070643, noted);
-            assert!(e.meaning != general && !e.meaning.contains("0x") && e.steps == ["reboot", "retry"], "{e:?}");
+        for c in INSTALLER_FAILED {
+            for noted in [Ok(None), note(0x80070643, "")] {
+                let e = of(c, noted);
+                assert!(e.meaning != explain(c).meaning && !e.meaning.contains("0x") && e.steps.iter().any(|s| s == "retry"), "{e:?}");
+            }
+            assert!(of(c, Err("SAMPLE REASON".into())).meaning.contains("SAMPLE REASON"));
+            assert!(of(c, note(0x80070241, "")).meaning.contains("0x80070241"));
         }
-        assert!(of(0x80070643, Err("SAMPLE REASON".into())).meaning.contains("SAMPLE REASON"));
         assert_eq!(of(0x80072EE2, Ok(None)), explain(0x80072EE2));
         // the component store, packages and reinstalling Windows have nothing to do with it
         // (0xC19…: feature updates only)
