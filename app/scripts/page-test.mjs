@@ -853,13 +853,14 @@ const CASES = {
     }
   },
 
-  /** an NVIDIA card that was taken out: its own uninstallers first and nothing to delete beside them, then
-   *  the driver packages, which go only after a dialog, and only the ticked ones */
+  /** a card that was taken out: its maker's own uninstallers first and nothing to delete beside them, then
+   *  what they left, which goes only after a dialog, and only the ticked ones */
   async oldcard(out) {
     const program = (part, name, first) => ({ key_name: `{SAMPLE}_${part}`, scope: "machine", x86: false, name, first });
     const programs = [program("Display.Driver", "SAMPLE DRIVER", true), program("Display.PhysX", "SAMPLE PHYSX", false)];
     const item = (id, path) => ({ id, kind: "driver", group: "driver", path, value: null, target: `sample ${id}`, size: 1000, files: 1, default_on: true, why: "", admin: true });
-    const start = async (old_card, items = [], cleaned = 0, problem_devices = []) => {
+    const start = async (given, items = [], cleaned = 0, problem_devices = []) => {
+      const old_card = given && { maker: "NVIDIA", shared: false, ...given };
       const a = structuredClone(FINE);
       a.get_system_info.problem_devices = a.scan_drivers.problem_devices = problem_devices;
       a.scan_leftovers = [{ key: "old-gpu-nvidia", name: "SAMPLE CARD SET", when: "", items, cleaned, orphans: null, old_card }];
@@ -883,7 +884,7 @@ const CASES = {
 
     await start({ card: "SAMPLE RTX", phase: "programs", programs });
     let c = await card();
-    if (!c.text.includes("SAMPLE RTX") || !c.text.includes("外接显卡") || !c.text.includes("第 1 步")) out.push(`step 1: ${c.text.slice(0, 400)}`);
+    if (!c.text.includes("SAMPLE RTX") || !c.text.includes("外接显卡") || !c.text.includes("第 1 步：用 NVIDIA 自己的")) out.push(`step 1: ${c.text.slice(0, 400)}`);
     if (c.acts.includes("clean-leftovers") || c.acts.filter((x) => x === "uninstall-app").length !== 2) out.push(`step 1 offers ${c.acts}`);
     if (c.text.split("PhysX，拿不准").length !== 2) out.push("not exactly PhysX is said to be safe to keep");
     const un = await answer("uninstall-app", "uninstall_app", "ok");
@@ -893,20 +894,42 @@ const CASES = {
     const record = (id) => ({ ...item(id, `PCI\\SAMPLE\\${id}`), kind: "device", group: "device", size: 0, files: 0 });
     await start({ card: "SAMPLE RTX", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), record("rec")]);
     c = await card();
-    if (!c.text.includes("第 2 步：勾选要删掉的驱动包和设备记录") || c.text.includes("虚拟设备") || !/设备记录\s*1 项/.test(c.text) || !c.text.includes("sample rec") || c.text.includes("PCI\\")) out.push(`step 2 with a record: ${c.text.slice(0, 600)}`);
+    if (!c.text.includes("第 2 步：勾选要清理的项目") || c.text.includes("虚拟设备") || !/设备记录\s*1 项/.test(c.text) || !c.text.includes("sample rec") || c.text.includes("PCI\\")) out.push(`step 2 with a record: ${c.text.slice(0, 600)}`);
     const both = await answer("clean-leftovers", "clean_leftovers", "ok");
-    if (!both.said.includes("1 个驱动包直接删除，没有备份") || !both.said.includes("1 条设备记录直接删除，没有备份") || both.said.includes("注册表项")) out.push(`the dialog about a package and a record: ${both.said}`);
+    if (!both.said.includes("1 个驱动包直接删除，没有备份。以后再用 NVIDIA 显卡") || !both.said.includes("1 条设备记录直接删除，没有备份") || both.said.includes("注册表项")) out.push(`the dialog about a package and a record: ${both.said}`);
     if (JSON.stringify(both.args?.ids) !== '["one","rec"]') out.push(`package and record: asked for ${JSON.stringify(both.args)}`);
     await start({ card: "SAMPLE RTX", phase: "drivers", programs: [] }, [record("rec")]);
     c = await card();
     if (!c.text.includes("只剩下 Windows 给它留的设备记录") || c.text.includes("第 2 步") || c.text.includes("驱动包")) out.push(`only a record: ${c.text.slice(0, 600)}`);
-    await start({ card: "SAMPLE RTX", phase: "drivers", programs: [programs[1]] }, [record("rec")]);
+    // folders and settings that NVIDIA's uninstallers left, with no driver any more
+    const folder = { ...item("dir", "C:\\SAMPLE\\NVIDIA Corporation"), kind: "folder", group: "folder", target: "" };
+    const key = { ...item("key", "HKEY_CURRENT_USER\\Software\\SAMPLE"), kind: "key", group: "settings", target: "", size: 0, files: 0 };
+    await start({ card: "", phase: "drivers", programs: [] }, [folder, key, record("rec")]);
     c = await card();
-    if (!c.text.includes("它的驱动或软件还留着") || c.text.includes("驱动包")) out.push(`a record, and PhysX that stays: ${c.text.slice(0, 600)}`);
+    if (!c.text.includes("驱动已经卸掉了") || c.text.includes("只剩下") || !c.text.includes("NVIDIA 的驱动和软件留下的缓存") || c.text.includes("数据文件夹默认不勾")) out.push(`folders and settings: ${c.text.slice(0, 600)}`);
+    const three = await answer("clean-leftovers", "clean_leftovers", "ok");
+    for (const says of ["1 个文件夹和文件（", "1 项注册表项、计划任务或服务先导出备份", "1 条设备记录直接删除"]) if (!three.said.includes(says)) out.push(`the dialog doesn't say ${says}: ${three.said}`);
+    if (three.said.includes("驱动包") || JSON.stringify(three.args?.ids) !== '["dir","key","rec"]') out.push(`folders and settings: asked for ${JSON.stringify(three.args)}, said ${three.said}`);
+
+    // the other makers are named, NVIDIA never beside them; graphics in the processor keep the driver
+    await start({ maker: "Intel", card: "SAMPLE ARC", phase: "programs", programs: [programs[0]] });
+    c = await card();
+    if (!c.text.includes("第 1 步：用 Intel 自己的") || c.text.includes("NVIDIA")) out.push(`Intel, step 1: ${c.text.slice(0, 400)}`);
+    await start({ maker: "AMD", card: "", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), folder]);
+    c = await card();
+    if (!c.text.includes("这台电脑里没有 AMD 显卡") || !c.text.includes("着色器缓存") || c.text.replace("NVIDIA Corporation", "").includes("NVIDIA")) out.push(`AMD, step 2: ${c.text.slice(0, 600)}`);
+    const radeon = await answer("clean-leftovers", "clean_leftovers", "cancel");
+    if (!radeon.said.includes("以后再用 AMD 显卡")) out.push(`AMD's dialog: ${radeon.said}`);
+    await start({ maker: "AMD", shared: true, card: "SAMPLE RADEON", phase: "drivers", programs: [] }, [record("rec")]);
+    c = await card();
+    if (!c.text.includes("处理器自带的核显也要用 AMD 的驱动和软件") || c.text.includes("还留着。")) out.push(`beside the processor's graphics: ${c.text.slice(0, 600)}`);
+    await start({ maker: "AMD", shared: true, card: "SAMPLE RADEON", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), record("rec")]);
+    c = await card();
+    if (!c.text.includes("核显用的是另一个 AMD 驱动") || c.text.includes("第 2 步") || !c.text.includes("勾选要清理的项目")) out.push(`a driver of the card's own: ${c.text.slice(0, 600)}`);
 
     await start({ card: "", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), item("two", "oem2.inf")]);
     c = await card();
-    if (!c.text.includes("第 2 步") || !c.text.includes("这台电脑里没有 NVIDIA 显卡") || c.acts.includes("uninstall-app")) out.push(`step 2: ${c.acts} ${c.text.slice(0, 400)}`);
+    if (!c.text.includes("第 2 步") || !c.text.includes("这台电脑里没有 NVIDIA 显卡") || !c.text.includes("它的驱动或软件还留着") || c.acts.includes("uninstall-app")) out.push(`step 2: ${c.acts} ${c.text.slice(0, 400)}`);
     const no = await answer("clean-leftovers", "clean_leftovers", "cancel");
     if (no.early || no.args) out.push("driver packages went without the dialog's yes");
     if (!no.said.includes("2 个驱动包直接删除，没有备份")) out.push(`the dialog doesn't say that they are gone for good: ${no.said}`);

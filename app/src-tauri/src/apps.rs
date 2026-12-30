@@ -660,6 +660,31 @@ fn extra_in_use_dirs(id: &str) -> Vec<PathBuf> {
     }
 }
 
+/// The key names of a publisher's uninstall entries, hidden ones too ("nvidia": "NVIDIA Corporation"). None
+/// when a list or an entry that is there couldn't be read.
+pub(crate) fn publisher_entries(starts_with: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for path in [UNINSTALL, UNINSTALL_WOW] {
+            let root = match RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) {
+                Ok(k) => k,
+                Err(e) if gone(&e) => continue,
+                Err(_) => return None,
+            };
+            for key_name in util::sub_keys(&root) {
+                match root.open_subkey_with_flags(&key_name, KEY_READ) {
+                    Ok(k) if reg_str(&k, "Publisher").trim().to_lowercase().starts_with(starts_with) => out.push(key_name),
+                    Ok(_) => {}
+                    Err(e) if gone(&e) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Every uninstall entry's install folder and the folders of its uninstaller and its icon, hidden
 /// entries too, shared folders left out: what leftovers.rs must never take for a removed
 /// program's. Unlike `program_exe`, installer caches count: an installed product may run its
