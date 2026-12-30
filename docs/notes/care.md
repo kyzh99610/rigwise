@@ -228,6 +228,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   A disk locked with BitLocker shows its partition without a file system, so the page says that its content can't be read.
   Also a 16 GB USB stick (6 to 12 s), a 128 GB microSD card in a reader (3 to 7 s), both from and to the empty state and with one exFAT volume, and a WD_BLACK SN850X 2 TB without partitions in the second enclosure, whose NTFS format took 25 s.
   The button in the real window: the owner cleared the 16 GB stick with it on the 13900KS (elevated test build, 2026-12-29), 15 s from the click to an empty exFAT drive with its old letter, while the start-up scans were still running.
+  With the changes of 2026-12-30 a 6 GB virtual disk was wiped again on the 7945HX (4f8c1bc, elevated): refused after 8 s while a file was open, one NTFS volume (6 s), made up like a card (3 s) and left empty (3 s);
+  the partitions and the first and last MiB of its three real drives were the same before and after.
+  Taking the virtual disk off with diskpart took about 3 minutes afterwards, once, cause not found.
   Never tried so far: 彻底擦除, Windows 10.
 - After a review (2026-12-30): the key also holds each volume's serial number (`made_as`), because a card reader shows its own path and serial number for whatever card is in it.
   When RigWise runs as another account than the desktop's (a standard user typed an administrator's password), that account's folders count too (`elevation::other_desktop`), and when they can't be told no disk is offered; checked with the own desktop's token only.
