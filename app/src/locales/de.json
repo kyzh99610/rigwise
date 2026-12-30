@@ -5085,5 +5085,10 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
-  "新版本已下载，更新签名正确，但没查过病毒。": "Die neue Version ist heruntergeladen und ihre Update-Signatur stimmt, sie wurde aber nicht auf Viren geprüft."
+  "新版本已下载，更新签名正确，但没查过病毒。": "Die neue Version ist heruntergeladen und ihre Update-Signatur stimmt, sie wurde aber nicht auf Viren geprüft.",
+  "设置文件坏了，已经换回上一次保存好的设置。最近改过设置的话，请看一眼对不对。": "Die Einstellungsdatei war beschädigt, deshalb gelten wieder die zuletzt gespeicherten Einstellungen. Falls Sie kürzlich etwas geändert haben, prüfen Sie es bitte kurz.",
+  "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "Die Einstellungsdatei lässt sich gerade nicht öffnen ({why}), deshalb gelten die zuletzt gespeicherten Einstellungen. Die Datei selbst wurde nicht verändert.",
+  "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "Die Einstellungsdatei lässt sich gerade nicht öffnen ({why}), deshalb läuft RigWise mit den Standardeinstellungen. Das Herunterladen neuer RigWise-Versionen im Hintergrund und der Low-Level-Zugriff bleiben vorerst aus. Die Datei selbst wurde nicht verändert.",
+  "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "Die Einstellungsdatei war beschädigt und es gab keine frühere Kopie, deshalb gelten wieder die Standardeinstellungen. Zwei, die Sie vielleicht ausgeschaltet hatten, bleiben vorerst aus: das Herunterladen neuer RigWise-Versionen im Hintergrund und der Low-Level-Zugriff. Bitte sehen Sie die „Einstellungen“ einmal durch.",
+  "打开设置": "Einstellungen öffnen"
 }

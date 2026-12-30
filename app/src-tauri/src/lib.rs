@@ -363,6 +363,18 @@ fn get_settings() -> settings::Settings {
     settings::load()
 }
 
+/// The settings file was broken or couldn't be opened (settings.rs `Trouble`): the window says so until
+/// the user has read it.
+#[tauri::command]
+fn settings_trouble() -> Option<settings::Trouble> {
+    settings::trouble()
+}
+
+#[tauri::command]
+fn settings_trouble_seen() {
+    settings::trouble_seen()
+}
+
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: settings::Settings) -> Result<(), String> {
     let on = settings.ring0;
@@ -2436,6 +2448,7 @@ pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     crashlog::install();
+    settings::start();
     i18n::init();
     if setup_helper {
         // no window to come: an error goes into the log, never into a box setup would wait for
@@ -2559,6 +2572,8 @@ pub fn run() {
             quit_now,
             between_steps,
             get_settings,
+            settings_trouble,
+            settings_trouble_seen,
             save_settings,
             shared_memory_status,
             scan_startup,

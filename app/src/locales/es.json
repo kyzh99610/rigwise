@@ -5085,5 +5085,10 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
-  "新版本已下载，更新签名正确，但没查过病毒。": "La nueva versión está descargada y su firma de actualización es correcta, pero nada ha comprobado si tiene virus."
+  "新版本已下载，更新签名正确，但没查过病毒。": "La nueva versión está descargada y su firma de actualización es correcta, pero nada ha comprobado si tiene virus.",
+  "设置文件坏了，已经换回上一次保存好的设置。最近改过设置的话，请看一眼对不对。": "El archivo de configuración estaba dañado, así que se han restaurado los últimos ajustes guardados. Si cambiaste alguno hace poco, comprueba que esté bien.",
+  "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "El archivo de configuración no se puede abrir ahora ({why}), así que se usan los últimos ajustes guardados. El archivo no se ha tocado.",
+  "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "El archivo de configuración no se puede abrir ahora ({why}), así que RigWise usa los ajustes predeterminados. La descarga en segundo plano de nuevas versiones de RigWise y la lectura de bajo nivel quedan desactivadas por ahora. El archivo no se ha tocado.",
+  "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "El archivo de configuración estaba dañado y no había una copia anterior, así que los ajustes han vuelto a los predeterminados. Dos que quizá habías desactivado siguen desactivados por ahora: la descarga en segundo plano de nuevas versiones de RigWise y la lectura de bajo nivel. Revisa la «Configuración».",
+  "打开设置": "Abrir la configuración"
 }

@@ -56,8 +56,11 @@ const EMPTY = make.all(false);
 FULL.startup_held = EMPTY.startup_held = null;
 // nothing stopped to ask (the case `held` does)
 FULL.held_install = EMPTY.held_install = null;
+// the settings file is fine (the case `settings` breaks it)
+FULL.settings_trouble = EMPTY.settings_trouble = null;
 const DISK = { ...structuredClone(FULL.scan_disks.disks[0]), model: "Sample SSD", health: "good", problems: [], notes: [], link_note: "" };
-const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
+// (the order of a union's members, and so the first one, changes with any type added to the page)
+const FINE = { ...EMPTY, safety_status: { ...EMPTY.safety_status, verdict: "protected" }, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
 /** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
 const ARMOURY = {
   installed: true, version: "6.7.8.0", checked: "2026-01-01 00:00", days: 14, services: [{ name: "SampleService", what: "Sample", state: "running" }],
@@ -1065,6 +1068,25 @@ const CASES = {
     if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "de"]) {
       await open(a, { lang });
       fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `guard-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    }
+  },
+
+  /** a settings file that couldn't be read: every page says what counts instead, until the user has read it */
+  async settings(out) {
+    for (const [kind, says, not] of [
+      ["restored", "上一次保存好的设置", "WHY"], ["reset", "已经回到默认", "WHY"], ["unread", "先用上一次保存好的设置", "坏了"], ["unread_reset", "先按默认设置运行", "坏了"],
+    ]) {
+      await open({ ...structuredClone(FINE), settings_trouble: { kind, why: "WHY" }, settings_trouble_seen: null });
+      const note = () => js(`document.querySelector('#banners [data-act="settings-seen"]')?.closest(".banner").innerText ?? ""`);
+      const s = await note();
+      if (!s.includes(says) || s.includes(not) || (kind.startsWith("unread") && !s.includes("WHY"))) out.push(`${kind}: the note says "${s}"`);
+      await js(`document.querySelector('#banners [data-act="nav"][data-page="settings"]').click()`);
+      await sleep(80);
+      if (!(await js(`!!document.querySelector('#main input[data-setting="auto_update"]')`))) out.push(`${kind}: 打开设置 doesn't open the settings`);
+      if (!(await note())) out.push(`${kind}: the note is gone before it was read`);
+      await js(`document.querySelector('#banners [data-act="settings-seen"]').click()`);
+      await sleep(50);
+      if ((await note()) || !(await js(`__calls.includes("settings_trouble_seen")`))) out.push(`${kind}: 知道了 doesn't put it away`);
     }
   },
 

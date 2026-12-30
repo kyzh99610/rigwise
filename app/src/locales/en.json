@@ -5085,5 +5085,10 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
-  "新版本已下载，更新签名正确，但没查过病毒。": "The new version has been downloaded and its update signature is correct, but nothing has checked it for viruses."
+  "新版本已下载，更新签名正确，但没查过病毒。": "The new version has been downloaded and its update signature is correct, but nothing has checked it for viruses.",
+  "设置文件坏了，已经换回上一次保存好的设置。最近改过设置的话，请看一眼对不对。": "The settings file was damaged, so the settings you last saved are back in use. If you changed any recently, please check that they're right.",
+  "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "The settings file can't be opened right now ({why}), so the settings you last saved are used. The file itself wasn't touched.",
+  "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "The settings file can't be opened right now ({why}), so RigWise runs with the default settings. Downloading new RigWise versions in the background and low-level reading are off for now. The file itself wasn't touched.",
+  "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "The settings file was damaged and there was no earlier copy, so the settings are back to their defaults. Two that you may have turned off stay off for now: downloading new RigWise versions in the background, and low-level reading. Please look through “Settings”.",
+  "打开设置": "Open Settings"
 }

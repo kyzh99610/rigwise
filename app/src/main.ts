@@ -154,6 +154,8 @@ type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; c
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 /** What a command that stopped to ask waits for (trust.rs `Held`). */
 type Held = { kind: string; id: string; value: string };
+/** the settings file was broken or couldn't be opened (settings.rs) */
+type SettingsTrouble = { kind: "restored" | "reset" | "unread" | "unread_reset"; why: string };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
@@ -274,6 +276,7 @@ const S = {
   page: "home" as Page,
   sys: null as SysInfo | null, sysErr: "", admin: false,
   settings: null as Settings | null, settingsErr: "",
+  settingsTrouble: null as SettingsTrouble | null,
   /** as last read from the file or written to it: tells what was changed in this window */
   settingsFile: null as Settings | null,
   busy: null as string | null,
@@ -3149,6 +3152,21 @@ async function loadSettings() {
     gotSettings(await invoke<Settings>("get_settings"));
     S.settingsErr = "";
   } catch (e) { S.settingsErr = errText(e); }
+  S.settingsTrouble = await invoke<SettingsTrouble | null>("settings_trouble").catch(() => null);
+}
+
+/** What became of the settings when their file couldn't be read. */
+function settingsNote(x: SettingsTrouble) {
+  return x.kind === "restored" ? t("设置文件坏了，已经换回上一次保存好的设置。最近改过设置的话，请看一眼对不对。")
+    : x.kind === "unread" ? t("设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。", { why: x.why })
+    : x.kind === "unread_reset" ? t("设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。", { why: x.why })
+    : t("设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。");
+}
+
+async function settingsSeen() {
+  S.settingsTrouble = null;
+  renderBanners();
+  await invoke("settings_trouble_seen").catch(() => {});
 }
 
 /** Saves what was changed in this window. Another copy of RigWise (a development build beside the installed
@@ -3682,6 +3700,9 @@ function renderBanners() {
   if (S.rebootPending)
     h += `<div class="banner warn"><b>${esc(t("需要重启"))}</b><span class="grow">${esc(t("有更新或修复要重启电脑后才能完成。"))}</span>
       <button class="btn sm" data-act="reboot">${esc(t("立即重启"))}</button></div>`;
+  if (S.settingsTrouble)
+    h += `<div class="banner warn"><b>${esc(t("设置"))}</b><span class="grow">${esc(settingsNote(S.settingsTrouble))}</span>
+      ${S.page === "settings" ? "" : `<button class="btn sm" data-act="nav" data-page="settings">${esc(t("打开设置"))}</button>`}<button class="btn sm" data-act="settings-seen">${esc(t("知道了"))}</button></div>`;
   const u = S.update;
   if (u && u.phase === "ready" && !u.cannot_install)
     h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(u.unscanned ? t("新版本已下载，更新签名正确，但没查过病毒。") : t("新版本已下载并通过安全检查。"))}</span>
@@ -6710,6 +6731,7 @@ document.addEventListener("click", async (ev) => {
     case "r0-install": void r0Install(); break;
     case "update-check": void checkUpdate(); break;
     case "guard-go": void guardGo(); break;
+    case "settings-seen": void settingsSeen(); break;
     case "update-install": void installUpdate(); break;
     case "update-notes": void showUpdateNotes(); break;
     case "r0-uninstall": void r0Uninstall(); break;

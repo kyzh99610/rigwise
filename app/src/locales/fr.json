@@ -5085,5 +5085,10 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
-  "新版本已下载，更新签名正确，但没查过病毒。": "La nouvelle version est téléchargée et sa signature de mise à jour est correcte, mais elle n'a pas été contrôlée contre les virus."
+  "新版本已下载，更新签名正确，但没查过病毒。": "La nouvelle version est téléchargée et sa signature de mise à jour est correcte, mais elle n'a pas été contrôlée contre les virus.",
+  "设置文件坏了，已经换回上一次保存好的设置。最近改过设置的话，请看一眼对不对。": "Le fichier des paramètres était endommagé ; les derniers paramètres enregistrés ont été rétablis. Si vous en avez modifié récemment, vérifiez-les.",
+  "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "Impossible d'ouvrir le fichier des paramètres pour l'instant ({why}) ; les derniers paramètres enregistrés sont utilisés. Le fichier lui-même n'a pas été modifié.",
+  "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "Impossible d'ouvrir le fichier des paramètres pour l'instant ({why}) ; RigWise utilise les paramètres par défaut. Le téléchargement en arrière-plan des nouvelles versions de RigWise et la lecture bas niveau restent désactivés pour le moment. Le fichier lui-même n'a pas été modifié.",
+  "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "Le fichier des paramètres était endommagé et il n'en existait aucune copie ; les paramètres sont revenus à leurs valeurs par défaut. Deux options que vous aviez peut-être désactivées restent désactivées pour l'instant : le téléchargement en arrière-plan des nouvelles versions de RigWise et la lecture bas niveau. Parcourez les « Paramètres ».",
+  "打开设置": "Ouvrir les paramètres"
 }

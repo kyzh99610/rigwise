@@ -127,6 +127,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Its panel value (front, back) is useless on both.
 - Debug builds: `RIGWISE_PROBLEM_PRETEND=<instance id>` lists a working device as failed with code 43, to see the text (checked on both pages with the BALTEUS Qi); `live_usb_place` prints the place of every problem device and every USB device.
 
+## A settings file that can't be read (settings.rs)
+
+- Until 2026-12-29 a broken `settings.json`, or one another program had open, gave the defaults without a word: new versions downloaded again, low-level reading on again, every hidden update back in the list.
+- Now every save also writes `settings.last-good.json`, and a file that can't be read gives, in this order, the settings this run read last, that copy, or the defaults with `auto_update`, `ring0` and `shared_memory` off (`cautious`): the user may have switched them off, and nothing says so any more.
+- `settings::start` runs once per start, before the language is read: it puts a broken file right, keeps what it held as `settings.broken.json`, and brings the copy up to date with a file an older version wrote or somebody edited.
+- A file that only can't be opened (tried three times, 40 ms apart) is left as it is, and the notice goes away by itself once it opens again.
+- The notice is a file (`settings-notice.json`) until the user clicks 知道了, because the copy that finds the broken file may hand over to an elevated one before its window opens; `renderBanners` shows it on every page.
+- Checked on the 13900KS (2026-12-30): unit tests with empty, zero-filled, cut-off and locked files, and the page test `settings`; not seen after a real crash.
+
 ## Settings with two copies open
 
 - Of two copies open at once (installed and development build) each one's save used to put its older settings back; `saveSettings` now reads the file again and writes only what this window changed, and `Settings.rest` keeps the keys of a newer version (0.8.30).
