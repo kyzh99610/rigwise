@@ -196,14 +196,20 @@ impl Bits {
     /// The free places, neighbours together.
     pub fn spans(&self) -> Vec<(u64, u64)> {
         let mut out: Vec<(u64, u64)> = vec![];
-        for (i, b) in self.bits.iter().enumerate().filter(|(_, b)| **b != 0xFF) {
-            for k in (0..8).filter(|k| b >> k & 1 == 0) {
-                let at = self.base + (i as u64 * 8 + k) * self.cluster;
-                match out.last_mut() {
-                    Some((start, len)) if *start + *len == at => *len += self.cluster,
-                    _ => out.push((at, self.cluster)),
-                }
+        let mut add = |n: u64, many: u64| {
+            let (at, long) = (self.base + n * self.cluster, many * self.cluster);
+            match out.last_mut() {
+                Some((start, len)) if *start + *len == at => *len += long,
+                _ => out.push((at, long)),
             }
+        };
+        for (i, b) in self.bits.iter().enumerate().filter(|(_, b)| **b != 0xFF) {
+            // a large empty drive has millions of these
+            if *b == 0 {
+                add(i as u64 * 8, 8);
+                continue;
+            }
+            (0..8).filter(|k| b >> k & 1 == 0).for_each(|k| add(i as u64 * 8 + k, 1));
         }
         out
     }
@@ -922,9 +928,9 @@ mod tests {
 
     #[test]
     fn free_places_in_a_row() {
-        let b = Bits { bits: vec![0b1111_0001, 0xFF, 0b0111_1111], base: 100, cluster: 10 };
-        assert_eq!(b.spans(), [(110, 30), (330, 10)]);
-        assert!(b.free(110) && b.free(139) && !b.free(140) && !b.free(99) && !b.free(340));
+        let b = Bits { bits: vec![0b1111_0001, 0xFF, 0b0111_1111, 0, 0b1111_1110], base: 100, cluster: 10 };
+        assert_eq!(b.spans(), [(110, 30), (330, 100)]);
+        assert!(b.free(110) && b.free(139) && !b.free(140) && !b.free(99) && !b.free(430) && !b.free(500));
     }
 
     #[test]

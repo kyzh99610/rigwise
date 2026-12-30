@@ -230,7 +230,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - Tried on the 13900KS (2026-12-30), files put there, deleted, found and compared byte by byte: a 16 GB stick with exFAT 16 of 16 and 17 of 17, NTFS on an SSD in a USB enclosure 16 of 16 (also through the emptied recycle bin), the stick as FAT32 14 of 16 (the two files in several pieces came back wrong and were marked).
   After a quick format of the stick, the deep search brought back 12 of 12 photos in 12.6 minutes, but no text file and none of the files without a known start.
   Drive C (read only): 44,488 files in 18 s.
-  In the real window: list, search, filter, saving nine files.
+  In the real window: list, search, filter, saving nine files, and stopping a deep search of a 2 TB drive (0.2 s).
 - Never tried: a hard disk, a drive with BitLocker, a drive with real read errors, Windows 10.
 
 ## Moving to a new drive (moving.rs)

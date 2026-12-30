@@ -331,9 +331,10 @@ pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn 
     let mut out: Vec<Lost> = vec![];
     // a card may have had smaller clusters before it was formatted
     let grain = used.cluster.min(4096);
-    let all: u64 = used.spans().iter().map(|s| s.1).sum();
+    let spans = used.spans();
+    let all: u64 = spans.iter().map(|s| s.1).sum();
     let (mut done, mut buf) = (0, vec![0u8; BLOCK]);
-    for (start, len) in used.spans() {
+    for (start, len) in spans {
         let mut off = 0;
         while off < len {
             let n = (len - off).min(BLOCK as u64);
