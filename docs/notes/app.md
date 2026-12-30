@@ -134,7 +134,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `settings::start` runs once per start, before the language is read: it puts a broken file right, keeps what it held as `settings.broken.json`, and brings the copy up to date with a file an older version wrote or somebody edited.
 - A file that only can't be opened (tried three times, 40 ms apart) is left as it is, and the notice goes away by itself once it opens again.
 - The notice is a file (`settings-notice.json`) until the user clicks 知道了, because the copy that finds the broken file may hand over to an elevated one before its window opens; `renderBanners` shows it on every page.
-- Checked on the 13900KS (2026-12-30): unit tests with empty, zero-filled, cut-off and locked files, and the page test `settings`; not seen after a real crash.
+- Checked on the 13900KS (2026-12-30): unit tests with empty, zero-filled, cut-off and locked files, and the page test `settings`, and a hidden debug copy started with a good, a zero-filled and a cut-off file without a copy; not seen after a real crash.
 
 ## Settings with two copies open
 

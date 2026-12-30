@@ -177,6 +177,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Every scalar stays the text of the file, so an unquoted `PackageVersion: 1.10` is "1.10" (as a number it would be 1.1); `Yaml::int` reads the return codes.
 - A key that is there twice, an alias or a second document is an error, and an update whose manifest can't be read isn't installed: winget's manifests have none of these.
 - Compared on 2026-12-30 with 466 installer manifests of about 90 well-known programs from microsoft/winget-pkgs: all 24,861 values were read as serde_yaml read them.
+- Of 52 merged manifests winget itself keeps on the 13900KS, one differed: its unquoted `PackageVersion: 8.70` had been read as 8.7, so the waiting time and 另装 asked winget for a version that doesn't exist.
 
 ## Blocked updates (blockers.rs)
 
