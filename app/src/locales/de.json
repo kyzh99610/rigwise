@@ -824,12 +824,14 @@
   "电脑上已经没有华硕的软件和服务了，下面这些是剩下的。": "Auf diesem PC gibt es keine ASUS-Software und keine ASUS-Dienste mehr; das hier ist übrig.",
   "{card} 已经不在这台电脑里了。": "{card} ist nicht mehr in diesem PC.",
   "这台电脑里没有 {maker} 显卡。": "In diesem PC steckt keine {maker}-Grafikkarte.",
+  "处理器自带的核显用的是另一个 {maker} 驱动，它和 {maker} 的软件都留着。这里只列出这张显卡自己的驱动包和设备记录。": "Die Grafikeinheit im Prozessor nutzt einen anderen Treiber von {maker}. Dieser und die Software von {maker} bleiben. Hier stehen nur die Treiberpakete und Geräteeinträge dieser Karte.",
   "处理器自带的核显也要用 {maker} 的驱动和软件，所以那些都留着，这里只列出这张显卡自己的设备记录。": "Die Grafikeinheit im Prozessor braucht Treiber und Software von {maker} ebenfalls, deshalb bleiben sie. Hier stehen nur die Geräteeinträge dieser Karte.",
   "它的驱动或软件还留着。": "Treiber oder Programme davon sind noch da.",
   "只剩下 Windows 给它留的设备记录。": "Übrig sind nur noch die Geräteeinträge, die Windows dafür behalten hat.",
   "驱动已经卸掉了，下面是还留在电脑里的东西。": "Der Treiber ist schon entfernt. Unten steht, was noch auf diesem PC liegt.",
   "如果它是外接显卡，或者只是暂时拔下、在 BIOS 里关掉了，就先别清理。": "Wenn es eine externe Karte ist oder sie nur vorübergehend ausgesteckt oder im BIOS abgeschaltet ist, räumen Sie noch nicht auf.",
   "勾选下面的设备记录，再点右上角的清理按钮。": "Wählen Sie unten die Geräteeinträge aus und klicken Sie dann oben rechts auf die Schaltfläche zum Bereinigen.",
+  "勾选要清理的项目，再点右上角的清理按钮。": "Wählen Sie aus, was bereinigt werden soll, und klicken Sie dann oben rechts auf die Schaltfläche zum Bereinigen.",
   "第 2 步：勾选要清理的项目，再点右上角的清理按钮。": "Schritt 2: Wählen Sie aus, was bereinigt werden soll, und klicken Sie dann oben rechts auf die Schaltfläche zum Bereinigen.",
   "可以留着：老游戏没有 NVIDIA 显卡也可能要用 PhysX，拿不准就别卸。": "Das kann bleiben: Alte Spiele nutzen PhysX eventuell auch ohne NVIDIA-Karte. Im Zweifel nicht deinstallieren.",
   "第 1 步：用 {maker} 自己的卸载程序，把下面这些从上到下一个个卸掉。之后这里会列出它没删干净的驱动包、设备记录、文件夹和设置。": "Schritt 1: Entfernen Sie Folgendes nacheinander von oben nach unten mit dem Deinstallationsprogramm von {maker}. Danach stehen hier die Treiberpakete, Geräteeinträge, Ordner und Einstellungen, die es zurückgelassen hat.",
@@ -851,7 +853,7 @@
   "选了 {n} 项": "{n} ausgewählt",
   "{n} 项": "{n} {n|Eintrag|Einträge}",
   "会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。": "Sie kommen in den Papierkorb. Datenordner neben dem Programmordner sind standardmäßig nicht angehakt: Sie können Einstellungen, Cache, Spielstände oder Downloads enthalten. Haken Sie sie erst an, wenn Sie sicher sind.",
-  "NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。会移到回收站。": "Caches, Protokolle, Einstellungen und Setupdateien, die NVIDIAs Treiber und Programme zurückgelassen haben. Sie kommen in den Papierkorb.",
+  "NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。Drs 文件夹里是你给各个游戏调过的 3D 设置，以后还要装 NVIDIA 显卡就别勾它。会移到回收站。": "Caches, Protokolle, Einstellungen und Installationsdateien, die Treiber und Software von NVIDIA hinterlassen haben. Im Ordner Drs liegen die 3D-Einstellungen für die einzelnen Spiele: Wählen Sie ihn nicht aus, wenn Sie später wieder eine NVIDIA-Karte einbauen. Alles kommt in den Papierkorb.",
   "显卡给游戏生成的着色器缓存，以后需要时会自动重新生成。会移到回收站。": "Shader-Caches, die die Karte für Spiele angelegt hat. Bei Bedarf entstehen sie neu. Sie kommen in den Papierkorb.",
   "华硕的软件和灯光组件放在 Windows 文件夹里的文件，数字签名核对过，已经没有服务在用。会移到回收站。": "Dateien, die ASUS-Software und Beleuchtungskomponenten in den Windows-Ordner gelegt haben. Ihre digitalen Signaturen wurden geprüft, und kein Dienst nutzt sie mehr. Sie kommen in den Papierkorb.",
   "Armoury Crate 给内存、固态硬盘这些设备调灯光用的组件，没有程序在用。会用它们自己的卸载程序卸掉，不进回收站。": "Komponenten, mit denen Armoury Crate die Beleuchtung von Geräten wie Arbeitsspeicher und SSDs gesteuert hat. Kein Programm nutzt sie. Sie werden mit ihrem eigenen Deinstallationsprogramm entfernt und kommen nicht in den Papierkorb.",
@@ -5124,7 +5126,5 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
-  "处理器自带的核显用的是另一个 {maker} 驱动，它和 {maker} 的软件都留着。这里只列出这张显卡自己的驱动包和设备记录。": "Die Grafikeinheit im Prozessor nutzt einen anderen Treiber von {maker}. Dieser und die Software von {maker} bleiben. Hier stehen nur die Treiberpakete und Geräteeinträge dieser Karte.",
-  "勾选要清理的项目，再点右上角的清理按钮。": "Wählen Sie aus, was bereinigt werden soll, und klicken Sie dann oben rechts auf die Schaltfläche zum Bereinigen."
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
 }

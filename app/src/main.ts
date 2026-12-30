@@ -4401,7 +4401,7 @@ function leftoversHtml(busy: boolean) {
       if (g === "folder") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(
           !set.old_card ? t("会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。")
-            : set.old_card.maker === "NVIDIA" ? t("NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。会移到回收站。")
+            : set.old_card.maker === "NVIDIA" ? t("NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。Drs 文件夹里是你给各个游戏调过的 3D 设置，以后还要装 NVIDIA 显卡就别勾它。会移到回收站。")
               : t("显卡给游戏生成的着色器缓存，以后需要时会自动重新生成。会移到回收站。"),
         )}</div>`;
       }

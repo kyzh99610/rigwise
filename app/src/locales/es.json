@@ -824,12 +824,14 @@
   "电脑上已经没有华硕的软件和服务了，下面这些是剩下的。": "En este PC ya no hay software ni servicios de ASUS; esto es lo que queda.",
   "{card} 已经不在这台电脑里了。": "{card} ya no está en este PC.",
   "这台电脑里没有 {maker} 显卡。": "En este PC no hay ninguna tarjeta gráfica {maker}.",
+  "处理器自带的核显用的是另一个 {maker} 驱动，它和 {maker} 的软件都留着。这里只列出这张显卡自己的驱动包和设备记录。": "Los gráficos del procesador usan otro controlador de {maker}. Ese y el software de {maker} se quedan. Aquí solo aparecen los paquetes de controladores y los registros de dispositivos de esta tarjeta.",
   "处理器自带的核显也要用 {maker} 的驱动和软件，所以那些都留着，这里只列出这张显卡自己的设备记录。": "Los gráficos del procesador también necesitan el controlador y el software de {maker}, así que se quedan. Aquí solo aparecen los registros de dispositivos de esta tarjeta.",
   "它的驱动或软件还留着。": "Su controlador o sus programas siguen aquí.",
   "只剩下 Windows 给它留的设备记录。": "Solo quedan los registros de dispositivos que Windows guarda de ella.",
   "驱动已经卸掉了，下面是还留在电脑里的东西。": "Su controlador ya está desinstalado. Abajo aparece lo que todavía queda en este PC.",
   "如果它是外接显卡，或者只是暂时拔下、在 BIOS 里关掉了，就先别清理。": "Si es una tarjeta externa, o solo está desconectada por ahora o desactivada en la BIOS, no limpies todavía.",
   "勾选下面的设备记录，再点右上角的清理按钮。": "Marca los registros de dispositivos de abajo y pulsa el botón de limpieza de arriba a la derecha.",
+  "勾选要清理的项目，再点右上角的清理按钮。": "Marca lo que quieras limpiar y pulsa el botón de limpieza de arriba a la derecha.",
   "第 2 步：勾选要清理的项目，再点右上角的清理按钮。": "Paso 2: marca lo que quieras limpiar y pulsa el botón de limpieza de arriba a la derecha.",
   "可以留着：老游戏没有 NVIDIA 显卡也可能要用 PhysX，拿不准就别卸。": "Puedes dejarlo: algunos juegos antiguos usan PhysX aunque no haya tarjeta NVIDIA. Si tienes dudas, no lo desinstales.",
   "第 1 步：用 {maker} 自己的卸载程序，把下面这些从上到下一个个卸掉。之后这里会列出它没删干净的驱动包、设备记录、文件夹和设置。": "Paso 1: quita estos elementos uno por uno, de arriba abajo, con el desinstalador de {maker}. Después aparecerán aquí los paquetes de controladores, los registros de dispositivos, las carpetas y los ajustes que haya dejado.",
@@ -851,7 +853,7 @@
   "选了 {n} 项": "{n} {n|seleccionado|seleccionados}",
   "{n} 项": "{n} {n|elemento|elementos}",
   "会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。": "Van a la Papelera de reciclaje. Las carpetas de datos junto a la del programa no se marcan por defecto: pueden contener su configuración, caché, partidas guardadas o descargas. Márcalas cuando estés seguro de no necesitarlas.",
-  "NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。会移到回收站。": "Cachés, registros, ajustes y archivos de instalación que dejaron el controlador y los programas de NVIDIA. Van a la Papelera de reciclaje.",
+  "NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。Drs 文件夹里是你给各个游戏调过的 3D 设置，以后还要装 NVIDIA 显卡就别勾它。会移到回收站。": "Cachés, registros, ajustes y archivos de instalación que dejaron el controlador y los programas de NVIDIA. La carpeta Drs guarda los ajustes 3D de cada juego: no la marques si vas a volver a usar una tarjeta NVIDIA. Todo va a la Papelera de reciclaje.",
   "显卡给游戏生成的着色器缓存，以后需要时会自动重新生成。会移到回收站。": "Cachés de sombreadores que la tarjeta creó para los juegos. Se vuelven a crear cuando hacen falta. Van a la Papelera de reciclaje.",
   "华硕的软件和灯光组件放在 Windows 文件夹里的文件，数字签名核对过，已经没有服务在用。会移到回收站。": "Archivos que el software y los componentes de iluminación de ASUS pusieron en la carpeta de Windows. Se han comprobado sus firmas digitales y ya ningún servicio los usa. Irán a la Papelera de reciclaje.",
   "Armoury Crate 给内存、固态硬盘这些设备调灯光用的组件，没有程序在用。会用它们自己的卸载程序卸掉，不进回收站。": "Componentes con los que Armoury Crate controlaba la iluminación de dispositivos como la memoria y los SSD. Ningún programa los usa. Se quitan con su propio desinstalador y no van a la Papelera de reciclaje.",
@@ -5124,7 +5126,5 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
-  "处理器自带的核显用的是另一个 {maker} 驱动，它和 {maker} 的软件都留着。这里只列出这张显卡自己的驱动包和设备记录。": "Los gráficos del procesador usan otro controlador de {maker}. Ese y el software de {maker} se quedan. Aquí solo aparecen los paquetes de controladores y los registros de dispositivos de esta tarjeta.",
-  "勾选要清理的项目，再点右上角的清理按钮。": "Marca lo que quieras limpiar y pulsa el botón de limpieza de arriba a la derecha."
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
 }

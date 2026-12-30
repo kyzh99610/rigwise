@@ -824,12 +824,14 @@
   "电脑上已经没有华硕的软件和服务了，下面这些是剩下的。": "There is no ASUS software or service on this PC any more; this is what is left.",
   "{card} 已经不在这台电脑里了。": "{card} is no longer in this PC.",
   "这台电脑里没有 {maker} 显卡。": "There is no {maker} graphics card in this PC.",
+  "处理器自带的核显用的是另一个 {maker} 驱动，它和 {maker} 的软件都留着。这里只列出这张显卡自己的驱动包和设备记录。": "The graphics in the processor use a different {maker} driver. That one and {maker}'s software stay. Only this card's own driver packages and device records are listed here.",
   "处理器自带的核显也要用 {maker} 的驱动和软件，所以那些都留着，这里只列出这张显卡自己的设备记录。": "The graphics in the processor need {maker}'s driver and software too, so those stay. Only this card's own device records are listed here.",
   "它的驱动或软件还留着。": "Its driver or programs are still here.",
   "只剩下 Windows 给它留的设备记录。": "Only the device records Windows keeps for it are left.",
   "驱动已经卸掉了，下面是还留在电脑里的东西。": "Its driver is already removed. Below is what is still on this PC.",
   "如果它是外接显卡，或者只是暂时拔下、在 BIOS 里关掉了，就先别清理。": "If it's an external card, or it's only unplugged for now or turned off in the BIOS, don't clean up yet.",
   "勾选下面的设备记录，再点右上角的清理按钮。": "Tick the device records below, then click the clean-up button at the top right.",
+  "勾选要清理的项目，再点右上角的清理按钮。": "Tick what you want to clean up, then click the clean-up button at the top right.",
   "第 2 步：勾选要清理的项目，再点右上角的清理按钮。": "Step 2: tick what you want to clean up, then click the clean-up button at the top right.",
   "可以留着：老游戏没有 NVIDIA 显卡也可能要用 PhysX，拿不准就别卸。": "You can keep this: old games may use PhysX even without an NVIDIA card. If you're not sure, leave it.",
   "第 1 步：用 {maker} 自己的卸载程序，把下面这些从上到下一个个卸掉。之后这里会列出它没删干净的驱动包、设备记录、文件夹和设置。": "Step 1: remove these one by one, from top to bottom, with {maker}'s own uninstaller. Any driver packages, device records, folders and settings it leaves behind are then listed here.",
@@ -851,7 +853,7 @@
   "选了 {n} 项": "{n} selected",
   "{n} 项": "{n} {n|item|items}",
   "会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。": "They go to the Recycle Bin. Data folders next to the program's folder are not ticked by default: they may hold its settings, cache, saves or downloads. Tick them once you're sure you don't need them.",
-  "NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。会移到回收站。": "Caches, logs, settings and setup files that NVIDIA's driver and programs left. They go to the Recycle Bin.",
+  "NVIDIA 的驱动和软件留下的缓存、日志、设置和安装文件。Drs 文件夹里是你给各个游戏调过的 3D 设置，以后还要装 NVIDIA 显卡就别勾它。会移到回收站。": "Caches, logs, settings and setup files that NVIDIA's driver and software left behind. The Drs folder holds the 3D settings you chose for each game: leave it unticked if you will use an NVIDIA card again. They go to the Recycle Bin.",
   "显卡给游戏生成的着色器缓存，以后需要时会自动重新生成。会移到回收站。": "Shader caches the card built for games. They are built again when needed. They go to the Recycle Bin.",
   "华硕的软件和灯光组件放在 Windows 文件夹里的文件，数字签名核对过，已经没有服务在用。会移到回收站。": "Files that ASUS software and lighting components put into the Windows folder. Their digital signatures were checked and no service uses them any more. They go to the Recycle Bin.",
   "Armoury Crate 给内存、固态硬盘这些设备调灯光用的组件，没有程序在用。会用它们自己的卸载程序卸掉，不进回收站。": "Components Armoury Crate used to control the lights of devices such as memory and SSDs. No program uses them. They are removed with their own uninstallers and don't go to the Recycle Bin.",
@@ -5124,7 +5126,5 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
-  "处理器自带的核显用的是另一个 {maker} 驱动，它和 {maker} 的软件都留着。这里只列出这张显卡自己的驱动包和设备记录。": "The graphics in the processor use a different {maker} driver. That one and {maker}'s software stay. Only this card's own driver packages and device records are listed here.",
-  "勾选要清理的项目，再点右上角的清理按钮。": "Tick what you want to clean up, then click the clean-up button at the top right."
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
 }

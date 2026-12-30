@@ -287,6 +287,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - AMD and Intel (2026-12-30; the maintainer's decision): their processors have graphics of their own on the same driver, which decides everything (`oldgpu::out`, `shared`).
   The 8700G shows it: its RX 9070 XT and the processor's 780M run on one package (u0206916.inf), and AMD Software, services, tasks and shader caches are shared too.
   While Windows knows graphics in the processor, present or switched off in the BIOS, the maker's software stays, and only what is the card's alone is listed: its records, and a driver package that they name and nothing else does (`own_packages`; asked for by the maintainer the same day).
+  The 5980HX has such a pair (6fa3839, 2026-12-30, `live_old_gpu_as_if`): listed were u0206915.inf, amdwin-u0206915.inf and the records of the RX 6800M, its sound (DEV_AB28), 1479 and 1478, and nothing of the processor's.
   An old chip and a new card get different driver packages (u0420529 and u0206916 were both on the 8700G once), a newer pair shares one; `users` looks at drivers and extensions of every device Windows knows, also ones that are off.
   AMD's support package goes with the display driver of the same number (`amdwin-u0206916.inf`); OpenCL, sound and the others stay then, because nothing tells whose they are.
   Which is which tells the chip in `gpudb` ("Navi …", "DG2", "Battlemage …" are cards), for older ones the name (`oldgpu::kind`): "RX 580" is a card, "RX Vega 11 Graphics" a processor's.
@@ -317,6 +318,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `live_old_gpu_as_if` shows what would be listed if this PC's card were taken out, on a laptop too, and changes nothing.
   Out goes everything that sits on the card's slot in the device tree; its second pass drops the uninstallers' own entries, so the folders and settings show too.
   On the i7-11800H (AERO 15, 118266e, 2026-12-30) nothing of the UHD Graphics' (iigd_dch.inf) and nothing of GIGABYTE's was listed for the RTX 3080 Laptop; nvpcf.inf stays there, because its device ACPI\NVDA0820 belongs to the mainboard.
+  With the uninstallers' entries dropped as well (6fa3839), its folders, keys, two tasks and the service matched a list made there by hand, and no other program had a file open in them.
+  FrameView, which stays, names the listed key `NvContainer\MessageBus`, whose paths all point into folders that go; not tried whether it misses it.
+- `Drs` holds the driver's 3D settings per program, which somebody who puts an NVIDIA card back in would miss, so the page says so.
+- If the uninstallers leave the entry `_NVPCF` behind, only the shader caches are listed (`Level::Other`).
 - NVIDIA's display driver has another INF name for each PC maker (nvgbi.inf on the AERO 15), so its device class tells too (`ours`).
 - Four folders of older drivers in that laptop's driver store hold nothing but `nvcubins.bin` (319 MB together); RigWise never deletes inside the driver store.
   On the 8700G (118266e, 2026-12-30) it listed the RX 9070 XT's four records (DEV_7550, DEV_AB40, 1479, 1478) and no driver package, because the 780M uses the same one.
