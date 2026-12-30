@@ -198,7 +198,7 @@ type PcieLink = { generation: number; width: number; max_generation: number; max
 /** One of an NVMe drive's own temperature sensors: the drive's number for it, and °C. */
 type TempSensor = { n: number; c: number };
 type Disk = {
-  index: number; model: string; serial: string; firmware: string; size: number; size_text: string; bus: string; media: string; letters: string[]; usb: boolean;
+  index: number; model: string; serial: string; firmware: string; size: number; size_text: string; bus: string; media: string; letters: string[]; no_letter: boolean; usb: boolean;
   health: string; health_text: string; life_left: number | null; temp: number | null; temps: TempSensor[]; power_on_hours: number | null; power_cycles: number | null;
   written: number | null; read: number | null; unsafe_shutdowns: number | null; media_errors: number | null; problems: string[]; notes: string[];
   source: string; attrs: Attr[]; tool: Tool | null; fw: FwGuide | null; link: PcieLink | null; link_note: string;
@@ -5409,7 +5409,7 @@ function pageDisks() {
   if (ds.error) h += `<div class="note bad">${esc(t("Windows 这次没给出硬盘列表：{e}", { e: ds.error }))}</div>`;
   if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘，点“重新检查”再试一次"))}</div>`;
   for (const d of ds.disks) {
-    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : "", d.health === "none" ? t("U盘 / 存储卡") : d.usb ? t("外接") : ""].filter(Boolean);
+    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : d.no_letter ? t("没有盘符") : "", d.health === "none" ? t("U盘 / 存储卡") : d.usb ? t("外接") : ""].filter(Boolean);
     const hours = d.power_on_hours;
     const life = d.life_left;
     h += `<div class="panel disk ${esc(d.health)}">

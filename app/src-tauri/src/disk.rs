@@ -57,6 +57,8 @@ pub struct Disk {
     /// SSD / HDD / ""
     pub media: String,
     pub letters: Vec<String>,
+    /// an external drive that holds a partition for files, and none of its partitions has a letter
+    pub no_letter: bool,
     pub usb: bool,
     /// a USB stick, or a card in a reader (Win32_DiskDrive.Capabilities 7: supports removable media)
     #[serde(skip)]
@@ -678,6 +680,13 @@ fn fill_tool_app(t: &mut Tool, installed: &[crate::apps::InstalledApp]) {
 
 // ------------------------------------------------------------------ Windows inventory
 
+/// The partitions (letter, GPT type) hold one for files, and none has a letter: Explorer doesn't show the drive.
+/// EFI, reserved and recovery partitions never have one.
+fn letterless(parts: &[(String, String)]) -> bool {
+    const SYSTEM: [&str; 3] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "e3c9e316-0b5c-4db8-817d-f92df00215ae", "de94bba4-06d1-4d40-a16a-bfd50179d6ac"];
+    parts.iter().all(|(l, _)| l.is_empty()) && parts.iter().any(|(_, t)| !SYSTEM.contains(&t.trim_matches(['{', '}']).to_lowercase().as_str()))
+}
+
 fn windows_disks() -> Result<Vec<Disk>, String> {
     // no counters from removable drives: they give none, and asking a card reader for them took 30 s
     // twice in 16 times (`nothing_to_ask`); and none from a drive on Intel's storage driver
@@ -685,7 +694,7 @@ fn windows_disks() -> Result<Vec<Disk>, String> {
     let alone_text = alone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     let script = r#"
 $d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
-$p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
+$p=@(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumber,GptType,@{n='DriveLetter';e={if($_.DriveLetter){"$($_.DriveLetter)"}else{''}}})
 $w=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Select-Object Index,PNPDeviceID,Capabilities)
 $c7=@($w | Where-Object { $_.Capabilities -contains 7 } | ForEach-Object { "$($_.Index)" }) + @("$env:KU_ARG0" -split ',')
 $r=@()
@@ -733,14 +742,9 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
             "Healthy" => d.health = "good".into(),
             _ => {}
         }
-        for p in &parts {
-            if num(p, &["DiskNumber"]) == Some(id) {
-                let l = text(p, &["DriveLetter"]);
-                if !l.is_empty() {
-                    d.letters.push(format!("{l}:"));
-                }
-            }
-        }
+        let own: Vec<(String, String)> = parts.iter().filter(|p| num(p, &["DiskNumber"]) == Some(id)).map(|p| (text(p, &["DriveLetter"]), text(p, &["GptType"]))).collect();
+        d.letters = own.iter().filter(|(l, _)| !l.is_empty()).map(|(l, _)| format!("{l}:")).collect();
+        d.no_letter = d.usb && letterless(&own);
         if let Some(r) = rel.iter().find(|r| text(r, &["DeviceId"]).parse::<i64>().ok() == Some(id)) {
             d.temp = num(r, &["Temperature"]).filter(|t| *t > 0);
             d.power_on_hours = num(r, &["PowerOnHours"]).filter(|t| *t > 0);
@@ -1307,6 +1311,9 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         } else if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
             d.notes.push(tr!("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到"));
         }
+        if d.no_letter && d.size > 0 {
+            d.notes.push(tr!("它没有盘符，所以在“此电脑”里看不到。可以在 Windows 的“磁盘管理”里给它添加一个；上面的东西都不要的话，也可以用这一页下面的“清空整块硬盘”重新格式化"));
+        }
         if d.health == "none" && d.size > 0 {
             d.notes.push(tr!("U 盘和存储卡不提供健康数据，看不出好坏；重要的文件请另外存一份"));
         }
@@ -1383,6 +1390,17 @@ pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
 mod tests {
     /// A stick or a card has no health data: neither the reader's "passed" at 0 °C nor Windows'
     /// "Healthy" makes it healthy. What does say something still counts.
+    #[test]
+    fn a_drive_without_a_letter_is_told() {
+        let p = |l: &str, t: &str| (l.to_string(), t.to_string());
+        let (basic, reserved) = ("{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}", "{E3C9E316-0B5C-4DB8-817D-F92DF00215AE}");
+        // a card in a slot that Windows gives no letter: an MBR partition has no GPT type
+        assert!(letterless(&[p("", "")]) && letterless(&[p("", reserved), p("", basic)]));
+        assert!(!letterless(&[p("G", "")]) && !letterless(&[p("", reserved), p("D", basic)]));
+        // empty, or set up and never partitioned: nothing to look at
+        assert!(!letterless(&[]) && !letterless(&[p("", reserved)]));
+    }
+
     #[test]
     fn a_card_reader_knows_nothing_of_its_card() {
         // smartctl 7.5 -x -d scsi, Anker USB-C hub (Norelsys NS1081) with a 512 GB microSD card
