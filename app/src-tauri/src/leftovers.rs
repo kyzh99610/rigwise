@@ -132,16 +132,17 @@ impl Removed {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Leftover {
     pub id: String,
-    /// folder | file, light (`orphans.rs` only) | shortcut | task | service | driver | key | value
+    /// folder | file, light (`orphans.rs` only) | shortcut | task | service | driver | device (`oldgpu.rs`
+    /// only) | key | value
     pub kind: String,
-    /// how the window groups it: folder | file | light | shortcut | task | service | driver | startup | assoc | com | settings
+    /// how the window groups it: folder | file | light | shortcut | task | service | driver | device | startup | assoc | com | settings
     pub group: String,
-    /// folder or file path, full registry key, task path, service name, a driver's published name (oem43.inf)
-    /// or a lighting part's id
+    /// folder or file path, full registry key, task path, service name, a driver's published name (oem43.inf),
+    /// a lighting part's id or a device's instance ID
     pub path: String,
     pub value: Option<String>,
     /// what it points at (a file in the program's places, a removed ProgID or CLSID), "" for folders;
-    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)", for a lighting part its name
+    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)", for a lighting part or a device its name
     pub target: String,
     pub size: u64,
     pub files: u64,
@@ -169,7 +170,7 @@ pub struct LeftoverSet {
     pub cleaned: usize,
     /// ASUS's leftovers that no uninstall through RigWise is known for (`orphans.rs`): `when` is ""
     pub orphans: Option<orphans::Orphans>,
-    /// an NVIDIA graphics card that was taken out (`oldgpu.rs`): `when` is "" then too
+    /// a graphics card that was taken out (`oldgpu.rs`): `when` is "" then too
     pub old_card: Option<oldgpu::OldCard>,
 }
 
@@ -267,8 +268,8 @@ pub fn forget(key: &str) {
     if key == orphans::KEY {
         return orphans::hide(true);
     }
-    if key == oldgpu::KEY {
-        return oldgpu::hide();
+    if let Some(maker) = oldgpu::Maker::by_key(key) {
+        return oldgpu::hide(maker);
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
@@ -386,12 +387,12 @@ fn roots() -> (Vec<String>, Vec<String>) {
 }
 
 /// In the user's own profile (or its redirected AppData folders).
-fn in_profile(p: &str) -> bool {
+pub(crate) fn in_profile(p: &str) -> bool {
     let p = norm(p);
     ["USERPROFILE", "LOCALAPPDATA", "APPDATA"].iter().map(|v| norm(&util::env(v))).any(|r| r.len() > 3 && under(&p, &r))
 }
 
-fn is_link(p: &Path) -> bool {
+pub(crate) fn is_link(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     fs::symlink_metadata(p).map(|m| m.file_attributes() & 0x400 != 0).unwrap_or(true)
 }
@@ -1484,6 +1485,8 @@ pub(crate) struct Package {
     pub(crate) provider: String,
     /// the folder it was installed from (`OemPath`)
     pub(crate) from: String,
+    /// its device class, lower case with braces (`package_class`); "" when it couldn't be read
+    pub(crate) class: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1531,11 +1534,21 @@ pub(crate) fn packages() -> Vec<Package> {
             let Some(k) = open(&root, &key) else { continue };
             let (inf, from) = (sv(&k, ""), sv(&k, "OemPath"));
             if is_oem_inf(&inf) && !from.trim().is_empty() && !out.iter().any(|p| p.inf.eq_ignore_ascii_case(&inf)) {
-                out.push(Package { inf, name: sv(&k, "InfName"), provider: sv(&k, "Provider"), from, key });
+                let class = k.get_raw_value("Version").map(|v| package_class(&v.bytes)).unwrap_or_default();
+                out.push(Package { inf, name: sv(&k, "InfName"), provider: sv(&k, "Provider"), from, key, class });
             }
         }
     }
     out
+}
+
+/// The class of a package's devices from its `Version` value in the driver database: 48 bytes with the class
+/// GUID at 8, the date at 24 and the version at 32 (all 198 packages of the 13900KS, 2026-12-30).
+fn package_class(v: &[u8]) -> String {
+    let Some(g) = v.get(8..24).filter(|_| v.len() >= 40) else { return String::new() };
+    let (a, b, c) = (u32::from_le_bytes([g[0], g[1], g[2], g[3]]), u16::from_le_bytes([g[4], g[5]]), u16::from_le_bytes([g[6], g[7]]));
+    let rest: String = g[8..].iter().map(|x| format!("{x:02x}")).collect();
+    format!("{{{a:08x}-{b:04x}-{c:04x}-{}-{}}}", &rest[..4], &rest[4..])
 }
 
 /// "@oem43.inf,%voicemod.desc%;Voicemod" → "Voicemod"
@@ -1768,7 +1781,7 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
 /// Every remembered uninstall with what it left behind. Programs with nothing left are dropped from
 /// the record, except within a day of the uninstall (the window says 没有找到残留 then).
 pub fn scan() -> Vec<LeftoverSet> {
-    let others: Vec<LeftoverSet> = old_card_set().into_iter().chain(orphan_set()).collect();
+    let others: Vec<LeftoverSet> = old_card_sets().into_iter().chain(orphan_set()).collect();
     let list = load();
     if list.is_empty() {
         return others;
@@ -1806,19 +1819,34 @@ pub fn scan() -> Vec<LeftoverSet> {
     sets
 }
 
-/// What a graphics card that is no longer in the PC left (`oldgpu.rs`).
-fn old_card_set() -> Option<LeftoverSet> {
-    let set = |items, cleaned, old_card| LeftoverSet { key: oldgpu::KEY.into(), name: tr!("拆下的 NVIDIA 显卡"), when: String::new(), items, cleaned, orphans: None, old_card };
-    let look = oldgpu::look();
-    let cleaned = oldgpu::cleaned_lately();
-    match look {
-        Some(l) if oldgpu::hidden(&l.state.card) => None,
-        Some(l) => {
-            log(&format!("old graphics card: \"{}\" is gone, {} of its programs and {} driver packages left ({})", l.state.card, l.state.programs.len(), l.items.len(), l.state.phase));
-            Some(set(l.items, cleaned, Some(l.state)))
+/// What graphics cards that are no longer in the PC left (`oldgpu.rs`), one set per maker.
+fn old_card_sets() -> Vec<LeftoverSet> {
+    let one = |(maker, look): (oldgpu::Maker, Option<oldgpu::Look>)| {
+        let set = |items, cleaned, old_card| LeftoverSet { key: maker.key().into(), name: old_card_name(maker), when: String::new(), items, cleaned, orphans: None, old_card };
+        let cleaned = oldgpu::cleaned_lately(maker);
+        match look {
+            Some(l) if oldgpu::hidden(maker, &l.state.card) => None,
+            Some(l) => {
+                let n = |kind: &str| l.items.iter().filter(|x| x.kind == kind).count();
+                let (packages, records) = (n("driver"), n("device"));
+                log(&format!(
+                    "old graphics card ({}): \"{}\" is gone, {} of its programs, {packages} driver packages, {records} device records and {} other items left ({})",
+                    l.state.maker,
+                    l.state.card,
+                    l.state.programs.len(),
+                    l.items.len() - packages - records,
+                    l.state.phase
+                ));
+                Some(set(l.items, cleaned, Some(l.state)))
+            }
+            None => (cleaned > 0).then(|| set(vec![], cleaned, None)),
         }
-        None => (cleaned > 0).then(|| set(vec![], cleaned, None)),
-    }
+    };
+    oldgpu::looks().into_iter().filter_map(one).collect()
+}
+
+fn old_card_name(maker: oldgpu::Maker) -> String {
+    tr!("拆下的 {maker} 显卡", maker = maker.name())
 }
 
 /// ASUS's leftovers from before RigWise (`orphans.rs`), unless something else of ASUS's is there.
@@ -1860,10 +1888,40 @@ pub(crate) fn folder_item(path: &Path, on: bool) -> Leftover {
 
 /// Scheduled tasks that run nothing but programs in these folders.
 pub(crate) fn tasks_in(dirs: &[PathBuf]) -> Vec<Leftover> {
+    in_folders(dirs, |f| f.tasks(false))
+}
+
+/// The same, and the services whose program is in these folders.
+pub(crate) fn started_from(dirs: &[PathBuf]) -> Vec<Leftover> {
+    in_folders(dirs, |f| {
+        f.tasks(false);
+        f.services();
+    })
+}
+
+/// A service that is still there runs a program in this folder: it was left unticked, or it is running and
+/// couldn't be deleted.
+fn serves(folder: &str) -> bool {
+    let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let going = |s: &str| open(&root, &format!(r"SYSTEM\CurrentControlSet\Services\{s}")).is_none_or(|k| k.get_value::<u32, _>("DeleteFlag").is_ok_and(|v| v == 1));
+    in_folders(&[PathBuf::from(folder)], |f| f.services()).iter().any(|s| !going(&s.path))
+}
+
+fn in_folders(dirs: &[PathBuf], look: impl Fn(&mut Finder)) -> Vec<Leftover> {
     let places: Vec<Place> = dirs.iter().map(|d| d.to_string_lossy().to_string()).map(|shown| Place { norm: norm(&shown), shown, own: true, std: true }).collect();
     let mut f = Finder { places: &places, out: Vec::new(), progids: HashMap::new(), clsids: HashMap::new() };
-    f.tasks(false);
+    look(&mut f);
     f.out
+}
+
+/// The names of the keys in one key ("HKEY_…\SOFTWARE\NVIDIA Corporation"), and "" when it has values of its own.
+pub(crate) fn key_names(full: &str) -> Vec<String> {
+    let Some(k) = registry::split_key(full).and_then(|(hive, sub)| open(&RegKey::predef(hive), &sub)) else { return vec![] };
+    let mut names = subkeys(&k);
+    if !util::key_values(&k).is_empty() {
+        names.push(String::new());
+    }
+    names
 }
 
 // ------------------------------------------------------------------ removing
@@ -2114,7 +2172,8 @@ fn remove_service(name: &str) -> Result<(), String> {
 enum Gone {
     Recycled,
     BackedUp,
-    /// for good (a driver, a lighting part): installing the program again brings it back
+    /// for good (a driver, a lighting part, a device's record): installing the program or the card again
+    /// brings it back
     Deleted,
 }
 
@@ -2130,16 +2189,18 @@ struct TaskBackup {
 /// anything changes (None), so the window can ask whether to go on without one.
 pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn FnMut() -> bool) -> Result<Option<CleanResult>, String> {
     let orphan = key == orphans::KEY;
-    let card = key == oldgpu::KEY;
-    let r = if orphan || card {
-        Removed { name: if card { tr!("拆下的 NVIDIA 显卡") } else { tr!("华硕 Armoury Crate") }, scope: "machine".into(), ..Default::default() }
+    let card = oldgpu::Maker::by_key(key);
+    let r = if orphan || card.is_some() {
+        Removed { name: card.map(old_card_name).unwrap_or_else(|| tr!("华硕 Armoury Crate")), scope: "machine".into(), ..Default::default() }
     } else {
         load().into_iter().find(|r| r.key() == key).ok_or_else(|| tr!("找不到这个软件的记录了，请重新扫描"))?
     };
     let look = || match () {
         _ if orphan => orphans::look().map(|l| l.items).unwrap_or_default(),
-        _ if card => oldgpu::look().map(|l| l.items).unwrap_or_default(),
-        _ => find(&r, &installed_now()),
+        _ => match card {
+            Some(maker) => oldgpu::look(maker).map(|l| l.items).unwrap_or_default(),
+            None => find(&r, &installed_now()),
+        },
     };
     // looked for again right before anything goes: only what is still found counts
     let now = look();
@@ -2153,9 +2214,12 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         res.messages.push(tr!("{n} 项扫描之后已经不在了（或者情况变了），没有改动", n = gone));
     }
     let needs_backup = chosen.iter().any(|x| matches!(x.kind.as_str(), "key" | "value" | "task" | "service"));
-    if (needs_backup || chosen.iter().any(|x| matches!(x.kind.as_str(), "driver" | "light"))) && !restore_point() {
+    if (needs_backup || chosen.iter().any(|x| matches!(x.kind.as_str(), "driver" | "light" | "device"))) && !restore_point() {
         return Ok(None);
     }
+    // a graphics card in a Thunderbolt box may have come back while the restore point was made: then its
+    // folders and settings stay (its drivers and records are checked one by one)
+    let card_out = card.is_none_or(|maker| chosen.iter().all(|x| matches!(x.kind.as_str(), "driver" | "device")) || oldgpu::still_out(maker));
     let dir = if needs_backup { Some(registry::new_backup_dir()?) } else { None };
     let mut done_rows: Vec<RegIssue> = Vec::new();
     let mut tasks: Vec<TaskBackup> = Vec::new();
@@ -2166,7 +2230,8 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
     let order = |x: &&Leftover| match x.kind.as_str() {
         "task" => 0,
         "driver" => 1,
-        "service" => 2,
+        // after the packages, whose own devices' records go with them
+        "service" | "device" => 2,
         "value" => 3,
         "key" => 4,
         "shortcut" => 5,
@@ -2180,7 +2245,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         let what = match &x.value {
             Some(v) => format!("{} → {v}", x.path),
             None if x.kind == "driver" => format!("{} · {}", x.target, x.path),
-            None if x.kind == "light" => x.target.clone(),
+            None if matches!(x.kind.as_str(), "light" | "device") => x.target.clone(),
             None => x.path.clone(),
         };
         let row = |cat: &str| RegIssue {
@@ -2194,6 +2259,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             file: String::new(),
         };
         let outcome: Result<Gone, String> = match x.kind.as_str() {
+            kind if !card_out && !matches!(kind, "driver" | "device") => Err(tr!("显卡可能又装回来了，没有动它")),
             "key" | "value" => {
                 let d = dir.as_ref().expect("backup folder");
                 let file = d.join(format!("{:04}_leftover.reg", n + 1));
@@ -2258,7 +2324,15 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 }
             }
             "driver" => {
-                let (reboot, done) = if card { oldgpu::remove(&x.path) } else { remove_driver(&x.path) };
+                let (reboot, done) = card.map(|maker| oldgpu::remove(maker, &x.path)).unwrap_or_else(|| remove_driver(&x.path));
+                if reboot {
+                    res.reboot = true;
+                    crate::system::mark_reboot_needed(&what);
+                }
+                done.map(|_| Gone::Deleted)
+            }
+            "device" => {
+                let (reboot, done) = card.map(|maker| oldgpu::remove_record(maker, &x.path)).unwrap_or_else(|| (false, Err(tr!("未知的操作"))));
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);
@@ -2273,7 +2347,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 }
                 done.map(|_| Gone::Deleted)
             }
-            _ if orphan && orphans::serves(&x.path) => Err(tr!("它的服务还在，没有动它")),
+            _ if (orphan && orphans::serves(&x.path)) || (card.is_some() && serves(&x.path)) => Err(tr!("它的服务还在，没有动它")),
             _ => recycle(&x.path).map(|_| Gone::Recycled),
         };
         match outcome {
@@ -2315,11 +2389,11 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         orphans::drop_empty_folders();
         orphans::note_cleaned(res.done);
     }
-    if card && res.done > 0 {
-        oldgpu::note_cleaned(res.done);
+    if let Some(maker) = card.filter(|_| res.done > 0) {
+        oldgpu::note_cleaned(maker, res.done);
     }
     res.left = look().len();
-    if res.done > 0 && !orphan && !card {
+    if res.done > 0 && !orphan && card.is_none() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = load();
         if let Some(x) = list.iter_mut().find(|x| x.key() == key) {
@@ -3155,11 +3229,28 @@ mod tests {
     }
 
     fn package(inf: &str, name: &str, provider: &str, from: &str) -> Package {
-        Package { inf: inf.into(), key: format!("{name}_amd64_0123456789abcdef"), name: name.into(), provider: provider.into(), from: from.into() }
+        Package { inf: inf.into(), key: format!("{name}_amd64_00112233445566aa"), name: name.into(), provider: provider.into(), from: from.into(), ..Default::default() }
     }
 
     fn used_by(ids: &[(&str, &str)]) -> DriverUse {
         DriverUse { devices: ids.iter().map(|(i, n)| Device { id: i.to_string(), name: n.to_string() }).collect(), ..Default::default() }
+    }
+
+    /// Reads this PC's services: Windows' own folder has many, a made-up one none.
+    #[test]
+    fn a_folder_with_a_service_is_told() {
+        assert!(serves(&format!(r"{}\System32", util::windir())));
+        assert!(!serves(r"C:\RigWiseTest\nothing here"));
+    }
+
+    /// The value as the 13900KS's driver database has it for its NVIDIA display driver (class, date, version).
+    #[test]
+    fn a_packages_class_is_read() {
+        let mut v = vec![0u8; 48];
+        v[8..24].copy_from_slice(&[0x68, 0xe9, 0x36, 0x4d, 0x25, 0xe3, 0xce, 0x11, 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18]);
+        assert_eq!(package_class(&v), "{4d36e968-e325-11ce-bfc1-08002be10318}");
+        assert_eq!(package_class(&v[..20]), "");
+        assert_eq!(package_class(&[]), "");
     }
 
     /// Which drivers may go with a program: Voicemod's virtual sound card may, and nothing a real

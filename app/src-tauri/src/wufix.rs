@@ -15,6 +15,7 @@ use windows::core::Interface;
 use windows::Win32::System::UpdateAgent::*;
 
 use crate::apps::ItemResult;
+use crate::defender;
 use crate::drivers;
 use crate::progress::Reporter;
 use crate::repair;
@@ -60,6 +61,8 @@ pub struct Failing {
     /// Windows' servicing stack took the package after the failure and only waits for a restart to
     /// finish it (Setup log, `cbs_after`): nothing to repair, restart the PC
     pub restart_pending: bool,
+    /// Defender's definitions, which Windows updates by itself several times a day
+    pub definitions: bool,
     /// a driver, not an update of Windows
     pub driver: bool,
     /// a driver whose install can ask for a restart: Settings may say "Restart required" for it although
@@ -154,10 +157,78 @@ fn name_devices(failing: &mut [Failing]) {
     }
 }
 
+/// Microsoft's number for Defender's definitions, the same for every version and in every language.
+pub const DEFINITIONS_KB: &str = "KB2267602";
+
+/// How far apart Windows Update and Defender may date the same failure. They agree to the second about an
+/// update that went in (13900KS, 2026-12-30).
+const SAME_FAILURE_SECS: i64 = 600;
+
+/// What Defender's notes say about a definition update that failed at `when`.
+#[derive(Debug, PartialEq)]
+enum Defs {
+    /// its definitions were updated after that, at this time (Unix seconds)
+    Updated(i64),
+    /// why it failed
+    Failed(u32, String),
+    Unknown,
+}
+
+fn definitions_after(notes: &[defender::DefinitionNote], when: i64) -> Defs {
+    if let Some(at) = notes.iter().filter(|n| n.failed.is_none() && n.at > when).map(|n| n.at).max() {
+        return Defs::Updated(at);
+    }
+    let away = |at: i64| (at - when).abs();
+    let failures = notes.iter().filter_map(|n| Some((n.at, n.failed.as_ref()?)));
+    match failures.filter(|(at, _)| away(*at) <= SAME_FAILURE_SECS).min_by_key(|(at, _)| away(*at)) {
+        Some((_, (code, said))) => Defs::Failed(*code, said.clone()),
+        None => Defs::Unknown,
+    }
+}
+
+/// A failed update of Defender's definitions, with the reason from Defender's own log: Windows Update only
+/// knows that the installer failed (7700X, 2026-12-30: 0x80070643 there, 0x80070241 in Defender's log).
+/// One that Defender has made up for since, wherever it got the definitions from, is over.
+fn name_definitions(failing: &mut Vec<Failing>) {
+    let Some(first) = failing.iter().filter(|f| f.definitions).map(|f| f.when).min() else { return };
+    let notes = defender::definition_notes(first - SAME_FAILURE_SECS);
+    failing.retain_mut(|f| {
+        if !f.definitions {
+            return true;
+        }
+        let noted = match notes.as_ref().map(|n| definitions_after(n, f.when)) {
+            Ok(Defs::Updated(at)) => {
+                log(&format!("Windows Update: Defender's definitions failed at {} ({}), but were updated {} s later", f.date, f.explain.code, at - f.when));
+                return false;
+            }
+            Ok(Defs::Failed(code, said)) => Ok(Some((code, said))),
+            Ok(Defs::Unknown) => Ok(None),
+            Err(e) => Err(e.clone()),
+        };
+        f.explain = wuerr::for_definitions(std::mem::take(&mut f.explain), noted);
+        true
+    });
+}
+
+/// Why Defender's definitions, installed since `start` (Unix seconds) and refused by Windows Update with
+/// `code`, didn't go in. Defender may write it down a moment after Windows Update has answered.
+pub fn definitions_reason(code: u32, start: i64) -> String {
+    let mut noted = Ok(None);
+    for wait in [0, 1, 2] {
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        noted = defender::definition_notes(start).map(|n| n.into_iter().filter_map(|n| Some((n.at, n.failed?))).max_by_key(|x| x.0).map(|x| x.1));
+        if !matches!(noted, Ok(None)) {
+            break;
+        }
+    }
+    wuerr::for_definitions(wuerr::explain(code), noted).meaning
+}
+
 /// The history as the Windows Update page shows it.
 pub fn page_history() -> WuHistory {
     let mut h = history();
     name_devices(&mut h.failing);
+    name_definitions(&mut h.failing);
     h
 }
 
@@ -332,6 +403,7 @@ pub fn history() -> WuHistory {
             explain: ex,
             store_app: is_store_app(&it.title),
             restart_pending: false,
+            definitions: it.kb == DEFINITIONS_KB,
             driver: false,
             may_restart: false,
             device: None,
@@ -1605,6 +1677,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defenders_notes_about_a_failed_definition_update() {
+        let ok = |at| defender::DefinitionNote { at, failed: None };
+        let bad = |at, code| defender::DefinitionNote { at, failed: Some((code, "SAID".into())) };
+        let failed = |code| Defs::Failed(code, "SAID".into());
+        assert_eq!(definitions_after(&[], 1000), Defs::Unknown);
+        // the one nearest to Windows Update's own time, before or after it, and none of another day
+        assert_eq!(definitions_after(&[ok(10), bad(998, 0x80070241), bad(1060, 0x80072EE7)], 1000), failed(0x80070241));
+        assert_eq!(definitions_after(&[bad(1003, 0x80070241)], 1000), failed(0x80070241));
+        assert_eq!(definitions_after(&[bad(1000 + 2 * SAME_FAILURE_SECS, 0x80072EE7)], 1000), Defs::Unknown);
+        // updated since, also long after: over. Not by an update before it
+        assert_eq!(definitions_after(&[bad(1000, 0x80070241), ok(9000), ok(5000)], 1000), Defs::Updated(9000));
+        assert_eq!(definitions_after(&[ok(999), bad(1004, 0x80070241)], 1000), failed(0x80070241));
+    }
+
+    #[test]
     fn a_net_update_in_two_files_gets_both() {
         let f = |v: &[&str]| v.iter().map(|n| PathBuf::from(format!("C:\\d\\{n}"))).collect::<Vec<_>>();
         let net = f(&["windows10.0-kb5044020-x64-ndp48_1a.msu", "windows10.0-kb5044029-x64-ndp481_2b.msu"]);
@@ -1781,6 +1868,13 @@ mod tests {
         let t = std::time::Instant::now();
         name_devices(&mut h.failing);
         println!("devices of failed drivers: {} ms", t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        let notes = defender::definition_notes(chrono::Utc::now().timestamp() - 60 * 86400);
+        println!("Defender's notes about its definitions: {:?}, {} ms", notes.as_ref().map(|n| n.len()), t.elapsed().as_millis());
+        for n in notes.iter().flatten().filter(|n| n.failed.is_some()) {
+            println!("   {} {:X?}", chrono::DateTime::from_timestamp(n.at, 0).unwrap(), n.failed);
+        }
+        name_definitions(&mut h.failing);
         for f in &h.failing {
             println!("failing: {} | {} | {} | store {} | restart_pending {} | driver {} may restart {} {:?}", f.title, f.date, f.explain.code, f.store_app, f.restart_pending, f.driver, f.may_restart, f.device);
             println!("   {} | {} | {:?}", f.explain.meaning, f.explain.fix, f.explain.steps);

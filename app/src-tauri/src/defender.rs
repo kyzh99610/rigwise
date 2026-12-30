@@ -672,6 +672,33 @@ fn read_events(args: &[&str]) -> Result<Vec<Event>, String> {
     Ok(events_in(&o.stdout))
 }
 
+/// What Defender wrote down about its definitions: that they were updated (event 2000), or why not (2001).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefinitionNote {
+    /// Unix seconds, UTC
+    pub at: i64,
+    /// the code and Defender's own words for it (in Windows' language); None = updated
+    pub failed: Option<(u32, String)>,
+}
+
+/// Defender's notes about its definitions since `since` (Unix seconds, UTC).
+pub fn definition_notes(since: i64) -> Result<Vec<DefinitionNote>, String> {
+    let from = chrono::DateTime::from_timestamp(since, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S.000Z");
+    let q = format!("/q:*[System[(EventID=2000 or EventID=2001) and TimeCreated[@SystemTime>='{from}']]]");
+    Ok(read_events(&[&q, "/rd:true", "/c:2000"])?.iter().filter_map(definition_note).collect())
+}
+
+fn definition_note(e: &Event) -> Option<DefinitionNote> {
+    let failed = match e.id {
+        // 1 = against viruses; the others (spyware, network) come with it. Microsoft renamed "signature" to
+        // "security intelligence"; an event with the old field names wasn't seen on any PC here
+        2000 if matches!((e.get("Security intelligence Type Index"), e.get("Signature Type Index")), ("1", _) | ("", "1" | "")) => None,
+        2001 => Some((crate::parse_code(e.get("Error Code")).filter(|c| *c != 0)?, e.get("Error Description").trim().to_string())),
+        _ => return None,
+    };
+    Some(DefinitionNote { at: e.ms / 1000, failed })
+}
+
 /// The newest record in Defender's log (0 = empty): what comes after it belongs to what we do now.
 fn newest_record() -> Result<u64, String> {
     Ok(read_events(&["/rd:true", "/c:1"])?.first().map(|e| e.record).unwrap_or(0))
@@ -1911,6 +1938,23 @@ mod tests {
         scheduled[0].data.push(("Scan Trigger Index".into(), "55".into()));
         assert_eq!(end_of_scan(&scheduled, "1").0, End::Missing);
         assert!(events_in("").is_empty());
+        // its notes about the definitions: 2000 as on the 13900KS, 2001 as on the 7700X (both 2026-12-30). "Current"
+        // is the version that didn't go in there, "Previous" the one in use
+        let note = |id: u32, data: &str| {
+            let xml = format!("<Event xmlns='x'><System><EventID>{id}</EventID><TimeCreated SystemTime='2026-12-30T08:14:35.5Z'/><EventRecordID>9</EventRecordID></System><EventData>{data}</EventData></Event>");
+            events_in(&xml).first().and_then(definition_note).map(|n| (n.at - 1_798_618_475, n.failed))
+        };
+        assert_eq!(note(2000, "<Data Name='Security intelligence Type Index'>1</Data>"), Some((0, None)));
+        assert_eq!(note(2000, "<Data Name='Security intelligence Type Index'>2</Data>"), None);
+        assert_eq!(note(2000, "<Data Name='Signature Type Index'>2</Data>"), None);
+        let failed = "<Data Name='Current security intelligence Version'>1.469.44.0</Data><Data Name='Previous security intelligence Version'>1.469.41.0</Data>\
+            <Data Name='Update Source Index'>1</Data><Data Name='Update Source'>User</Data><Data Name='Unused'></Data><Data Name='Security intelligence Type Index'>1</Data>\
+            <Data Name='Security intelligence Type'>AntiVirus</Data><Data Name='Update Type Index'>2</Data><Data Name='Error Code'>0x80070241</Data>\
+            <Data Name='Error Description'>A &amp; B </Data><Data Name='Update State Index'>3</Data><Data Name='Update State'>Install</Data><Data Name='Source Path'></Data>";
+        assert_eq!(note(2001, failed), Some((0, Some((0x80070241, "A & B".into())))));
+        assert_eq!(note(2001, "<Data Name='Error Code'>0x00000000</Data>"), None);
+        assert_eq!(note(2001, "<Data Name='Error Code'></Data>"), None);
+        assert_eq!(note(1000, ""), None);
     }
 
     fn event(id: u32, data: &[(&str, &str)]) -> Event {

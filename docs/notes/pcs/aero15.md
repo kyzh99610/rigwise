@@ -58,3 +58,9 @@ One of the PCs RigWise was checked on. Moved here from CLAUDE.md; how the module
 - A hidden debug window gets no "sensors" events, and with a battery the background samples leave NVML out.
   Switching the CSV recording on (`sensors_log`) gives full samples, and `sensors_latest` sent to the page as a "sensors" event draws them.
 - RigWise 0.8.30 updated itself to 0.8.36 through 重启并更新 (2026-12-25): signature, SHA-256 and Defender passed, 5 s from the click to the new start, still elevated, all 21 settings as before.
+
+## Old-card test (2026-12-30, read-only, `live_old_gpu_as_if`, 6fa3839)
+
+- The RTX 3080 Laptop runs on nvgbi.inf 32.0.16.2147, the UHD Graphics on Intel's iigd_dch.inf 32.0.101.7095, neither with an extension.
+- Nothing of Intel's or GIGABYTE's was listed; GIGABYTE's ControlCenter.exe has nvapi64 and nvml.dll loaded from NVIDIA's package, which NVIDIA's own uninstaller takes away too.
+- NVIDIA's folders outside the driver store came to about 10 GB, 5 GB of them in `ProgramData\NVIDIA Corporation\NVIDIA App`.

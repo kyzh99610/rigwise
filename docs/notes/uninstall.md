@@ -265,9 +265,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## A graphics card that was taken out (oldgpu.rs, 2026-12-26)
 
-- A card of its own under 卸载残留 for what DDU is used for after a change of card: NVIDIA's driver, app and driver packages with no NVIDIA card left in the PC.
+- A card of its own under 卸载残留 for what DDU is used for after a change of card: the maker's driver, app and driver packages with no card of theirs left in the PC, for NVIDIA since 2026-12-26, for AMD and Intel since 2026-12-30.
   The maintainer asked for it on 2026-12-25; the other exception to "only programs uninstalled through RigWise" is `orphans.rs`.
-- It shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup or packages of its graphics driver are there; never on a laptop, where the chip may only be switched off, and never without a device list.
+- For NVIDIA it shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup, packages of its graphics driver, records of the card's devices or its driver's folders are there; never on a laptop, where the chip may only be switched off, and never without a device list.
   Nor when no display device in the list is present, or the list of programs is empty: `KnownDevice.present` is false when Windows doesn't give it, and a card in use would look gone (the lead's review, 2026-12-26).
   Right before a record is removed, `system::is_there` asks the device tree as well (CM_Locate_DevNodeW finds only devices that are there), because `pnputil /remove-device` would take a card in use too; one hit and the whole package stays.
   A card in a Thunderbolt box or switched off in the BIOS looks the same as one that was taken out, so the card says not to clean up then.
@@ -275,8 +275,63 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   CUDA, Broadcast and other parts aren't named: they are the user's choice.
 - Step 2: the packages NVIDIA left in the driver store, through `leftovers::clean` after a restore point: the records of the absent devices go first, then `pnputil /delete-driver` without /uninstall and /force, so Windows refuses a package in use.
   Only third-party packages (oem*.inf) by NVIDIA with the names in `oldgpu::ours`; Windows' own nvmedisk, nvstor, nvraid and nvdimm are never listed, nor are NVIDIA packages with other names.
-- 不用了 is remembered for that card's name (`old-gpu.json` in `util::private_dir()`), so another card taken out later is mentioned again.
+- Step 2 also lists the records of the card's own absent devices (`oldgpu::records`; the maintainer's decision, 2026-12-30), also when no package is left: the display device, what sits beside it on the PCI bus with the same SUBSYS number (sound, USB-C) and its HDAUDIO sound device.
+  They are ticked by default, go after the packages with the sound device first (`pnputil /remove-device`), and a record that went with its package counts as done.
+  Right before each one the device list is read again and `system::is_there` asked (`record_goes`): with any device of NVIDIA's present, on a laptop or without a device list nothing goes.
+  Audio endpoints (SWD\MMDEVAPI) stay, because they run on Windows' own driver, name no NVIDIA ID and give Windows Update nothing to go by; so do records of NVIDIA's old mainboard chips, whose SUBSYS number is another one.
+  No backup: Windows writes new records when a card is put in.
+  Not tried on a real card yet (2026-12-30): the unit tests use the 7700X's records, whose session had removed the real ones by hand with the same command.
+- 不用了 is remembered for that card's name (`old-gpu.json`, `old-gpu-amd.json`, `old-gpu-intel.json` in `util::private_dir()`), so another card taken out later is mentioned again.
 - Between the two steps Windows reports NVIDIA's virtual sound card (`ROOT\UNNAMED_DEVICE\0000`, hardware ID `USB\VID_0955&PID_9000`, nvvad.inf) with code 32: NVIDIA's uninstaller switches its service off and leaves the device.
   While the card shows here, the device lists say to clean it up here instead of looking for a driver (`oldgpu::left_behind`); the package's removal takes the device along.
-- Not covered: AMD's and Intel's old drivers, and the record of the card's sound controller, which runs on Windows' own driver and does no harm.
+- AMD and Intel (2026-12-30; the maintainer's decision): their processors have graphics of their own on the same driver, which decides everything (`oldgpu::out`, `shared`).
+  The 8700G shows it: its RX 9070 XT and the processor's 780M run on one package (u0206916.inf), and AMD Software, services, tasks and shader caches are shared too.
+  While Windows knows graphics in the processor, present or switched off in the BIOS, the maker's software stays, and only what is the card's alone is listed: its records, and a driver package that they name and nothing else does (`own_packages`; asked for by the maintainer the same day).
+  The 5980HX has such a pair (6fa3839, 2026-12-30, `live_old_gpu_as_if`): listed were u0206915.inf, amdwin-u0206915.inf and the records of the RX 6800M, its sound (DEV_AB28), 1479 and 1478, and nothing of the processor's.
+  An old chip and a new card get different driver packages (u0420529 and u0206916 were both on the 8700G once), a newer pair shares one; `users` looks at drivers and extensions of every device Windows knows, also ones that are off.
+  AMD's support package goes with the display driver of the same number (`amdwin-u0206916.inf`); OpenCL, sound and the others stay then, because nothing tells whose they are.
+  Which is which tells the chip in `gpudb` ("Navi …", "DG2", "Battlemage …" are cards), for older ones the name (`oldgpu::kind`): "RX 580" is a card, "RX Vega 11 Graphics" a processor's.
+  With a chip that neither tells (R9, Vega 56, Radeon VII, an old card on Microsoft's basic driver), in the PC or remembered, nothing of that maker's is listed: such a card in use must not pass for the processor's graphics (review, 2026-12-30).
+  A card whose driver was removed before it was taken out is remembered as "Microsoft Basic Display Adapter"; it is named from the chip list (`card_name`).
+  Without a record of the card, the maker's display driver package has to be there: AMD's and Intel's software also comes with a processor or a board.
+- AMD's step 1 is "AMD Software" (entry `AMD Catalyst Install Manager`), Intel's "Intel® Graphics Software" and then "Intel(R) Graphics Software & Drivers".
+  Never listed: AMD's chipset software, AMD Install Manager (it updates the chipset package too), Ryzen Master, ROCm / HIP SDK, RyzenAI, Intel's DSA.
+- AMD names its display package after each release, so its device class tells (`leftovers::package_class`, from the driver database's `Version` value); the other packages go by the names seen on the 7700X and the 8700G.
+  The class also covers a package that is left while no record leads to it.
+- A Radeon's own PCIe switch (DEV_1478, DEV_1479) and its sound controller (DEV_AB40 on the RX 9070 XT) carry AMD's SUBSYS number, not the card's, so they are known by their device numbers.
+- A PC maker may give the whole PC one SUBSYS number: on the 5980HX (ASUS, 2026-12-30) the RX 6800M, its sound, the graphics in the processor, that one's sound (DEV_1637) and AMD's chipset devices all carry the same.
+  Up to 118266e the processor's sound controller could have been listed there, with the package both sound controllers use, once its graphics were off too (never released).
+  For AMD and Intel the number now counts only while no device that is in and no graphics in a processor have it (`records`, test `one_number_for_the_whole_pc`).
+- The two graphics chips of that laptop have a driver package each (u0206915 for the card, u0206598 for the processor's) and share the extension amdwddme.inf and the sound bus driver amdafd.inf: only the card's own is listed, with AMD's support package of the same number.
+- What NVIDIA's uninstallers leave (`oldgpu::rest`; 2026-12-30): folders, keys, tasks and services by known names only (`PARTS`, `KEYS`), collected on the 13900KS with the card in and compared with the 7700X two days after the uninstall.
+  There were left: 775 MB of NGX files and logs in `ProgramData\NVIDIA`, `Drs`, `DisplayDriverRAS`, `GameSessionTelemetry` and `NvVAD` in `ProgramData\NVIDIA Corporation`, 88 MB of `NVIDIA Overlay` in the user's folder and the keys `Global`, `NvContainer`, `NVDisplay.Container`, `Uxd`, `Ansel` and `NVControlPanel2`; no task and no service that starts with Windows.
+  PhysX and FrameView were still installed there, and both uninstall through `NVIDIA Corporation\Installer2`: while one of them is, that folder, theirs and their keys stay (`Level::Kept`).
+  With any other program of NVIDIA's (Broadcast, CUDA, GeForce NOW) or a part nobody knows, only the shader caches are listed (`Level::Other`).
+  A folder goes whole only when every name in it is known; an unknown one stays, and the folder with it.
+  Folders go to the Recycle Bin, keys, tasks and services are backed up first, and `still_out` asks once more for the card after the restore point.
+  A folder whose service is still there (running, or left unticked) stays.
+  Games bring `GfnRuntimeSdk` or PhysX to PCs that never had a card of NVIDIA's, so those folders and lone registry keys make no card appear (`tells`).
+- For AMD and Intel only the shader caches are listed: `Program Files\AMD` and `SOFTWARE\AMD` also hold chipset tools, Ryzen Master and the owner's ROCm (8700G).
+- Not covered: the service entry `NVHDA` (disabled, its file in System32\drivers stays with it; 7700X), the Store app NVIDIA Control Panel, which the uninstall page lists, and AMD's and Intel's folders.
+- Packages and records are the card's when `look` lists them; right before each one goes only what would make that wrong is asked again (`still_free`, `record_goes`).
+  Up to a1e6afb it was asked again whose they are, and the clean-up would have stopped half way: the display driver's package takes the card's own record along, and without that the sound controller's record no longer counted as the card's (found by reading, 2026-12-30; never released; test `nothing_stops_half_way`).
+- `live_old_gpu_as_if` shows what would be listed if this PC's card were taken out, on a laptop too, and changes nothing.
+  Out goes everything that sits on the card's slot in the device tree; its second pass drops the uninstallers' own entries, so the folders and settings show too.
+  On the i7-11800H (AERO 15, 118266e, 2026-12-30) nothing of the UHD Graphics' (iigd_dch.inf) and nothing of GIGABYTE's was listed for the RTX 3080 Laptop; nvpcf.inf stays there, because its device ACPI\NVDA0820 belongs to the mainboard.
+  With the uninstallers' entries dropped as well (6fa3839), its folders, keys, two tasks and the service matched a list made there by hand, and no other program had a file open in them.
+  FrameView, which stays, names the listed key `NvContainer\MessageBus`, whose paths all point into folders that go; not tried whether it misses it.
+- `Drs` holds the driver's 3D settings per program, which somebody who puts an NVIDIA card back in would miss, so the page says so.
+- If the uninstallers leave the entry `_NVPCF` behind, only the shader caches are listed (`Level::Other`).
+- NVIDIA's display driver has another INF name for each PC maker (nvgbi.inf on the AERO 15), so its device class tells too (`ours`).
+- Four folders of older drivers in that laptop's driver store hold nothing but `nvcubins.bin` (319 MB together); RigWise never deletes inside the driver store.
+  On the 8700G (118266e, 2026-12-30) it listed the RX 9070 XT's four records (DEV_7550, DEV_AB40, 1479, 1478) and no driver package, because the 780M uses the same one.
+- The switch's extension `amdpcibridgeextension.inf` is never listed: on the 8700G it names only 1478 and 1479 and came with graphics drivers, so it is the card's, but one PC doesn't prove that for all.
+- Not tried on a real card that was taken out: AMD, Intel, and NVIDIA's folders (2026-12-30); the unit tests use the lists of the 7700X and the 8700G.
+- Why the records go too, found on the 7700X (2026-12-30): with them left, the driver packages came back.
+  Step 2 removed five of them on 2026-12-28 at 13:40; at 19:39 that day Windows Update put NVIDIA's 610.88 in again for the card that isn't there (PCI\VEN_10DE&DEV_2805), four packages.
+  Four records of the card were still there, none of them present: the display device and its HDAUDIO sound device, which name oem83.inf and oem84.inf (both gone; NVIDIA's own uninstaller runs before step 2), and the sound controller DEV_22BD and an audio endpoint, both on Windows' own drivers.
+  Up to 0.9.11 step 2 found a record only through a package that is left (`leftovers::driver_use`), so it missed them; after the reinstall the two still named the old packages, not the new oem3.inf and oem8.inf.
+  setupapi.dev.log shows that Windows Update went by these records: "Device is not present so driver cannot be updated" for both, then it imported nv_dispig.inf with nvhda, nvpcf and nvppc all the same and marked both records for reinstall.
+  On 2026-12-30 the owner cleaned the four packages again and had that PC's session remove the records, the children first (endpoint, HDAUDIO, DEV_22BD, DEV_2805; `pnputil /remove-device`, exit 0 each, after CM_Locate_DevNodeW had said that none is there); no record and no package of NVIDIA's was left and no other device had a problem.
+  Whether Windows Update leaves it at that has to show over the next days.
 - `live_old_gpu` prints what it finds.
