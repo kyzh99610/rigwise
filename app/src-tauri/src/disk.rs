@@ -61,6 +61,9 @@ pub struct Disk {
     /// a USB stick, or a card in a reader (Win32_DiskDrive.Capabilities 7: supports removable media)
     #[serde(skip)]
     pub removable: bool,
+    /// an NVMe drive or RAID volume on Intel's storage driver, which isn't asked for health data (`left_alone`)
+    #[serde(skip)]
+    pub alone: bool,
     /// good / warn / bad / unknown / none (a stick or a card, which has no health data to read)
     pub health: String,
     pub health_text: String,
@@ -170,7 +173,13 @@ fn only_the_reader(d: &Disk, v: &Value) -> bool {
 /// with a defective 2 TB card sometimes didn't answer for 60 s, and until then neither of the reader's
 /// two cards did (13900KS, 2026-12-24). A stick with an SSD inside is listed as "sat".
 fn nothing_to_ask(d: &Disk, smartctl_type: &str) -> bool {
-    d.removable && smartctl_type == "scsi"
+    d.alone || d.removable && smartctl_type == "scsi"
+}
+
+/// What `smartctl --scan-open` would list, without the disks that must be left alone and without a
+/// type: smartctl then finds the type of the one disk it is given.
+fn named_to_smartctl(disks: &[Disk]) -> Vec<Value> {
+    disks.iter().filter(|d| d.index >= 0 && !d.alone && !d.removable).map(|d| serde_json::json!({ "name": format!("/dev/pd{}", d.index), "type": "" })).collect()
 }
 
 /// The firmware revision to show and to check against known defects: the drive's own (NVMe
@@ -238,6 +247,10 @@ fn match_disk(disks: &[Disk], filled: &[usize], idx: Option<i64>, v: &Value) -> 
 
 /// "/dev/sdb" -> 1 (Windows disk number)
 fn dev_index(name: &str) -> Option<i64> {
+    // as `named_to_smartctl` names them
+    if let Some(n) = name.strip_prefix("/dev/pd") {
+        return n.parse().ok();
+    }
     let s = name.strip_prefix("/dev/sd")?;
     if s.is_empty() || !s.chars().all(|c| c.is_ascii_lowercase()) {
         return None;
@@ -667,17 +680,19 @@ fn fill_tool_app(t: &mut Tool, installed: &[crate::apps::InstalledApp]) {
 
 fn windows_disks() -> Result<Vec<Disk>, String> {
     // no counters from removable drives: they give none, and asking a card reader for them took 30 s
-    // twice in 16 times (`nothing_to_ask`)
+    // twice in 16 times (`nothing_to_ask`); and none from a drive on Intel's storage driver
+    let alone = disks_left_alone();
+    let alone_text = alone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     let script = r#"
 $d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
 $p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
 $w=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Select-Object Index,PNPDeviceID,Capabilities)
-$c7=@($w | Where-Object { $_.Capabilities -contains 7 } | ForEach-Object { "$($_.Index)" })
+$c7=@($w | Where-Object { $_.Capabilities -contains 7 } | ForEach-Object { "$($_.Index)" }) + @("$env:KU_ARG0" -split ',')
 $r=@()
 try { $r=@(Get-PhysicalDisk | Where-Object { $c7 -notcontains $_.DeviceId } | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
 ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w}) -Depth 4 -Compress
 "#;
-    let o = util::powershell(script, &[], Duration::from_secs(60))?;
+    let o = util::powershell(script, &[&alone_text], Duration::from_secs(60))?;
     let Ok(v) = serde_json::from_str::<Value>(o.stdout.trim()) else {
         log(&tr!("读取硬盘列表失败：{e}", e = o.stderr.trim()));
         return Err(if o.timed_out { tr!("Windows 一分钟内没有给出硬盘列表") } else { o.stderr.trim().chars().take(300).collect() });
@@ -705,6 +720,7 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
             },
             media: if media == "SSD" || media == "HDD" { media } else { String::new() },
             usb: bus == "USB",
+            alone: alone.contains(&id),
             source: "Windows".into(),
             ..Default::default()
         };
@@ -808,9 +824,9 @@ pub(crate) fn inside_enclosure(index: u32) -> String {
 
 // ------------------------------------------------------------------ native NVMe (no smartctl, no admin)
 
-fn open_drive(index: i64) -> Option<windows::Win32::Foundation::HANDLE> {
+fn open_path(path: &str) -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    let path = windows::core::HSTRING::from(format!(r"\\.\PhysicalDrive{index}"));
+    let path = windows::core::HSTRING::from(path);
     // access 0: enough for property queries, and allowed without admin
     unsafe { CreateFileW(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok()
 }
@@ -820,9 +836,13 @@ fn query(index: i64, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
 }
 
 fn control(index: i64, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
+    control_at(&format!(r"\\.\PhysicalDrive{index}"), code, input, out_len)
+}
+
+fn control_at(path: &str, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::IO::DeviceIoControl;
-    let h = open_drive(index)?;
+    let h = open_path(path)?;
     let mut out = vec![0u8; out_len];
     let mut got = 0u32;
     let r = unsafe {
@@ -862,9 +882,92 @@ fn geometry_size(b: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(24..32)?.try_into().ok()?)).filter(|n| *n > 0)
 }
 
+// ------------------------------------------------------------------ which driver a disk is on
+//
+// Intel's RST / VMD storage driver (iaStorVD) writes past the end of Windows' buffer when it is asked
+// for NVMe data the way `nvme_data` asks (IOCTL_STORAGE_QUERY_PROPERTY, property 50). Kernel memory is
+// damaged, and Windows stops a moment later with 0x139, first parameter 0x1D, in whatever driver
+// frees memory next. Up to 0.9.8 RigWise asked every disk, half a second after its window came up. So
+// it asks a disk only when the controller's driver is one that is known to answer: see docs/notes/care.md.
+
+/// What RigWise itself may ask a disk beyond what Windows asks every disk.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Asks {
+    /// the drive's NVMe data and its temperature
+    Nvme,
+    /// only its temperature
+    Temperature,
+    Nothing,
+}
+
+/// By the driver of the device the disk hangs on. A list of what is known to work: an unknown driver,
+/// or one that couldn't be read, is asked nothing.
+fn may_ask(driver: Option<&str>) -> Asks {
+    match driver.map(str::to_ascii_lowercase).as_deref() {
+        Some("stornvme") => Asks::Nvme,
+        Some("storahci" | "atapi" | "uaspstor" | "usbstor") => Asks::Temperature,
+        _ => Asks::Nothing,
+    }
+}
+
+/// Intel's RST, VMD and VROC storage drivers: iaStorVD, iaStorAC, iaStorAVC, iaStorB, iaVROC …
+fn intels(driver: &str) -> bool {
+    let d = driver.to_ascii_lowercase();
+    d.starts_with("iastor") || d.starts_with("iavroc")
+}
+
+/// (disk number, PnP instance id) of every disk that is there. The numbers are asked for again only
+/// when a disk came or went: the monitor needs them every five seconds.
+fn disk_instances() -> Vec<(i64, String)> {
+    static LAST: std::sync::Mutex<(Vec<String>, Vec<(i64, String)>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+    let paths = crate::pcie::disk_interfaces();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 != paths || last.1.len() != paths.len() {
+        let number = |p: &str| {
+            // STORAGE_DEVICE_NUMBER: DeviceType, DeviceNumber, PartitionNumber
+            let b = control_at(p, windows::Win32::System::Ioctl::IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], 12)?;
+            Some(u32::from_le_bytes(b.get(4..8)?.try_into().ok()?) as i64)
+        };
+        last.1 = paths.iter().filter_map(|p| Some((number(p)?, crate::pcie::interface_instance(p)?))).collect();
+        last.0 = paths;
+    }
+    last.1.clone()
+}
+
+/// The driver of the controller a disk hangs on, as its Windows service: "stornvme", "iaStorVD".
+fn driver_of(index: i64) -> Option<String> {
+    let all = disk_instances();
+    let (_, instance) = all.iter().find(|d| d.0 == index)?;
+    crate::pcie::disk_driver(instance)
+}
+
+fn asks(index: i64) -> Asks {
+    if index < 0 { Asks::Nothing } else { may_ask(driver_of(index).as_deref()) }
+}
+
+/// Whether other programs that ask NVMe drives for their data must leave this disk out as well:
+/// smartctl, and Windows' own reliability counters. A SATA drive on the same driver is asked with ATA
+/// commands instead. `bus`: STORAGE_BUS_TYPE, None = not told.
+fn left_alone(driver: Option<&str>, bus: Option<u32>) -> bool {
+    const ATA: u32 = 3;
+    const SATA: u32 = 11;
+    driver.is_some_and(intels) && !matches!(bus, Some(ATA | SATA))
+}
+
+/// The numbers of the disks `left_alone` names.
+fn disks_left_alone() -> Vec<i64> {
+    // STORAGE_DEVICE_DESCRIPTOR.BusType, which Windows itself asks every disk for
+    let bus = |i: i64| Some(u32::from_le_bytes(query(i, &[0u8; 12], 1024)?.get(28..32)?.try_into().ok()?));
+    disk_instances().into_iter().filter(|(i, id)| left_alone(crate::pcie::disk_driver(id).as_deref(), bus(*i))).map(|d| d.0).collect()
+}
+
 /// NVMe data through Windows' own NVMe driver (IOCTL_STORAGE_QUERY_PROPERTY, protocol-specific
 /// property; no admin rights): `kind` 1 = identify (`value` = CNS), 2 = log page (`value` = page).
+/// None without asking when the disk is on any other driver (`may_ask`).
 pub(crate) fn nvme_data(index: i64, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
+    if asks(index) != Asks::Nvme {
+        return None;
+    }
     // STORAGE_PROPERTY_QUERY (PropertyId, QueryType) + STORAGE_PROTOCOL_SPECIFIC_DATA (40 bytes) + data
     let mut q = vec![0u8; 8 + 40 + len];
     let put = |q: &mut Vec<u8>, off: usize, v: u32| q[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -994,6 +1097,9 @@ pub fn drive_temps(index: i64) -> (Option<i64>, Vec<TempSensor>) {
 }
 
 fn property_temp(index: i64) -> Option<i64> {
+    if asks(index) == Asks::Nothing {
+        return None;
+    }
     let mut q = vec![0u8; 12];
     q[0..4].copy_from_slice(&52u32.to_le_bytes()); // StorageDeviceTemperatureProperty
     let out = query(index, &q, 256)?;
@@ -1039,9 +1145,15 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
         if out.admin {
             rep.send("disks", "run", &tr!("正在读取 SMART 健康数据（移动硬盘会多试几种接口模式）…"));
-            let devs = smartctl_json(&exe_s, &["--scan-open", "-j"], 90)
-                .and_then(|v| v.get("devices").and_then(|d| d.as_array()).cloned())
-                .unwrap_or_default();
+            // its own search opens every disk and asks NVMe drives who they are, so with one that must be
+            // left alone the others are named to it one by one
+            let devs = if !disks_left_alone().is_empty() {
+                named_to_smartctl(&disks)
+            } else {
+                smartctl_json(&exe_s, &["--scan-open", "-j"], 90)
+                    .and_then(|v| v.get("devices").and_then(|d| d.as_array()).cloned())
+                    .unwrap_or_default()
+            };
             // disks that already got smartctl data in this loop
             let mut filled: Vec<usize> = Vec::new();
             for dev in devs {
@@ -1108,7 +1220,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                     counted.push(p);
                 }
                 apply_smart(d, &v);
-                d.source = if d.usb && t != "nvme" && t != "ata" {
+                d.source = if d.usb && !t.is_empty() && t != "nvme" && t != "ata" {
                     tr!("smartctl（USB 桥接模式 {t}）", t)
                 } else {
                     "smartctl".into()
@@ -1190,13 +1302,15 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             d.problems.splice(0..0, old);
             d.notes.push(tr!("这些是硬盘自己的累计记录，不会清零。只要数字不再变大，就不用急着换盘；重要数据记得备份，数字一变大就该换了"));
         }
-        if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
+        if d.alone {
+            d.notes.push(tr!("这块盘由 Intel 的存储驱动（RST / VMD）管理。这个驱动收到读取温度和健康数据的请求后，可能让 Windows 蓝屏，所以机灵不读它的这些数据，上面只是 Windows 的基本判断"));
+        } else if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
             d.notes.push(tr!("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到"));
         }
         if d.health == "none" && d.size > 0 {
             d.notes.push(tr!("U 盘和存储卡不提供健康数据，看不出好坏；重要的文件请另外存一份"));
         }
-        if d.health == "unknown" {
+        if d.health == "unknown" && !d.alone {
             d.notes.push(if d.usb {
                 tr!("U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
             } else if !out.admin {
@@ -1227,7 +1341,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     disks.sort_by_key(|d| (d.index < 0, d.index));
     // NVMe drives come complete from Windows' own driver: with only those (13900KS: one Netac NVMe
     // drive), neither smartmontools nor admin rights would add anything to the page
-    let all_read = !disks.is_empty() && disks.iter().all(|d| d.source != "Windows" || d.health == "none");
+    let all_read = !disks.is_empty() && disks.iter().all(|d| d.source != "Windows" || d.health == "none" || d.alone);
     out.note = if all_read {
         String::new()
     } else if exe.is_none() {
@@ -1424,6 +1538,62 @@ mod tests {
         }
     }
 
+    /// Which drivers are asked what. iaStorVD must never get another answer here: it damages Windows'
+    /// memory when it is asked for NVMe data.
+    #[test]
+    fn only_known_drivers_are_asked() {
+        use super::{Asks, left_alone, may_ask, named_to_smartctl};
+        assert_eq!(may_ask(Some("stornvme")), Asks::Nvme);
+        assert_eq!(may_ask(Some("StorNVMe")), Asks::Nvme);
+        for d in ["storahci", "atapi", "UASPStor", "USBSTOR"] {
+            assert_eq!(may_ask(Some(d)), Asks::Temperature, "{d}");
+        }
+        for d in ["iaStorVD", "iaStorAC", "iaStorAVC", "iaVROC", "rcraid", "secnvme", "", "something new"] {
+            assert_eq!(may_ask(Some(d)), Asks::Nothing, "{d}");
+        }
+        assert_eq!(may_ask(None), Asks::Nothing);
+        // STORAGE_BUS_TYPE: 17 NVMe, 8 RAID, 11 SATA, 3 ATA
+        for (driver, bus, alone) in [
+            (Some("iaStorVD"), Some(17), true),
+            (Some("iaStorVD"), Some(8), true),
+            (Some("iaStorAC"), None, true),
+            (Some("IASTORAC"), Some(11), false),
+            (Some("iaStorA"), Some(3), false),
+            (Some("stornvme"), Some(17), false),
+            (Some("rcraid"), Some(8), false),
+            (None, Some(17), false),
+        ] {
+            assert_eq!(left_alone(driver, bus), alone, "{driver:?} {bus:?}");
+        }
+        // no such disk: nothing is opened
+        assert!(super::nvme_log(-1).is_none() && super::nvme_identify(4711).is_none() && super::property_temp(4711).is_none());
+        // smartctl never hears of a disk that must be left alone
+        let d = |index, alone, removable| Disk { index, alone, removable, ..Default::default() };
+        let names: Vec<_> = named_to_smartctl(&[d(0, true, false), d(1, false, false), d(2, false, true), d(-1, false, false)]).iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["/dev/pd1"]);
+        assert!(nothing_to_ask(&d(0, true, false), "nvme") && nothing_to_ask(&d(0, true, false), "sat"));
+    }
+
+    /// Every disk's controller driver, what it may be asked, and how long the look takes.
+    #[test]
+    #[ignore]
+    fn live_disk_drivers() {
+        for round in 0..3 {
+            let t = std::time::Instant::now();
+            let all = super::disk_instances();
+            println!("round {round}: {} disks in {:.2} ms", all.len(), t.elapsed().as_secs_f64() * 1000.0);
+        }
+        for (i, _) in super::disk_instances() {
+            let t = std::time::Instant::now();
+            let driver = super::driver_of(i);
+            let looked = t.elapsed();
+            let t = std::time::Instant::now();
+            let temp = super::property_temp(i);
+            println!("disk {i}: {driver:?} {:?} (in {:.2} ms), temperature property {temp:?} in {:.2} ms", super::may_ask(driver.as_deref()), looked.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("left alone: {:?}", super::disks_left_alone());
+    }
+
     #[test]
     #[ignore]
     fn live_nvme_native() {
@@ -1454,6 +1624,8 @@ mod tests {
         assert_eq!(dev_index("/dev/sdc"), Some(2));
         assert_eq!(dev_index("/dev/sdaa"), Some(26));
         assert_eq!(dev_index("/dev/nvme0"), None);
+        assert_eq!(dev_index("/dev/pd11"), Some(11));
+        assert_eq!(dev_index("/dev/pd"), None);
     }
     #[test]
     fn nvme_health() {

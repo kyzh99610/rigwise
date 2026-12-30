@@ -143,6 +143,15 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 
 ## Disks (disk.rs)
 
+- **What a disk may be asked depends on the driver of its controller** (`disk::may_ask`, checked in the lowest functions, `nvme_data` and `property_temp`, so no caller gets round it): StorNVMe gets NVMe queries and the temperature property, `storahci`, `atapi`, `UASPStor` and `USBSTOR` only the temperature property, every other driver and one that couldn't be read nothing.
+  The driver is the service of the disk's direct PnP parent, found from the disk number through the disk interfaces (`disk_instances`, 0.2 ms, 13900KS, 2026-12-29); Windows' bus type doesn't tell, it says NVMe behind Intel's VMD too.
+  The reason: Intel's RST / VMD driver iaStorVD writes past the end of Windows' buffer when it gets IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceProtocolSpecificProperty (50), and Windows stops moments later with 0x139, first parameter 0x1D, in whatever driver frees memory next.
+  Reported for iaStorVD 20.0.0.1038 to 20.3.0.1004 by the makers of other monitoring tools ([FanControl #4281](https://github.com/Rem0o/FanControl.Releases/issues/4281), [Intel community](https://community.intel.com/t/intel-rst-vmd-20-2-6-1025-kernel-pool-corruption-0x139-param-1-0x1d-triggered-by-a-single-nvme-identify-controller-request/145184)); Intel had neither confirmed nor fixed it on 2026-12-29.
+  Up to 0.9.8 RigWise sent that query to every disk on the monitor's first sample, half a second after its window came up: an ASUS D700MER (i5-14400) stopped three times on 2026-12-29 right after RigWise opened, twice with exactly this code; that its disk is on iaStorVD isn't confirmed yet.
+  Never send such a query to a disk on Intel's driver to see what happens, not on a test PC either.
+- An NVMe drive or RAID volume on Intel's driver (`Disk::alone`) is also kept from smartctl and `Get-StorageReliabilityCounter`, which ask the same way; the page says why it shows no health data.
+  smartctl's own search (`--scan-open`) opens every disk, so with such a disk in the PC the others are named to it one by one (`named_to_smartctl`).
+  A SATA drive on the same driver is asked with ATA commands and stays in.
 - `disk.rs` (smartctl, plus native NVMe SMART via IOCTL_STORAGE_QUERY_PROPERTY, no admin needed (also the identify-controller data, `disk::nvme_identify`: the drive's own firmware revision and serial, because Get-PhysicalDisk gave the 13900KS's Netac NVMe SSD 1TB an empty FirmwareVersion and the namespace EUI-64 "0000_0000_…" as its serial, 2026-12-17;
   the serial is what smartctl's output is matched by (elevated on the 13900KS, 2026-12-17: smartctl 7.5's data reached the Netac drive), the firmware what the defect check below compares;
   the health log's thermal throttling counters, bytes 216–231, light / heavy transitions and seconds, are a note on the card (`disk::thermal_notes`), read through Windows' NVMe driver even when smartctl supplies the rest, because smartctl prints them only as text and not in its JSON: the 13900KS's Netac drive throttled once, 40 s, 2026-12-17;

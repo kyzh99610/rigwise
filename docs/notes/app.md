@@ -40,6 +40,20 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `relaunch_admin` likewise gives up the lock before it starts the elevated copy, and takes it back if UAC is declined.
 - Not `tauri-plugin-single-instance`: it checks too late, doesn't work across elevation, and would swallow the relaunched copy.
 
+## Startup recovery (startup_guard.rs)
+
+- After an interrupted launch, stop before requesting elevation, creating a WebView or tray, touching PawnIO, sweeping drives or starting any scans.
+  The native dialog can open the log folder without running a probe.
+  Cancel keeps protection on, and even a confirmed reset affects only the next launch.
+- The first build with this guard cannot see an interrupted 0.9.8 launch automatically.
+  Use `RigWise.exe --safe-mode` on the **patched** executable to set the guard before the first launch, or put an empty `startup-pending.txt` in `%LOCALAPPDATA%\RigWise`.
+  The released 0.9.8 ignores both, so do not try them on that version.
+- Only the copy keeping the instance lock after UAC writes the marker for a normal launch, before starting any workers.
+  Clear it 90 seconds after window setup, at clean exit or on an explicit hand-over to an elevated window.
+  A development build uses `startup-pending-dev.txt`.
+  Abruptly killing the process can also leave this marker, which does not identify the cause of a system crash.
+  Clearing it never clears a PawnIO suspension.
+
 ## Elevation and installer (elevation.rs, hooks.nsh)
 
 - Elevation and installer: `elevation.rs` (UAC at start via ShellExecuteEx "runas" only when TokenElevationType is Limited;

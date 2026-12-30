@@ -203,7 +203,11 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 
 ## Crash guard
 
-- Crash guard (`ring0.rs`): while PawnIO modules are loaded, `ring0-active-<pid>.txt` sits in the data folder (synced to disk), and it is removed on a clean exit.
+- Crash guard (`ring0.rs`): from before the first device open through the last handle close, `ring0-active-<pid>.txt` sits in the data folder (synced to disk), and it is removed on a clean exit.
+- Opening the device for a version check or loading a module can itself fail before the first reading.
+  Overlapping probes share a flushed marker, including private module handles.
+  If the marker cannot be written, do not open the device.
+  Disabled or suspended status uses registry information only, and a marker written before this boot cannot be dismissed just because two boots were close together.
 - If it is still there at the next start, and Windows logged an unclean shutdown since then (Kernel-Power 41 / EventLog 6008) or that can't be checked, all ring-0 reads stay off (`ring0-suspended.txt`) until the user re-enables them in 设置.
 - The test PC froze once while PawnIO was loaded (its fatal CPU CrashLog matched earlier crashes from before PawnIO existed), so keep this guard.
 - The file also has `last`, the time of this process's latest driver call (refreshed at most once a minute by `Module::call`).

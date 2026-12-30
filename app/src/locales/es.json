@@ -1,4 +1,7 @@
 {
+  "无法保存启动保护状态，机灵已停止启动。请检查数据文件夹的权限和剩余空间。\n{e}": "RigWise detuvo el inicio porque no pudo guardar el estado de protección. Comprueba los permisos de la carpeta de datos y el espacio libre.\n{e}",
+  "启动保护已生效。机灵没有开始扫描或读取传感器。如果电脑曾在启动时蓝屏，请先保留日志和 Windows 转储文件。\n\n是：打开日志文件夹并退出。\n否：选择是否在下次恢复正常启动。\n取消：保持保护并退出。": "La protección de inicio está activa. RigWise no ha iniciado análisis ni ha leído sensores. Si Windows falló al iniciar, conserva los registros y los archivos de volcado de Windows.\n\nSí — Abrir la carpeta de registros y salir.\nNo — Elegir si se permitirá el inicio normal la próxima vez.\nCancelar — Mantener la protección y salir.",
+  "下次打开机灵时恢复自动扫描吗？如果问题仍然存在，电脑可能再次蓝屏。不确定时请选择“否”。": "¿Permitir los análisis automáticos la próxima vez que abras RigWise? Windows podría volver a fallar si el problema persiste. Si tienes dudas, elige «No».",
   "{n} 分钟": "{n} min",
   "{h} 小时 {m} 分": "{h} h {m} min",
   "内存": "Memoria",
@@ -5042,5 +5045,6 @@
   "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "La unidad ha aceptado la orden de borrado, pero no ha indicado el resultado; no se puede confirmar que los datos estén destruidos.",
   "装在 USB 硬盘盒 {model} 里": "En la carcasa USB {model}",
   "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Hay otra unidad igual conectada; compruebe el número de serie: {serial}",
-  "Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。": "Windows dice que la unidad está vaciada, pero al leerla directamente su tabla de particiones no ha cambiado: no guardó el cambio y todo sigue ahí. Es probable que esta unidad o tarjeta de memoria esté averiada y solo se pueda leer, no escribir."
+  "Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。": "Windows dice que la unidad está vaciada, pero al leerla directamente su tabla de particiones no ha cambiado: no guardó el cambio y todo sigue ahí. Es probable que esta unidad o tarjeta de memoria esté averiada y solo se pueda leer, no escribir.",
+  "这块盘由 Intel 的存储驱动（RST / VMD）管理。这个驱动收到读取温度和健康数据的请求后，可能让 Windows 蓝屏，所以机灵不读它的这些数据，上面只是 Windows 的基本判断": "El controlador de almacenamiento de Intel (RST / VMD) gestiona esta unidad. Pedirle la temperatura y los datos de estado puede provocar una pantalla azul, por eso RigWise no los lee aquí. Lo de arriba es solo la valoración básica de Windows"
 }
