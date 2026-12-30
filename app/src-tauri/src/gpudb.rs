@@ -139,6 +139,58 @@ const RADEON_IGPU: &[(&str, u32)] = &[
     ("610M", 2),
 ];
 
+/// CUDA cores of desktop GeForce cards by PCI device ID, for the cards whose count NVIDIA's comparison page
+/// gives (nvidia.com, "Compare GeForce graphics cards", 2026-12-30; the RTX 4090 D and TITAN RTX from
+/// Wikipedia's lists): the ID tells cards of one name apart (RTX 3080 10 / 12 GB). Left out: laptop chips,
+/// the RTX 3050 (several versions under one name) and IDs of cards nobody has seen on sale.
+const CUDA: &[(&[u16], &str, u32)] = &[
+    (&[0x2B85], "GeForce RTX 5090", 21760),
+    (&[0x2C02], "GeForce RTX 5080", 10752),
+    (&[0x2C05], "GeForce RTX 5070 Ti", 8960),
+    (&[0x2F04], "GeForce RTX 5070", 6144),
+    (&[0x2D04], "GeForce RTX 5060 Ti", 4608),
+    (&[0x2D05], "GeForce RTX 5060", 3840),
+    (&[0x2684], "GeForce RTX 4090", 16384),
+    (&[0x2685], "GeForce RTX 4090 D", 14592),
+    (&[0x2702], "GeForce RTX 4080 SUPER", 10240),
+    (&[0x2704], "GeForce RTX 4080", 9728),
+    (&[0x2705], "GeForce RTX 4070 Ti SUPER", 8448),
+    (&[0x2782], "GeForce RTX 4070 Ti", 7680),
+    (&[0x2783], "GeForce RTX 4070 SUPER", 7168),
+    (&[0x2786], "GeForce RTX 4070", 5888),
+    (&[0x2803, 0x2805], "GeForce RTX 4060 Ti", 4352),
+    (&[0x2882], "GeForce RTX 4060", 3072),
+    (&[0x2203], "GeForce RTX 3090 Ti", 10752),
+    (&[0x2204], "GeForce RTX 3090", 10496),
+    (&[0x2208], "GeForce RTX 3080 Ti", 10240),
+    (&[0x220A], "GeForce RTX 3080", 8960),
+    (&[0x2206, 0x2216], "GeForce RTX 3080", 8704),
+    (&[0x2482], "GeForce RTX 3070 Ti", 6144),
+    (&[0x2484, 0x2488], "GeForce RTX 3070", 5888),
+    (&[0x2486, 0x2489, 0x24C9], "GeForce RTX 3060 Ti", 4864),
+    (&[0x2503, 0x2504], "GeForce RTX 3060", 3584),
+    (&[0x1E02], "TITAN RTX", 4608),
+    (&[0x1E04, 0x1E07], "GeForce RTX 2080 Ti", 4352),
+    (&[0x1E81], "GeForce RTX 2080 SUPER", 3072),
+    (&[0x1E82, 0x1E87], "GeForce RTX 2080", 2944),
+    (&[0x1E84], "GeForce RTX 2070 SUPER", 2560),
+    (&[0x1F02, 0x1F07], "GeForce RTX 2070", 2304),
+    (&[0x1F06], "GeForce RTX 2060 SUPER", 2176),
+    (&[0x1F08], "GeForce RTX 2060", 1920),
+    (&[0x2182], "GeForce GTX 1660 Ti", 1536),
+    (&[0x2184], "GeForce GTX 1660", 1408),
+    (&[0x21C4], "GeForce GTX 1660 SUPER", 1408),
+    (&[0x2187], "GeForce GTX 1650 SUPER", 1280),
+    (&[0x1F82], "GeForce GTX 1650", 896),
+];
+
+/// How many CUDA cores this card has as NVIDIA sells it. None unless both its ID and the name its driver
+/// gives are the model's: a card with another name isn't measured by this one's number.
+pub fn cuda(name: &str, vendor: u16, device: u16) -> Option<u32> {
+    let model = name.strip_prefix("NVIDIA ").unwrap_or(name);
+    CUDA.iter().find(|(ids, n, _)| vendor == 0x10DE && ids.contains(&device) && *n == model).map(|x| x.2)
+}
+
 pub fn spec(name: &str, chip: Option<&Chip>, vram: u64) -> Option<Spec> {
     let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let same = |a: &[&str], b: &[&str]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y));
@@ -182,6 +234,28 @@ mod tests {
         // every generated chip has an architecture
         for c in crate::gpuids::CHIPS {
             assert!(arch(c.2).is_some(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn standard_core_counts() {
+        // the 13900KS's card, whose driver reports the same 6144
+        assert_eq!(cuda("NVIDIA GeForce RTX 5070", 0x10DE, 0x2F04), Some(6144));
+        // one name, two cards; a name that isn't the ID's; an ID of another maker; a laptop's
+        assert_eq!((cuda("NVIDIA GeForce RTX 3080", 0x10DE, 0x2206), cuda("NVIDIA GeForce RTX 3080", 0x10DE, 0x220A)), (Some(8704), Some(8960)));
+        assert_eq!((cuda("NVIDIA GeForce RTX 5080", 0x10DE, 0x2F04), cuda("NVIDIA GeForce RTX 5070", 0x1002, 0x2F04)), (None, None));
+        assert_eq!(cuda("NVIDIA GeForce RTX 3080 Laptop GPU", 0x10DE, 0x249C), None);
+        let mut seen = vec![];
+        for (ids, name, cores) in CUDA {
+            for id in *ids {
+                let c = crate::gpuids::CHIPS.iter().find(|c| c.0 == 0x10DE && c.1 == *id).unwrap_or_else(|| panic!("{id:04X}"));
+                assert!(!c.3 && c.4.starts_with(name) && !seen.contains(id), "{id:04X} {name} / {}", c.4);
+                // what follows the model in pci.ids is only a memory size or a revision
+                let rest = c.4[name.len()..].trim();
+                assert!(["", "12GB", "16GB", "Rev. A", "GDDR6X", "Lite Hash Rate"].contains(&rest), "{id:04X} {rest}");
+                assert_eq!(cores % 128, 0);
+                seen.push(*id);
+            }
         }
     }
 

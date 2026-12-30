@@ -26,8 +26,9 @@ pub struct Tip {
     pub how: Vec<String>,
 }
 
-/// Whole translated sentences side by side: no space between them in Chinese and Japanese.
+/// Whole translated sentences side by side, without the empty ones: no space between them in Chinese and Japanese.
 fn sentences(v: &[String]) -> String {
+    let v: Vec<&str> = v.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
     v.join(if matches!(crate::i18n::current(), "zh-CN" | "zh-TW" | "ja") { "" } else { " " })
 }
 
@@ -1383,6 +1384,19 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         let Some(nv) = &g.nv else { continue };
+        // said as it is: whether the chip, its BIOS or the name is the reason can't be told from here
+        if let (Some(cores), Some(std)) = (nv.cores, g.cores_std) {
+            if cores > 0 && cores < std {
+                t.push(tip(
+                    "5d9e27b1",
+                    "warn",
+                    &tr!("显卡"),
+                    &tr!("{name} 的 CUDA 核心比标准少 {n} 个", name = g.name, n = std - cores),
+                    &tr!("NVIDIA 的驱动报告这张卡有 {cores} 个 CUDA 核心，这个型号的标准是 {std} 个。机灵看不出原因，可能是核心有缺、刷过别的 BIOS，或者显卡的名字被改过。", cores, std),
+                    &[&tr!("用 GPU-Z 再核对一次：看“Shaders”那一栏的数字"), &tr!("数字确实不对的话，联系卖家或显卡厂商，把这两个数字告诉他们")],
+                ));
+            }
+        }
         if overclock {
             // laptop GPUs report a higher maximum (Dynamic Boost) but don't let anyone raise the limit
             if let (Some(lim), Some(max), false) = (nv.power_limit, nv.power_max, h.board.laptop) {
@@ -1685,6 +1699,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     // booted the legacy way: Secure Boot needs a GPT system disk and UEFI boot first, otherwise
     // the PC no longer starts Windows once it is switched on
     let legacy = !b.firmware.is_empty() && b.firmware != "UEFI";
+    // more CUDA cores than the model has: tools that open them up start before Windows, which Secure Boot stops
+    let more_cores = h.gpus.iter().find_map(|g| Some((g, g.nv.as_ref()?.cores?.checked_sub(g.cores_std?).filter(|n| *n > 0)?)));
+    let more_cores = more_cores.map(|(g, n)| tr!("另外，{name} 的 CUDA 核心比标准多 {n} 个，可能用工具解锁过。这类工具通常要关着安全启动才能用，打开以后可能就没法再解锁，开不开请你自己权衡。", name = g.name, n)).unwrap_or_default();
     let legacy_step = tr!("这台电脑现在是用传统 BIOS（Legacy / CSM）方式启动的，直接打开安全启动会进不了系统：先备份重要文件，用 Windows 自带的 MBR2GPT 把系统盘转成 GPT，再在 BIOS 里关掉 CSM、改成 UEFI 启动，然后才能开安全启动");
     if b.secure_boot_off && h.os.vanguard && win11 {
         // Riot: on Windows 11 Vanguard needs Secure Boot and TPM 2.0, else VAN 9003 / 9001
@@ -1695,7 +1712,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             "warn",
             &tr!("主板"),
             &tr!("安全启动没开，《无畏契约》在 Windows 11 上进不了游戏"),
-            &tr!("这台电脑装了 Riot Vanguard（《无畏契约》的反作弊）。在 Windows 11 上它要求打开安全启动（Secure Boot）和 TPM 2.0，没开时游戏会报 VAN 9003 错误。开了也能挡住一类启动阶段的恶意软件。"),
+            &sentences(&[tr!("这台电脑装了 Riot Vanguard（《无畏契约》的反作弊）。在 Windows 11 上它要求打开安全启动（Secure Boot）和 TPM 2.0，没开时游戏会报 VAN 9003 错误。开了也能挡住一类启动阶段的恶意软件。"), more_cores]),
             &[
                 &if legacy { legacy_step.clone() } else { tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）") },
                 &tr!("改完重启，再打开游戏；还报 VAN 9003 的话，先把 BIOS 更新到最新：旧 BIOS 可能显示已开启，但通不过 Vanguard 的检查"),
@@ -1707,7 +1724,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             "info",
             &tr!("主板"),
             &tr!("安全启动（Secure Boot）没开"),
-            &tr!("部分网游的反作弊（如《无畏契约》《战地 6》）要求开启，开了也能挡住一类启动阶段的恶意软件。"),
+            &sentences(&[tr!("部分网游的反作弊（如《无畏契约》《战地 6》）要求开启，开了也能挡住一类启动阶段的恶意软件。"), more_cores]),
             &[&if legacy { legacy_step.clone() } else { tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）") }],
         ));
     }
@@ -2959,6 +2976,23 @@ mod tests {
         // switched on and running 180 Hz: nothing to say
         h.displays = vec![crate::display::Display { refresh: 180.0, max_refresh: 180, ..d }];
         assert!(!super::tips(&h, false).iter().any(|x| x.id == "383bc634" || x.id == "ae255a86"));
+    }
+
+    /// Made-up cards with more and with fewer cores than NVIDIA sells an RTX 5070 with.
+    #[test]
+    fn other_core_counts_than_the_models() {
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.board.secure_boot_off = true;
+        let mut with = |cores: Option<u32>, std: Option<u32>| {
+            h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5070".into(), vendor: "NVIDIA".into(), cores_std: std, nv: Some(crate::nvml::NvGpu { cores, ..Default::default() }), ..Default::default() }];
+            let t = super::tips(&h, false);
+            (t.iter().find(|x| x.id == "5d9e27b1").map(|x| x.title.clone()), t.iter().find(|x| x.id == "f900174f").unwrap().detail.contains("多 256 个"))
+        };
+        assert_eq!(with(Some(6400), Some(6144)), (None, true));
+        assert_eq!(with(Some(5888), Some(6144)), (Some("NVIDIA GeForce RTX 5070 的 CUDA 核心比标准少 256 个".into()), false));
+        for (cores, std) in [(Some(6144), Some(6144)), (Some(6400), None), (None, Some(6144)), (Some(0), Some(6144))] {
+            assert_eq!(with(cores, std), (None, false), "{cores:?} {std:?}");
+        }
     }
 
     #[test]

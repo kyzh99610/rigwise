@@ -62,6 +62,9 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   the RX 6750 GRE's two configurations by memory size), from Wikipedia's series articles checked against the makers' specs (rows a source left unclear, such as the RX 9050, are left out), and of AMD integrated graphics by chip or model (Granite Ridge 610M = 2 CU);
   NVIDIA's memory bus comes from NVML (`nvmlDeviceGetMemoryBusWidth`, 128-bit on the 5060 Ti, 192-bit on the 13900KS's RTX 5070, chip GB205 · Blackwell), its CUDA cores as before;
   shown as 流处理器 / 着色单元 / 显存位宽)
+- `gpudb::cuda` (2026-12-30) holds the CUDA cores of desktop GeForce cards from the GTX 16 to the RTX 50 series as NVIDIA's comparison page gives them, by PCI device ID and only when the driver's name is that model's too; anything else (laptops, the RTX 3050's many versions) gets nothing.
+  More cores than that (NVML's count) are shown as they are with the standard beside them and 可能用工具解锁过, no fault; the Secure Boot tip then says that such tools need it off and leaves it to the user.
+  Fewer cores are a warning (`5d9e27b1`) that gives both numbers and names no cause, because it can't be told from here.
 
 ## Real clock (clock.rs)
 

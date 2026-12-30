@@ -5093,5 +5093,12 @@
   "打开设置": "Abrir la configuración",
   "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "No se ha podido saber en qué unidad están las carpetas personales de la cuenta que ha iniciado sesión en Windows. Para no borrar la equivocada, esta vez no se puede vaciar ninguna. Reinicia el PC o inicia sesión con una cuenta de administrador y vuelve a intentarlo.",
   "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ El vaciado se ha interrumpido a medias: {e} La tabla de particiones de la unidad ya ha cambiado, así que lo que contenía probablemente ya no se pueda leer. Vuelve a consultar la unidad y vacíala otra vez.",
-  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows dice que la unidad está vacía, pero después no se ha podido leer, así que el resultado no está confirmado. Vuelve a conectarla y compruébala otra vez."
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows dice que la unidad está vacía, pero después no se ha podido leer, así que el resultado no está confirmado. Vuelve a conectarla y compruébala otra vez.",
+  "（标准是 {std}，多 {n}，可能用工具解锁过）": " (estándar: {std}, {n} más; quizá desbloqueados con una herramienta)",
+  "（标准是 {std}，少 {n}）": " (estándar: {std}, {n} menos)",
+  "{name} 的 CUDA 核心比标准少 {n} 个": "{name} tiene {n} núcleos CUDA menos que el estándar",
+  "NVIDIA 的驱动报告这张卡有 {cores} 个 CUDA 核心，这个型号的标准是 {std} 个。机灵看不出原因，可能是核心有缺、刷过别的 BIOS，或者显卡的名字被改过。": "El controlador de NVIDIA indica {cores} núcleos CUDA en esta tarjeta; el estándar de este modelo es {std}. RigWise no puede saber el motivo: quizá al chip le falten algunos, se haya instalado otra BIOS o se haya cambiado el nombre de la tarjeta.",
+  "用 GPU-Z 再核对一次：看“Shaders”那一栏的数字": "Compruébalo otra vez con GPU-Z: mira el número de «Shaders»",
+  "数字确实不对的话，联系卖家或显卡厂商，把这两个数字告诉他们": "Si el número no es correcto, ponte en contacto con el vendedor o el fabricante de la tarjeta y dales los dos números",
+  "另外，{name} 的 CUDA 核心比标准多 {n} 个，可能用工具解锁过。这类工具通常要关着安全启动才能用，打开以后可能就没法再解锁，开不开请你自己权衡。": "Además, {name} tiene {n} núcleos CUDA más que el estándar y quizá se haya desbloqueado con una herramienta. Esas herramientas suelen necesitar Secure Boot desactivado; si lo activas, puede que ya no se pueda desbloquear. Tú decides si activarlo."
 }

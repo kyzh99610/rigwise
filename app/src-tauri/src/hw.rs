@@ -1294,6 +1294,8 @@ pub struct GpuInfo {
     pub arch: String,
     /// shader count and memory bus of AMD / Intel cards from `gpudb` (NVIDIA's come from NVML)
     pub spec: Option<crate::gpudb::Spec>,
+    /// the CUDA cores NVIDIA sells this model with (`gpudb::cuda`), to compare with NVML's `nv.cores`
+    pub cores_std: Option<u32>,
     /// memory bus width in bits (NVML for NVIDIA, else `spec`)
     pub mem_bus: Option<u32>,
     /// the memory chips as the card's driver gives them (`gddr::of`): kind ("GDDR7") and maker, translated;
@@ -1487,6 +1489,7 @@ pub(crate) fn gpus() -> Vec<GpuInfo> {
             chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
             arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
             spec,
+            cores_std: crate::gpudb::cuda(&name, d.VendorId as u16, d.DeviceId as u16),
             mem_bus: nvm.as_ref().and_then(|n| n.mem_bus).or(spec.and_then(|s| s.bus)),
             asic: None,
             bar: match &nvm {
@@ -2675,7 +2678,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 line(&tr!("PCIe 数据重传"), &tr!("这次开机以来 {n} 次", n = r));
             }
             if let Some(cores) = n.cores {
-                line(&tr!("CUDA 核心"), &cores.to_string());
+                let note = match g.cores_std {
+                    Some(std) if cores > std => tr!("（标准是 {std}，多 {n}，可能用工具解锁过）", std, n = cores - std),
+                    Some(std) if cores < std => tr!("（标准是 {std}，少 {n}）", std, n = std - cores),
+                    _ => String::new(),
+                };
+                line(&tr!("CUDA 核心"), &format!("{cores}{note}"));
             }
             if let Some(p) = n.power_limit {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));

@@ -5093,5 +5093,12 @@
   "打开设置": "Open Settings",
   "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "RigWise couldn't tell which drive holds the personal folders of the account signed in to Windows. To avoid wiping the wrong drive, none can be wiped this time. Restart the PC, or sign in with an administrator account, and try again.",
   "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ The wipe stopped partway: {e} The drive's partition table has already changed, so what was on it probably can't be read any more. Look at the drive again, then wipe it once more.",
-  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows says that the drive is wiped, but it couldn't be read afterwards, so the result isn't confirmed. Plug it in again and look at it once more."
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows says that the drive is wiped, but it couldn't be read afterwards, so the result isn't confirmed. Plug it in again and look at it once more.",
+  "（标准是 {std}，多 {n}，可能用工具解锁过）": " (standard: {std}, {n} more; may have been unlocked with a tool)",
+  "（标准是 {std}，少 {n}）": " (standard: {std}, {n} fewer)",
+  "{name} 的 CUDA 核心比标准少 {n} 个": "{name} has {n} fewer CUDA cores than the standard",
+  "NVIDIA 的驱动报告这张卡有 {cores} 个 CUDA 核心，这个型号的标准是 {std} 个。机灵看不出原因，可能是核心有缺、刷过别的 BIOS，或者显卡的名字被改过。": "NVIDIA's driver reports {cores} CUDA cores for this card; the standard for this model is {std}. RigWise can't tell why: the chip may be missing some, the card may run another BIOS, or its name may have been changed.",
+  "用 GPU-Z 再核对一次：看“Shaders”那一栏的数字": "Check again with GPU-Z: look at the number under “Shaders”",
+  "数字确实不对的话，联系卖家或显卡厂商，把这两个数字告诉他们": "If the number really is wrong, contact the seller or the card's maker and give them both numbers",
+  "另外，{name} 的 CUDA 核心比标准多 {n} 个，可能用工具解锁过。这类工具通常要关着安全启动才能用，打开以后可能就没法再解锁，开不开请你自己权衡。": "{name} also has {n} more CUDA cores than the standard, so it may have been unlocked with a tool. Such tools usually need Secure Boot off, and with it on you may not be able to unlock the card again. Whether to turn it on is up to you."
 }
