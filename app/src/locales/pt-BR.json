@@ -5090,5 +5090,15 @@
   "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "O arquivo de configurações não pode ser aberto agora ({why}), então são usadas as últimas configurações salvas. O arquivo em si não foi alterado.",
   "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "O arquivo de configurações não pode ser aberto agora ({why}), então o RigWise usa as configurações padrão. O download de novas versões do RigWise em segundo plano e a leitura de baixo nível ficam desligados por enquanto. O arquivo em si não foi alterado.",
   "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "O arquivo de configurações estava danificado e não havia uma cópia anterior, então as configurações voltaram ao padrão. Duas que você talvez tivesse desligado continuam desligadas por enquanto: o download de novas versões do RigWise em segundo plano e a leitura de baixo nível. Dê uma olhada nas “Configurações”.",
-  "打开设置": "Abrir as configurações"
+  "打开设置": "Abrir as configurações",
+  "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "Não foi possível saber em qual unidade estão as pastas pessoais da conta conectada ao Windows. Para não apagar a errada, desta vez nenhuma pode ser esvaziada. Reinicie o PC ou entre com uma conta de administrador e tente de novo.",
+  "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ O esvaziamento parou no meio: {e} A tabela de partições da unidade já mudou, então o que havia nela provavelmente não pode mais ser lido. Veja a unidade de novo e esvazie-a mais uma vez.",
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ O Windows diz que a unidade foi esvaziada, mas depois não foi possível lê-la, então o resultado não está confirmado. Conecte-a de novo e verifique mais uma vez.",
+  "（标准是 {std}，多 {n}，可能用工具解锁过）": " (padrão: {std}, {n} a mais; talvez desbloqueados com uma ferramenta)",
+  "（标准是 {std}，少 {n}）": " (padrão: {std}, {n} a menos)",
+  "{name} 的 CUDA 核心比标准少 {n} 个": "{name} tem {n} núcleos CUDA a menos que o padrão",
+  "NVIDIA 的驱动报告这张卡有 {cores} 个 CUDA 核心，这个型号的标准是 {std} 个。机灵看不出原因，可能是核心有缺、刷过别的 BIOS，或者显卡的名字被改过。": "O driver da NVIDIA informa {cores} núcleos CUDA nesta placa; o padrão deste modelo é {std}. O RigWise não consegue saber o motivo: podem faltar núcleos no chip, outra BIOS pode ter sido gravada ou o nome da placa pode ter sido alterado.",
+  "用 GPU-Z 再核对一次：看“Shaders”那一栏的数字": "Confira de novo com o GPU-Z: veja o número em “Shaders”",
+  "数字确实不对的话，联系卖家或显卡厂商，把这两个数字告诉他们": "Se o número estiver mesmo errado, fale com o vendedor ou o fabricante da placa e informe os dois números",
+  "另外，{name} 的 CUDA 核心比标准多 {n} 个，可能用工具解锁过。这类工具通常要关着安全启动才能用，打开以后可能就没法再解锁，开不开请你自己权衡。": "Além disso, {name} tem {n} núcleos CUDA a mais que o padrão e talvez tenha sido desbloqueada com uma ferramenta. Essas ferramentas costumam exigir o Secure Boot desativado; com ele ativado, talvez não seja mais possível desbloquear a placa. Ativar ou não é uma decisão sua."
 }

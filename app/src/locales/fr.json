@@ -5090,5 +5090,15 @@
   "设置文件这次打不开（{why}），先用上一次保存好的设置。文件本身没有动。": "Impossible d'ouvrir le fichier des paramètres pour l'instant ({why}) ; les derniers paramètres enregistrés sont utilisés. Le fichier lui-même n'a pas été modifié.",
   "设置文件这次打不开（{why}），先按默认设置运行。后台下载机灵的新版本和底层读取先关着。文件本身没有动。": "Impossible d'ouvrir le fichier des paramètres pour l'instant ({why}) ; RigWise utilise les paramètres par défaut. Le téléchargement en arrière-plan des nouvelles versions de RigWise et la lecture bas niveau restent désactivés pour le moment. Le fichier lui-même n'a pas été modifié.",
   "设置文件坏了，也没有上一次的备份，设置已经回到默认。你可能关过的两项先关着：后台下载机灵的新版本、底层读取。请到“设置”里看一遍。": "Le fichier des paramètres était endommagé et il n'en existait aucune copie ; les paramètres sont revenus à leurs valeurs par défaut. Deux options que vous aviez peut-être désactivées restent désactivées pour l'instant : le téléchargement en arrière-plan des nouvelles versions de RigWise et la lecture bas niveau. Parcourez les « Paramètres ».",
-  "打开设置": "Ouvrir les paramètres"
+  "打开设置": "Ouvrir les paramètres",
+  "没查到登录 Windows 的账户把个人文件夹放在哪块硬盘上。为了不清错，这次一块也不能清空。请重启电脑，或者用管理员账户登录后再试。": "Impossible de savoir sur quel disque se trouvent les dossiers personnels du compte connecté à Windows. Pour ne pas effacer le mauvais, aucun disque ne peut être vidé cette fois. Redémarrez le PC, ou connectez-vous avec un compte administrateur, puis réessayez.",
+  "⚠ 清空到一半出错了：{e} 这块硬盘的分区表已经变了，上面的东西多半读不出来了。请重新查看，再清空一次。": "⚠ L'effacement s'est arrêté en cours de route : {e} La table de partitions du disque a déjà changé, son contenu n'est donc probablement plus lisible. Affichez de nouveau le disque, puis videz-le encore une fois.",
+  "⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。": "⚠ Windows indique que le disque est vidé, mais il n'a plus pu être lu ensuite ; le résultat n'est donc pas confirmé. Rebranchez-le et vérifiez encore une fois.",
+  "（标准是 {std}，多 {n}，可能用工具解锁过）": " (standard : {std}, {n} de plus ; peut-être débloqués avec un outil)",
+  "（标准是 {std}，少 {n}）": " (standard : {std}, {n} de moins)",
+  "{name} 的 CUDA 核心比标准少 {n} 个": "{name} a {n} cœurs CUDA de moins que le standard",
+  "NVIDIA 的驱动报告这张卡有 {cores} 个 CUDA 核心，这个型号的标准是 {std} 个。机灵看不出原因，可能是核心有缺、刷过别的 BIOS，或者显卡的名字被改过。": "Le pilote NVIDIA annonce {cores} cœurs CUDA pour cette carte, alors que le standard de ce modèle est de {std}. RigWise ne peut pas dire pourquoi : il en manque peut-être sur la puce, un autre BIOS a pu être installé, ou le nom de la carte a pu être modifié.",
+  "用 GPU-Z 再核对一次：看“Shaders”那一栏的数字": "Vérifiez avec GPU-Z : regardez le nombre dans la case « Shaders »",
+  "数字确实不对的话，联系卖家或显卡厂商，把这两个数字告诉他们": "Si le nombre est bien anormal, contactez le vendeur ou le fabricant de la carte et donnez-leur ces deux nombres",
+  "另外，{name} 的 CUDA 核心比标准多 {n} 个，可能用工具解锁过。这类工具通常要关着安全启动才能用，打开以后可能就没法再解锁，开不开请你自己权衡。": "Par ailleurs, {name} a {n} cœurs CUDA de plus que le standard et a peut-être été débloquée avec un outil. Ces outils exigent en général que Secure Boot soit désactivé ; une fois activé, il se peut que la carte ne puisse plus être débloquée. À vous de décider."
 }

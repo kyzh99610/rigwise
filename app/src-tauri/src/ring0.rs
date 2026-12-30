@@ -248,7 +248,7 @@ pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
     if let Some((r, at)) = map.get(&kind) {
         match r {
             Ok(m) => return Ok(m.clone()),
-            Err(c @ (2 | 3 | 5)) if at.elapsed().as_secs() >= 10 => last_err = Some(*c),
+            Err(c @ (2 | 3 | 5 | MARK_FAILED)) if at.elapsed().as_secs() >= 10 => last_err = Some(*c),
             Err(c) => return Err(tr!("{m} 模块：{e}", m = kind.name(), e = err_text(*c))),
         }
     }
@@ -473,7 +473,7 @@ fn unexpected_shutdown_since(since: chrono::DateTime<chrono::Utc>) -> Option<Opt
 
 /// When Windows last stamped itself alive before the first unexpected shutdown after `since`
 /// (EventLog 6008), None if there is no such event or it can't be read.
-fn last_alive_after(since: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn last_alive_after(since: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
     let q = format!(
         "/q:*[System[Provider[@Name='EventLog'] and EventID=6008 and TimeCreated[@SystemTime>='{}']]]",
         since.format("%Y-%m-%dT%H:%M:%S%.3fZ")

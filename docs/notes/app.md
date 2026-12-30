@@ -49,6 +49,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Until then `startup-held.json` keeps every later start held back too; the updater goes on, so a fix can arrive.
   A step is a hint only: damaged kernel memory shows seconds later, in another driver.
 - A RigWise that was ended or crashed by itself while Windows ran on is no reason, nor is an orderly shutdown.
+  A crash counts only when Windows' last alive stamp before it (EventLog 6008) is at most 10 minutes after that start (`ran_on`): a RigWise ended in its first two minutes leaves the file, and a power cut days later is no matter of it.
   Records that can't be read count as a crash, and the page says that it isn't known.
 - If the PC went down in a held-back start as well, a message box asks before anything opens: only the window itself (WebView2, the graphics driver) is left then.
 - `RigWise.exe --safe-mode` opens held back without a crash.

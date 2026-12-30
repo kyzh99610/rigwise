@@ -400,6 +400,13 @@ const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="current
  * RTX 5060 Ti in P1 with two programs on it, while the other two with the same setting dropped to 1.1), so
  * the setting is named only when the card sat idle in P0 (`NvGpu.idle`); otherwise the note only says the
  * link isn't slowed down now. */
+/** What is said beside a card's CUDA cores when they aren't as many as NVIDIA sells the model with. */
+function coresNote(cores: number, std: number | null) {
+  if (!std || cores === std) return "";
+  return cores > std ? `<span class="muted small">${esc(t("（标准是 {std}，多 {n}，可能用工具解锁过）", { std, n: cores - std }))}</span>`
+    : `<span class="warn-text small">${esc(t("（标准是 {std}，少 {n}）", { std, n: std - cores }))}</span>`;
+}
+
 function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: number | null; idle?: boolean | null }, setting: boolean) {
   // nvml.rs writes "PCIe 1.1 x16" for a link at generation 1 (not translated)
   const fast = !nv.pcie_now.startsWith("PCIe 1.1");
@@ -1367,7 +1374,7 @@ async function guardGo() {
   S.r0 = null;
   scanAll();
   void loadSys();
-  goPage(S.page);
+  goPage(S.page, null);
 }
 
 function rescanIfStale() {
@@ -6952,7 +6959,7 @@ type Battery = {
   name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
   health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
 };
-type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; mem_kind?: string; mem_maker?: string; asic?: { speedo: number; min: number; max: number; quality: number } | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
+type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; cores_std: number | null; mem_bus: number | null; mem_kind?: string; mem_maker?: string; asic?: { speedo: number; min: number; max: number; quality: number } | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean; ccx?: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -7435,7 +7442,7 @@ function pageHardware() {
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(pcieNote(nv, hw.nv_power?.value === 1))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(gpuLinkNote(g.link))}</span>`) : ""}
         ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
         ${kv(g.vendor === "AMD" ? "Resizable BAR (SAM)" : "Resizable BAR", rebar)}
-        ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
+        ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores) + coresNote(nv.cores, g.cores_std)) : ""}
         ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
         ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
         ${g.vendor === "NVIDIA" ? kv(t("体质分（ASIC Quality）"), g.asic
@@ -8468,8 +8475,8 @@ function onPcChange(act: string, el: HTMLInputElement | HTMLSelectElement) {
   }
 }
 
-function goPage(p: Page) {
-  const from = S.page;
+/** `from`: the page left; after 照常检查 none was open (its readings weren't started). */
+function goPage(p: Page, from: Page | null = S.page) {
   S.page = p;
   lastTab[groupOf(p)] = p;
   $("#main").scrollTop = 0;
