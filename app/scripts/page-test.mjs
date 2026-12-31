@@ -54,6 +54,8 @@ FULL.scan_startup.items[1].kind = "store";
 // drivers and devices that matter (the case `harmless` has the others)
 for (const x of FULL.scan_catalog_drivers.drivers) x.optional = false;
 for (const x of [...FULL.get_system_info.problem_devices, ...FULL.scan_drivers.problem_devices]) x.harmless = false;
+// registry entries nobody ignored, or the page would have none to show (the cases `fine` and `ignored` have the others)
+for (const x of FULL.scan_registry) x.ignored = false;
 const EMPTY = make.all(false);
 // installed, not on a stick (the case `stick` has the other kind)
 FULL.portable_info = EMPTY.portable_info;
@@ -596,6 +598,34 @@ const CASES = {
       if (!c.endsWith(said)) out.push(`hardware: ${what}, but its card says: ${c}`);
       if (s.includes(GOOD) !== good || (said.includes("隐藏") && !s.includes("没有新问题"))) out.push(`${what}, but the overview says: ${s}`);
       if (process.env.RIGWISE_SHOTS && said.includes("隐藏")) fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, "hidden-tip.png"), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    }
+    // ignored programs and registry entries: said on their cards in small print, which stay green, and never a badge
+    const badges = () => js(`[...document.querySelectorAll("#nav .badge, [role=tab] .badge")].map((x) => x.innerText).join()`);
+    const app = (ignored) => ({ ...structuredClone(FULL.scan_apps.updates[0]), id: "one", name: "one", ignored });
+    const reg = (id, key, ignored) => ({ ...structuredClone(FULL.scan_registry[0]), id, key, ignored });
+    for (const style of ["simple", "full"]) {
+      const a = structuredClone(FINE);
+      await open(a, { store: { "nav-style": style } });
+      const none = await badges();
+      a.hw_tips = [tip("warn", "1")];
+      a.get_settings.ignored_tips = ["restarts@1"];
+      a.scan_apps.updates = [app(true)];
+      // two values of one program are one row, as on the page
+      a.scan_registry = [reg("x", "same", true), reg("y", "same", true)];
+      await open(a, { store: { "nav-style": style } });
+      const [apps, dead, s] = [await card("apps"), await card("registry"), await summary()];
+      if (!/good.*没有其他新版，忽略了 1 个$/.test(apps)) out.push(`an ignored program has an update, but the card says: ${apps}`);
+      if (!/good.*没有新问题，忽略了 1 条$/.test(dead)) out.push(`an ignored registry entry is still there, but the card says: ${dead}`);
+      if (!/good/.test(await card("hardware"))) out.push("a hidden warning takes the green off its card");
+      if (s.includes(GOOD) || !s.includes("不算在内")) out.push(`things are ignored, but the overview says: ${s}`);
+      if ((await badges()) !== none) out.push(`${style} sidebar: ignored things make a badge: "${none}" became "${await badges()}"`);
+      if (process.env.RIGWISE_SHOTS) {
+        await js(`document.querySelector('#main .card[data-page="registry"]').scrollIntoView({ block: "center" })`);
+        fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `ignored-${style}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      }
+      a.scan_apps.updates.push({ ...app(false), id: "two", name: "two" });
+      await open(a, { store: { "nav-style": style } });
+      if (!/个软件有官方新版$/.test(await card("apps")) || (await badges()) === none) out.push(`${style} sidebar: a new version that isn't ignored has no badge`);
     }
     // the hardware page itself: "nothing to fix" only when every record was read
     for (const missing of [[], ["SOURCE"]]) {
@@ -2150,7 +2180,7 @@ const CASES = {
     if (p.rows !== "one,two" || p.back) out.push(`at first: ${JSON.stringify(p)}`);
     if (p.side !== "scan-registry,fix-registry" || p.gap < 60) out.push(`the button that ignores is too near the one that fixes: ${JSON.stringify(p)}`);
     await tick("registry", "two");
-    await change(`(a) => { a.get_settings.ignored_registry = ["one"]; a.__both = a.scan_registry; a.scan_registry = a.scan_registry.slice(1); }`);
+    await change(`(a) => { a.get_settings.ignored_registry = ["one"]; a.__both = structuredClone(a.scan_registry); a.scan_registry[0].ignored = true; }`);
     await click("ignore-registry", 1);
     p = await page();
     if (p.rows !== "two" || !p.back.includes("已忽略 1 个注册表项目")) out.push(`after ignoring one: ${JSON.stringify(p)}`);

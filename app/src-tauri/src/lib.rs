@@ -1719,7 +1719,8 @@ async fn scan_registry(state: State<'_, AppState>) -> Result<Vec<registry::RegIs
     blocking(move || {
         let r = registry::scan(&settings::load());
         if let Ok(mut c) = cache.lock() {
-            *c = r.clone();
+            // what `fix_registry` may delete
+            *c = r.iter().filter(|i| !i.ignored).cloned().collect();
         }
         r
     })

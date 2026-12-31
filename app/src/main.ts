@@ -162,7 +162,7 @@ type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offl
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
 type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; extent?: "Unknown" | "Whole" | "Full" | "Cut"; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
-type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
+type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string; ignored?: boolean };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
 type RegOutcome = { confirm: string | null; restore_point: string; result: RegFixResult | null };
 type Backup = { name: string; created: string; count: number; path: string };
@@ -364,7 +364,8 @@ const S = {
   junk: null as JunkItem[] | null, junkLoading: false, junkErr: "", junkAt: 0,
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
-  reg: null as RegIssue[] | null, regLoading: false, regErr: "", regAt: 0,
+  /** ignored entries (`regOff`) are found by the scan as well, but never listed, ticked or counted */
+  reg: null as RegIssue[] | null, regOff: [] as RegIssue[], regLoading: false, regErr: "", regAt: 0,
   st: null as StartupItem[] | null, stUnread: [] as string[], stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stLater: false, stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   // startup changes make one restore point per app run (startup::restore_point_due)
@@ -1775,7 +1776,9 @@ async function scanRegistry() {
   try {
     const last = S.reg;
     const picked = S.regSel;
-    S.reg = await atLeast(invoke<RegIssue[]>("scan_registry"));
+    const found = await atLeast(invoke<RegIssue[]>("scan_registry"));
+    S.reg = found.filter((i) => !i.ignored);
+    S.regOff = found.filter((i) => i.ignored);
     S.regAt = Date.now();
     S.regSel = keepTicks("registry", last ?? undefined, picked, S.reg, true, (i) => i.id, () => true);
     S.backups = await invoke<Backup[]>("list_reg_backups");
@@ -3718,6 +3721,10 @@ function installedCell(u: AppUpdate): string {
 }
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored && !waitHours(u)).length ?? 0;
 const appWaiting = () => S.apps?.updates.filter((u) => !u.ignored && waitHours(u)).length ?? 0;
+/** Ignored programs that have a new version, and ignored registry entries that are still there. Their cards say how
+ *  many in small print and stay green; they never make a badge (the maintainer, 2026-12-31). */
+const appIgnored = () => S.apps?.updates.filter((u) => u.ignored).length ?? 0;
+const regIgnored = () => regGroups(S.regOff).length;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 // newer drivers in a maker's own catalog (Intel) count too: RigWise shows them, the maker's tool or page installs them
 const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.length, 0) ?? 0;
@@ -4281,7 +4288,7 @@ function summarySentence() {
   else if (S.catLoading) first = t("正在微软官方驱动目录里按硬件 ID 查找…");
   else if (catIncomplete()) first = t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
   else if (gaps.length) first = t("查到的部分没有要处理的事。");
-  else if (hwHidden()) first = t("没有新问题：软件、驱动、系统更新都是最新的，硬盘也健康。");
+  else if (hwHidden() || appIgnored()) first = t("没有新问题，硬盘也健康。忽略或隐藏的项目不算在内。");
   else first = t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
   return sentences([first, ...gaps]);
 }
@@ -4395,7 +4402,7 @@ function pageHome() {
   ${crashFilesHtml()}
   <div class="cards nine">
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? safetyCard() : ""}
-    ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : appWaiting() ? t("{n} 个新版刚发布，还在等待期", { n: appWaiting() }) : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
+    ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : appWaiting() ? t("{n} 个新版刚发布，还在等待期", { n: appWaiting() }) : appIgnored() ? t("没有其他新版，忽略了 {n} 个", { n: appIgnored() }) : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? "" : safetyCard()}
@@ -4403,7 +4410,7 @@ function pageHome() {
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
     ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : S.stUnread.length ? t("{list} 这次没查成", { list: S.stUnread.join(t("、")) }) : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0 && !S.stUnread.length)}
-    ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
+    ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : regIgnored() ? t("没有新问题，忽略了 {n} 条", { n: regIgnored() }) : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
   ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
@@ -6268,7 +6275,7 @@ function pageRegistry() {
   }
   // small and below the list: beside the two buttons above it was hit by mistake (the maintainer, 2026-12-25).
   // With the way back next to it, which used to be only in 设置 → 已忽略
-  const ignored = S.settings?.ignored_registry?.length ?? 0;
+  const ignored = regIgnored();
   if (any || ignored) h += `<div class="toolbar reg-ignore">${any ? `<button class="btn sm" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>` : ""}${
     ignored ? `<span class="grow"></span><span class="muted">${esc(t("已忽略 {n} 个注册表项目", { n: ignored }))}</span><button class="btn sm" data-act="clear-reg-ignore" ${S.regLoading || busy ? "disabled" : ""}>${esc(t("全部恢复显示"))}</button>` : ""}</div>`;
   h += `<h2>${esc(t("备份与还原"))}</h2>`;
@@ -7331,11 +7338,12 @@ document.addEventListener("click", async (ev) => {
       render();
       break;
     case "ignore-registry": {
-      const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
+      const picked = (S.reg ?? []).filter((i) => S.regSel.has(i.id));
+      const ids = picked.map((i) => i.id);
       try {
         await invoke("ignore_registry", { ids });
         gotSettings(await invoke<Settings>("get_settings"));
-        toast(t("已忽略 {n} 项", { n: ids.length }), "", { label: t("撤销"), run: () => {
+        toast(t("已忽略 {n} 项", { n: regGroups(picked).length }), "", { label: t("撤销"), run: () => {
           if (!S.settings) return;
           S.settings.ignored_registry = S.settings.ignored_registry.filter((x) => !ids.includes(x));
           void saveSettings().then(() => scanRegistry());

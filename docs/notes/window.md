@@ -85,8 +85,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Defender's definitions aren't counted as an update in the badge and the overview (`wuCount`): Windows installs them by itself several times a day.
 - Ignoring a program, a registry entry or a tip shows a toast with 撤销; `toast()` takes such a button as its third argument.
 - What asks for nothing is folded: device cards with nothing to do, Windows Update drivers that are older or not needed, empty clean-up rows, the device list, the log. Tips are open only when there are one or two (13900KS: seven open ones filled 2600 px above the hardware itself).
-- A hidden warning still holds, so with one the overview says 没有新问题 and how many are hidden, not 没有发现问题 or 一切正常 (`hwHidden`; 7700X, 2026-12-31: three blue screens on the hardware page, “no problems” on its card).
+- A hidden warning still holds, so with one the overview says 没有新问题 and how many are hidden, not 没有发现问题 or 一切正常 (`hwHidden`; the same for ignored programs with a new version and ignored registry entries, `appIgnored` and `regIgnored`; 7700X, 2026-12-31: three blue screens on the hardware page, “no problems” on its card).
   Hidden advice that isn't a warning doesn't count, and nothing hidden comes back by this.
+  Only the small print says it: the cards stay green and nothing ignored or hidden makes a badge (the maintainer, 2026-12-31).
 - The overview's summary counts problem devices (not the harmless ones, see [drivers.md](drivers.md)), a pending restart and an unreadable hardware-error log, and says "still checking" while scans run.
 
 ## “Everything is fine” only when every source answered

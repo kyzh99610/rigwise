@@ -2257,6 +2257,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             detail: tr!("{name} 的残留", name = r.name),
             missing: x.target.clone(),
             file: String::new(),
+            ignored: false,
         };
         let outcome: Result<Gone, String> = match x.kind.as_str() {
             kind if !card_out && !matches!(kind, "driver" | "device") => Err(tr!("显卡可能又装回来了，没有动它")),
@@ -3130,7 +3131,7 @@ mod tests {
         let (k, _) = hkcu.create_subkey(format!(r"{sub}\Child")).unwrap();
         k.set_value("Path", &r"C:\nowhere\x.exe").unwrap();
         let key = format!(r"HKEY_CURRENT_USER\{sub}");
-        let issue = RegIssue { id: "x".into(), category: "leftover".into(), category_name: String::new(), key: key.clone(), value: None, detail: String::new(), missing: String::new(), file: String::new() };
+        let issue = RegIssue { id: "x".into(), category: "leftover".into(), category_name: String::new(), key: key.clone(), value: None, detail: String::new(), missing: String::new(), file: String::new(), ignored: false };
         let file = dir.join("0002_leftover.reg");
         registry::backup_and_delete(&issue, HKEY_CURRENT_USER, &sub, &file).unwrap();
         assert!(hkcu.open_subkey(&sub).is_err());

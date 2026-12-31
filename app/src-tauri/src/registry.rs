@@ -31,6 +31,9 @@ pub struct RegIssue {
     /// scan results and in indexes written before 0.8.19.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
+    /// In scan results: the user doesn't want to see it. It still holds, so the overview says that some are ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -272,6 +275,7 @@ fn issue(cat: &str, key: String, value: Option<String>, detail: String, missing:
         detail,
         missing,
         file: String::new(),
+        ignored: false,
     }
 }
 
@@ -475,12 +479,17 @@ fn find_all() -> Vec<RegIssue> {
     out
 }
 
+/// Everything that was found, the ignored ones marked.
 pub fn scan(s: &Settings) -> Vec<RegIssue> {
-    let mut out = find_all();
-    out.retain(|i| !s.ignored_registry.contains(&i.id));
+    let out = marked(find_all(), s);
+    log(&tr!("注册表扫描：发现 {n} 个问题", n = out.iter().filter(|i| !i.ignored).count()));
+    out
+}
+
+fn marked(mut out: Vec<RegIssue>, s: &Settings) -> Vec<RegIssue> {
+    out.iter_mut().for_each(|i| i.ignored = s.ignored_registry.contains(&i.id));
     out.sort_by(|a, b| a.category.cmp(&b.category).then(a.detail.to_lowercase().cmp(&b.detail.to_lowercase())));
     out.dedup_by(|a, b| a.id == b.id);
-    log(&tr!("注册表扫描：发现 {n} 个问题", n = out.len()));
     out
 }
 
@@ -1274,6 +1283,16 @@ pub fn restore(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignored_entries_are_marked() {
+        let one = |key: &str| issue("mui_cache", key.into(), None, key.into(), String::new());
+        let s = Settings { ignored_registry: vec![one("b").id, "gone since then".into()], ..Settings::default() };
+        let got: Vec<_> = marked(vec![one("c"), one("b"), one("a"), one("a")], &s).into_iter().map(|i| (i.key, i.ignored)).collect();
+        assert_eq!(got, [("a".to_string(), false), ("b".into(), true), ("c".into(), false)]);
+        // a backup's list doesn't mention it
+        assert!(!serde_json::to_string(&one("a")).unwrap().contains("ignored"));
+    }
 
     #[test]
     fn an_administrator_is_not_asked_for_admin_rights() {

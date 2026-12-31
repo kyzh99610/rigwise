@@ -1082,6 +1082,7 @@ fn policy_backup_entry(full_key: &str, file: &str) -> crate::registry::RegIssue 
         detail: tr!("Windows 更新策略（清除前的备份）"),
         missing: String::new(),
         file: file.into(),
+        ignored: false,
     }
 }
 
