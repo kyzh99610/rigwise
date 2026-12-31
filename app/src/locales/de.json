@@ -3932,6 +3932,8 @@
   "机灵没有这个代码的现成解释，可以在微软的网站上搜它。": "RigWise hat keine Erklärung für diesen Code; auf der Website von Microsoft lässt er sich nachschlagen.",
   "时间是 {time}。": "Zeitpunkt: {time}.",
   "出错的地方在 {module} 里，先怀疑它，但不一定就是它的错。": "Der Fehler liegt in {module}. Das ist der erste Verdacht, muss aber nicht die Ursache sein.",
+  "出错的地方在 {module} 里。这是 Windows 自己的文件，多半是别的驱动或者不稳定的硬件连累了它。": "Der Fehler liegt in {module}. Das ist eine Datei von Windows selbst; wahrscheinlicher ist ein anderer Treiber oder instabile Hardware die Ursache.",
+  "两周内这样的蓝屏有 {n} 次，代码有 {kinds} 种：这更像内存或处理器不稳定，不像某一个驱动的问题。": "Innerhalb von zwei Wochen gab es {n} solche Bluescreens mit {kinds} verschiedenen Codes. Das spricht eher für instabilen Arbeitsspeicher oder einen instabilen Prozessor als für einen einzelnen Treiber.",
   "同样的代码一共留下了 {n} 次记录。": "Insgesamt gibt es {n} {n|Aufzeichnung|Aufzeichnungen} mit demselben Code.",
   "最近一次蓝屏：{code}": "Letzter Bluescreen: {code}",
   "最近一次在 {time}。可能是硬盘、数据线或者接口的问题。": "Zuletzt am {time}. Das Laufwerk, sein Kabel oder sein Anschluss könnte ein Problem haben.",

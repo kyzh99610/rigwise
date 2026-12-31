@@ -1655,9 +1655,11 @@ fn stop_name(code: u64) -> Option<&'static str> {
         0x7B => "INACCESSIBLE_BOOT_DEVICE",
         0x7E => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
         0x7F => "UNEXPECTED_KERNEL_MODE_TRAP",
+        0x8E => "KERNEL_MODE_EXCEPTION_NOT_HANDLED",
         0x9F => "DRIVER_POWER_STATE_FAILURE",
         0xC2 => "BAD_POOL_CALLER",
         0xD1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+        0xEA => "THREAD_STUCK_IN_DEVICE_DRIVER",
         0xED => "UNMOUNTABLE_BOOT_VOLUME",
         0xEF => "CRITICAL_PROCESS_DIED",
         0xFC => "ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY",
@@ -1742,7 +1744,7 @@ pub(crate) fn parse_kp41(xml: &str, modern: bool) -> Restarts {
             continue;
         }
         out.n += 1;
-        let code = field(ev, "BugcheckCode").and_then(|v| v.parse::<u64>().ok());
+        let code = field(ev, "BugcheckCode").and_then(|v| v.parse::<u64>().ok()).map(plain_code);
         if let Some(c) = code.filter(|c| *c != 0) {
             out.bsod += 1;
             let hex = |k: usize| field(ev, &format!("BugcheckParameter{k}")).and_then(|v| u64::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()).unwrap_or(0);
@@ -1766,6 +1768,13 @@ pub(crate) fn first_unclean(xml: &str) -> Option<(String, String)> {
         let t = r.last.or(r.held_last).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
         (r.n + r.held > 0).then(|| (t, r.stops.first().map(|s| stop_text(s.1)).unwrap_or_default()))
     })
+}
+
+/// Small dumps and Kernel-Power 41 give some stop codes with 0x10000000 on top: 0x1000007E means the same as 0x7E
+/// and has the same parameters (Microsoft's bug check reference: 0x1000007E, 0x1000007F, 0x1000008E, 0x100000EA).
+/// The 7700X's dumps of 2026-12-23 and 12-26 say 0x1000007E, Windows Error Reporting says 0x0000007e.
+pub(crate) fn plain_code(code: u64) -> u64 {
+    if code >> 28 == 1 { code & 0x0FFF_FFFF } else { code }
 }
 
 /// "0x50 PAGE_FAULT_IN_NONPAGED_AREA"
@@ -2932,6 +2941,10 @@ mod tests {
         assert_eq!(stops[0].1, 0x50);
         assert_eq!(stops[0].2, [0xfffff80761685a40, 0x10, 0xfffff807e1685a40, 0x2]);
         assert!(super::bit_flip(0x50, &stops[0].2));
+        // 0x1000007E, as the event of the 7700X has it
+        let stops = super::parse_kp41(&x.replace(">80<", ">268435582<"), true).stops;
+        assert_eq!(super::stop_text(stops[0].1), "0x7E SYSTEM_THREAD_EXCEPTION_NOT_HANDLED");
+        assert_eq!((super::plain_code(0x100000D1), super::plain_code(0xC000021A), super::plain_code(0x1A1)), (0xD1, 0xC000021A, 0x1A1));
         // a read (not a fetch), the same address, or a few bytes on across a page: no bit flip
         assert!(!super::bit_flip(0x50, &[0xfffff80761685a40, 0x0, 0xfffff807e1685a40, 0x2]));
         assert!(!super::bit_flip(0x50, &[0xfffff807e1685a40, 0x10, 0xfffff807e1685a40, 0x2]));

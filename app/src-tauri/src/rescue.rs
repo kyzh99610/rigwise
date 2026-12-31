@@ -98,6 +98,8 @@ struct Crash {
     params: [u64; 4],
     /// the driver the address belongs to that the stop code names
     module: String,
+    /// that driver is Windows' own file
+    windows_own: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -598,7 +600,10 @@ fn crashes(windows: &Path) -> Option<Vec<Crash>> {
     let mut out: Vec<Crash> = vec![];
     for p in files {
         match dump(&p) {
-            Ok(Some(c)) if !out.iter().any(|o| (o.when - c.when).abs() < 120 && o.code == c.code) => out.push(c),
+            Ok(Some(mut c)) if !out.iter().any(|o| (o.when - c.when).abs() < 120 && o.code == c.code) => {
+                c.windows_own = windows_own(windows, &c.module);
+                out.push(c);
+            }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
@@ -607,6 +612,13 @@ fn crashes(windows: &Path) -> Option<Vec<Crash>> {
     out.sort_by_key(|c| std::cmp::Reverse(c.when));
     out.truncate(20);
     Some(out)
+}
+
+/// Whether a driver named in a dump is a file of Microsoft's in this Windows. The name comes out of the dump, so only
+/// a bare one is looked up.
+fn windows_own(windows: &Path, module: &str) -> bool {
+    let bare = !module.is_empty() && !module.contains(['\\', '/', ':']);
+    bare && [r"System32\drivers", "System32"].iter().map(|d| windows.join(d).join(module)).any(|p| p.is_file() && util::version_string(&p.to_string_lossy(), "CompanyName") == "Microsoft Corporation")
 }
 
 fn dump(p: &Path) -> std::io::Result<Option<Crash>> {
@@ -623,7 +635,7 @@ fn of_dump(b: &[u8]) -> Option<Crash> {
     if !b.starts_with(b"PAGEDU64") {
         return None;
     }
-    let code = u32_at(b, 0x38)? as u64;
+    let code = crate::hw::plain_code(u32_at(b, 0x38)? as u64);
     let mut params = [0u64; 4];
     for (i, p) in params.iter_mut().enumerate() {
         *p = u64_at(b, 0x40 + 8 * i)?;
@@ -658,6 +670,9 @@ fn module_at(b: &[u8], ip: u64) -> Option<String> {
     })
 }
 
+/// Codes that unstable memory leaves as well as a driver that writes to the wrong place.
+const MEMORY: [u64; 17] = [0x18, 0x19, 0x1A, 0x1E, 0x3B, 0x4E, 0x50, 0x7E, 0x7F, 0x8E, 0xC2, 0xFC, 0x109, 0x139, 0x13A, 0x154, 0x1A1];
+
 /// What a stop code usually comes from, and what helps.
 fn meaning(c: &Crash) -> (String, Vec<String>) {
     let safe = || tr!("在恢复环境里选“疑难解答 → 高级选项 → 启动设置”，重启后按 4 进安全模式，卸载最近装的驱动或软件");
@@ -678,15 +693,25 @@ fn meaning(c: &Crash) -> (String, Vec<String>) {
             tr!("Windows 自己的系统文件或注册表坏了，常见于更新没装完，或者突然断电之后。"),
             vec![uninstall_updates(), tr!("再试“系统还原”和“启动修复”")],
         ),
-        0x10E | 0x113 | 0x116 | 0x117 | 0x119 => (tr!("显卡或者显卡驱动出了问题。"), vec![safe(), tr!("断电后把显卡重新插一次；有核显的话，拔掉独立显卡再试")]),
+        0xEA | 0x10E | 0x113 | 0x116 | 0x117 | 0x119 => (tr!("显卡或者显卡驱动出了问题。"), vec![safe(), tr!("断电后把显卡重新插一次；有核显的话，拔掉独立显卡再试")]),
         0x9C | 0x101 | 0x124 => (
             tr!("硬件自己报了错，一般是处理器、内存、主板或者供电的问题，重装 Windows 解决不了。"),
             vec![defaults(), tr!("有几根内存条的话，只留一根，换着试")],
         ),
         0x0A | 0x9F | 0xD1 | 0x133 => (tr!("多半是某个驱动的问题。"), vec![safe(), tr!("再试“系统还原”")]),
-        0x18 | 0x19 | 0x1A | 0x1E | 0x3B | 0x4E | 0x50 | 0x7E | 0x7F | 0xC2 | 0xFC | 0x109 | 0x139 | 0x13A | 0x154 | 0x1A1 => (tr!("内存不稳定，或者某个驱动写错了内存。"), vec![defaults(), safe()]),
+        code if MEMORY.contains(&code) => (tr!("内存不稳定，或者某个驱动写错了内存。"), vec![defaults(), safe()]),
         _ => (tr!("机灵没有这个代码的现成解释，可以在微软的网站上搜它。"), vec![]),
     }
+}
+
+/// How many blue screens with one of the memory's codes came within a fortnight, the newest included, and how many
+/// different codes they had. One broken driver keeps leaving the same code; damaged data turns up anywhere (7700X,
+/// 2026-12-23 to 12-26: 0x7E, 0x4E, 0x7E).
+fn mixed(all: &[Crash], within: i64) -> Option<(usize, usize)> {
+    let newest = all.first().filter(|c| MEMORY.contains(&c.code))?;
+    let near: Vec<u64> = all.iter().filter(|c| newest.when - c.when <= within && MEMORY.contains(&c.code)).map(|c| c.code).collect();
+    let kinds = near.iter().collect::<std::collections::HashSet<_>>().len();
+    (near.len() > 2 && kinds > 1).then_some((near.len(), kinds))
 }
 
 /// The newest blue screen, when it was among the last things that happened on this Windows.
@@ -700,11 +725,18 @@ fn of_crashes(w: &Installed) -> Vec<Finding> {
     let (why, mut steps) = meaning(c);
     let mut detail = vec![tr!("时间是 {time}。", time = w.zone.text(c.when)), why];
     if !c.module.is_empty() && !crate::hw::bit_flip(c.code, &c.params) {
-        detail.push(tr!("出错的地方在 {module} 里，先怀疑它，但不一定就是它的错。", module = c.module));
+        detail.push(if c.windows_own {
+            tr!("出错的地方在 {module} 里。这是 Windows 自己的文件，多半是别的驱动或者不稳定的硬件连累了它。", module = c.module)
+        } else {
+            tr!("出错的地方在 {module} 里，先怀疑它，但不一定就是它的错。", module = c.module)
+        });
     }
     let same = all.iter().filter(|o| o.code == c.code).count();
     if same > 1 {
         detail.push(tr!("同样的代码一共留下了 {n} 次记录。", n = same));
+    }
+    if let Some((n, kinds)) = mixed(all, RECENT) {
+        detail.push(tr!("两周内这样的蓝屏有 {n} 次，代码有 {kinds} 种：这更像内存或处理器不稳定，不像某一个驱动的问题。", n, kinds));
     }
     steps.dedup();
     vec![finding("crash", Weight::Warn, tr!("最近一次蓝屏：{code}", code = crate::hw::stop_text(c.code)), sentences(&detail), &steps)]
@@ -718,6 +750,7 @@ fn sentences(all: &[String]) -> String {
 
 /// The time of the last event, and the events that matter of the 30 days before it, newest first, as wevtutil prints
 /// them. Read from a copy: the event log service opens the file it is given, and this one belongs to the PC.
+/// Ntfs 130 isn't asked for: it says that the file system "has now been repaired", which is no error (7700X, 2026-12-26).
 fn events(windows: &Path) -> Result<(Option<i64>, String), String> {
     const MOST: u64 = 256 << 20;
     let from = windows.join(r"System32\winevt\Logs\System.evtx");
@@ -750,7 +783,7 @@ fn events(windows: &Path) -> Result<(Option<i64>, String), String> {
         let sources = "(Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) \
             or (Provider[@Name='disk'] and (EventID=7 or EventID=11 or EventID=51 or EventID=52 or EventID=153)) \
             or ((Provider[@Name='storahci'] or Provider[@Name='stornvme'] or Provider[@Name='iaStorVD'] or Provider[@Name='iaStorAVC']) and EventID=129) \
-            or ((Provider[@Name='Ntfs'] or Provider[@Name='Microsoft-Windows-Ntfs']) and (EventID=55 or EventID=130 or EventID=131)))";
+            or ((Provider[@Name='Ntfs'] or Provider[@Name='Microsoft-Windows-Ntfs']) and (EventID=55 or EventID=131)))";
         Ok((last, ask(format!("*[System[{sources}{since}]]"), 1000)?))
     });
     let _ = std::fs::remove_file(&copy);
@@ -1182,6 +1215,10 @@ mod tests {
         // an address outside every driver, and a code whose parameters are none
         assert_eq!(of_dump(&small_dump(0xD1, [1, 2, 0, 0x10])).unwrap().module, "");
         assert_eq!(of_dump(&small_dump(0x124, [0, 0xFFFF_F800_2000_1234, 0, 0])).unwrap().module, "");
+        // the same code as small dumps write it
+        let c = of_dump(&small_dump(0x1000_007E, [0, 0xFFFF_F800_2000_1234, 0, 0])).unwrap();
+        assert_eq!((c.code, c.module.as_str()), (0x7E, "nvlddmkm.sys"));
+        assert_eq!(of_dump(&small_dump(0xC000_021A, [0; 4])).unwrap().code, 0xC000_021A);
         // cut off, damaged, empty
         let whole = small_dump(0x50, [0, 0, 0xFFFF_F800_1000_0010, 0]);
         assert_eq!(of_dump(&whole).unwrap().module, "ntoskrnl.exe");
@@ -1192,6 +1229,28 @@ mod tests {
         wild[0x2030..0x2038].fill(0xFF);
         assert_eq!(of_dump(&wild).unwrap().module, "");
         assert!(of_dump(&[0; 0x4000]).is_none() && of_dump(b"").is_none());
+    }
+
+    /// The three blue screens of the 7700X, and what isn't like them.
+    #[test]
+    fn blue_screens_of_different_kinds() {
+        const DAY: i64 = 86400;
+        let c = |days: i64, code: u64| Crash { when: THEN + days * DAY, code, module: "Ntfs.sys".into(), windows_own: true, ..Default::default() };
+        let on = |crashes: Vec<Crash>| of_crashes(&Installed { last: Some(THEN + 20 * DAY), crashes: Some(crashes), ..Default::default() });
+        let all = [c(15, 0x7E), c(14, 0x4E), c(12, 0x7E)];
+        assert_eq!(mixed(&all, 14 * DAY), Some((3, 2)));
+        let f = on(all.to_vec());
+        assert!(f[0].title.contains("0x7E SYSTEM_THREAD") && f[0].steps[0].contains("XMP") && f[0].detail.contains("Ntfs.sys"), "{f:?}");
+        // the same code each time, only two of them, the third long ago, or the graphics card's
+        assert_eq!(mixed(&[c(15, 0x7E), c(14, 0x7E), c(12, 0x7E)], 14 * DAY), None);
+        assert_eq!(mixed(&[c(15, 0x7E), c(14, 0x4E)], 14 * DAY), None);
+        assert_eq!(mixed(&[c(15, 0x7E), c(14, 0x4E), c(0, 0x1A)], 14 * DAY), None);
+        assert_eq!(mixed(&[c(15, 0x116), c(14, 0x119), c(12, 0x7E)], 14 * DAY), None);
+        assert_eq!(mixed(&[], 14 * DAY), None);
+        // a file of Windows' and names that are none
+        let windows = PathBuf::from(util::windir());
+        assert!(windows_own(&windows, "ntoskrnl.exe") && windows_own(&windows, "Ntfs.sys"));
+        assert!(!windows_own(&windows, "not-there.sys") && !windows_own(&windows, "") && !windows_own(&windows, r"..\System32\ntoskrnl.exe"));
     }
 
     #[test]
