@@ -4007,7 +4007,7 @@ function summarySentence() {
   if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: count(drvCount()) }));
   if (biosNew()) todo.push(t("BIOS 有新版本"));
   if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: count(wuCount()) }));
-  if (clockOff()) todo.push(t("电脑时间不对"));
+  if (clockOff()) todo.push(t("电脑时间不准"));
   if (failCount()) todo.push(t("{n} 个更新装失败了", { n: count(failCount()) }));
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: count(diskBad()) }));
   else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: count(diskWarn()) }));

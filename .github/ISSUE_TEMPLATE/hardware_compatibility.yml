@@ -1,5 +1,5 @@
 name: Unsupported hardware / 硬件没认出来
-description: A motherboard, processor, graphics card or sensor chip isn't recognised, or readings are missing / 主板、处理器、显卡或传感器芯片没认出来，或者少了读数
+description: A motherboard, processor, graphics card or sensor chip isn't recognized, or readings are missing / 主板、处理器、显卡或传感器芯片没认出来，或者少了读数
 title: "[Hardware] "
 labels: ["hardware"]
 body:
@@ -14,7 +14,7 @@ body:
     id: version
     attributes:
       label: RigWise version / 机灵版本
-      placeholder: "0.9.4"
+      placeholder: "0.10.0"
     validations:
       required: true
   - type: input

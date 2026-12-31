@@ -197,6 +197,7 @@ Keep them in every build.
   Start it from the PowerShell tool, not Bash.
 - Installer and releases: `docs/notes/release.md`. Anything published is built with `npm run release`: a plain `tauri build` puts the builder's user folder into the exe.
 - Git: commit locally; push only when the maintainer asks.
+  The first line of a commit message is English (also of a merge, and `RigWise 0.10.1` for a version): GitHub shows it beside every file on the front page. The text below it may be Chinese.
 
 ## Working with several sessions (since 2026-12-12)
 Several Claude sessions on different PCs work on this repo.
