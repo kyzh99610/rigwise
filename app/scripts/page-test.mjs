@@ -51,6 +51,9 @@ const FULL = make.all(true, MARK);
 // the startup page's own words: a Store app a policy switched on, and hints with their tags
 ["unused", "fixed", "crash"].forEach((level, i) => Object.assign(FULL.scan_startup.items[i], { hint: { level, text: MARK } }));
 FULL.scan_startup.items[1].kind = "store";
+// drivers and devices that matter (the case `harmless` has the others)
+for (const x of FULL.scan_catalog_drivers.drivers) x.optional = false;
+for (const x of [...FULL.get_system_info.problem_devices, ...FULL.scan_drivers.problem_devices]) x.harmless = false;
 const EMPTY = make.all(false);
 // a normal start: case `guard` has the other kind
 FULL.startup_held = EMPTY.startup_held = null;
@@ -957,6 +960,38 @@ const CASES = {
       const after = await named();
       if (after) out.push(`${command}: the device that is gone is still named on: ${after}`);
       if (await js(`__args.some((x) => x[0] === "scan_drivers")`)) out.push(`${command}: started a driver scan`);
+    }
+  },
+
+  /** a device that needs nothing done is explained on the driver page and is no fault on the overview */
+  async harmless(out) {
+    const extra = { name: "SAMPLE SES DEVICE", code: 28, meaning: "SAMPLE MEANING", hardware_id: "SAMPLE", driver_may_help: true, harmless: true, usb_place: "" };
+    const fault = { ...extra, name: "SAMPLE FAULT", code: 43, harmless: false };
+    const text = (page) => go(page).then(() => js(`document.querySelector("#main").innerText`));
+    for (const [list, has, not] of [[[extra], ["一切正常"], ["SAMPLE SES", "有问题的设备"]], [[extra, fault], ["1 个设备没有正常工作", "有 1 个设备工作不正常", "SAMPLE FAULT"], ["一切正常", "SAMPLE SES"]]]) {
+      const a = structuredClone(FINE);
+      a.get_system_info.problem_devices = a.scan_drivers.problem_devices = list;
+      // its driver is offered, but asks for nothing either
+      a.scan_catalog_drivers.drivers = [{ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: "ses", kind: "missing", instead: "", optional: true, devices: [{ instance: "ses", name: extra.name, current: "" }] }];
+      await open(a);
+      const home = await text("home"), drivers = await text("drivers");
+      const box = await js(`document.querySelector('#main [data-sel="catalog"][data-id="ses"]')?.checked`);
+      if (box !== false || !drivers.includes("可装可不装")) out.push(`its driver: ticked ${box}, ${drivers.includes("可装可不装") ? "" : "not "}said to be optional`);
+      for (const x of has) if (!home.includes(x)) out.push(`${list.length} devices, the overview doesn't say ${x}: ${home.slice(0, 500)}`);
+      for (const x of not) if (home.includes(x)) out.push(`${list.length} devices, the overview says ${x}`);
+      for (const d of list) if (!drivers.includes(d.name)) out.push(`the driver page doesn't list ${d.name}`);
+      if (!drivers.includes(list.length === 1 ? "没装驱动的设备\n" : "有问题的设备\n") || (list.length === 1 && drivers.includes("有问题的设备"))) out.push(`${list.length} devices: the wrong heading on the driver page`);
+    }
+    if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "en", "de"]) {
+      const a = structuredClone(FINE), words = lang === "zh-CN" ? {} : JSON.parse(fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8"));
+      a.get_system_info.problem_devices = a.scan_drivers.problem_devices = [{ ...extra, name: "WD SES Device USB Device", hardware_id: "USBSTOR\\OtherWD______SES_Device______2003", meaning: ((k) => words[k] ?? k)("这是移动硬盘自带的控制接口，只有厂商自己的软件（设密码、调指示灯）用得上。没装驱动不影响存取文件，可以不管") }];
+      a.scan_catalog_drivers.drivers = [{ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: "ses", kind: "missing", instead: "", optional: true, model: "WD SES Device", provider: "Western Digital Technologies", version: "4.55.25.661", category: "Sample", date: "2020-07-06", size_text: "25 KB", devices: [{ instance: "ses", name: "WD SES Device USB Device", current: ((k) => words[k] ?? k)("没有驱动") }] }];
+      await open(a, { lang });
+      await go("drivers");
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
+      await js(`document.querySelector('#main [data-act="rescan-devices"]').scrollIntoView({ block: "center" })`);
+      fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `harmless-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      await cdp("Emulation.clearDeviceMetricsOverride");
     }
   },
 

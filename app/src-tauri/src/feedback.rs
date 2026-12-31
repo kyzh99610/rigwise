@@ -267,7 +267,7 @@ fn short(p: &Parts) -> String {
     for (k, v) in events {
         r.push_str(&format!("- {k}: {v}\n"));
     }
-    for d in p.problems {
+    for d in p.problems.iter().filter(|d| !d.harmless) {
         r.push_str(&format!("- {}: {} · {} {} ({})\n", tr!("没有正常工作的设备"), d.name, d.code, d.meaning, d.hardware_id));
     }
 

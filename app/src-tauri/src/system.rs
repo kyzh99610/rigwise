@@ -142,6 +142,9 @@ pub struct ProblemDevice {
     /// A driver could fix it (false for a USB device that never answered: a cable / port problem, and
     /// for what a graphics card that was taken out left, `oldgpu::left_behind`).
     pub driver_may_help: bool,
+    /// Nothing the user needs is missing (`drive_extra` without a driver): the driver page explains it,
+    /// the overview doesn't list or count it.
+    pub harmless: bool,
     /// For a USB device: which hub port it is plugged into and what else is on that hub, ready to
     /// show (`usb_place_text`); empty for other devices.
     pub usb_place: String,
@@ -563,18 +566,32 @@ pub fn problem_devices(w: &WMIConnection) -> Result<Vec<ProblemDevice>, String> 
     Ok(out)
 }
 
+/// The control interface an external drive shows beside the disk itself (SCSI enclosure services, "WD SES
+/// Device USB Device"): only its maker's programs use it, to set a password or the light. Windows has no
+/// driver of its own for it, so it stays at code 28 until Western Digital's is there, and the disk works
+/// without. The names are those Western Digital's driver lists for WD, SanDisk and G-DRIVE.
+/// Seen on a PC with an i5-14400 (2026-12-30), whose owner took it for a fault.
+pub(crate) fn drive_extra(hardware_id: &str) -> bool {
+    let id = hardware_id.to_lowercase();
+    [r"usbstor\other", r"scsi\enclosure"].iter().filter_map(|p| id.strip_prefix(p)).any(|x| x.contains("ses_device") || x.contains("my_book_device"))
+}
+
 fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) -> ProblemDevice {
     let usb = usb_link_failure(&hardware_id);
+    let harmless = code == 28 && drive_extra(&hardware_id);
     ProblemDevice {
         name: if name.is_empty() { tr!("未知设备") } else { name },
         code,
         meaning: if usb {
             tr!("USB 设备没有正常应答，装驱动解决不了：拔下重插，换个 USB 口或数据线（机箱前面板的口改插主板后面的），还不行就是设备或线坏了")
+        } else if harmless {
+            tr!("这是移动硬盘自带的控制接口，只有厂商自己的软件（设密码、调指示灯）用得上。没装驱动不影响存取文件，可以不管")
         } else {
             problem_meaning(code)
         },
         hardware_id,
         driver_may_help: !usb,
+        harmless,
         usb_place: usb_place(instance)
             .map(|mut p| {
                 if usb {
@@ -1589,6 +1606,23 @@ mod tests {
         assert!(super::usb_link_failure(r"usb\set_address_failure"));
         assert!(!super::usb_link_failure(r"USB\VID_1532&PID_0099&REV_0200"));
         assert!(!super::usb_link_failure(""));
+    }
+
+    #[test]
+    fn an_external_drives_control_interface_is_no_fault() {
+        // as on the i5-14400 PC (2026-12-30): a WD drive that works, and this beside it without a driver
+        let id = r"USBSTOR\OtherWD______SES_Device______2003";
+        let p = problem_device("WD SES Device USB Device".into(), 28, id.into(), r"USBSTOR\OTHER&VEN_WD&PROD_SES_DEVICE&REV_2003\0&1");
+        assert!(p.harmless && p.driver_may_help && p.meaning != problem_meaning(28), "{p:?}");
+        // through UASP, and the other makers Western Digital's driver lists
+        for x in [r"SCSI\EnclosureWD______SES_Device______2003", r"USBSTOR\OtherSanDisk_SES_Device______1.00", r"USBSTOR\OtherWD______My_Book_Device__1010"] {
+            assert!(drive_extra(x), "{x}");
+        }
+        // with any other problem it is one like every device's; a disk, or something else without a driver, always
+        assert!(!problem_device("x".into(), 10, id.into(), "X").harmless);
+        for x in [r"USBSTOR\DiskWD______My_Passport_2626__2003", r"SCSI\DiskNVMe____SES_Device______1", r"PCI\VEN_1022&DEV_15E2", ""] {
+            assert!(!problem_device("x".into(), 28, x.into(), "X").harmless, "{x}");
+        }
     }
 
     use super::*;

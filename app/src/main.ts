@@ -11,7 +11,7 @@ logErrors("main window");
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
-type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; usb_place: string };
+type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; harmless: boolean; usb_place: string };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
   gpus: Gpu[]; problem_devices: Problem[]; problems_unread?: boolean; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
@@ -76,7 +76,7 @@ type GuideApp = { name: string; winget: string[]; version: string; can_install: 
 type CatDevice = { instance: string; name: string; current: string };
 type CatalogDriver = {
   guid: string; title: string; provider: string; model: string; version: string; date: string; size: number; size_text: string;
-  category: string; kind: "missing" | "generic" | "newer" | "store"; devices: CatDevice[]; hwid: string; instead: string; instead_date: string;
+  category: string; kind: "missing" | "generic" | "newer" | "store"; devices: CatDevice[]; hwid: string; instead: string; instead_date: string; optional: boolean;
 };
 /** A device whose chip maker has a newer driver in the catalog, but only for other makers' hardware IDs. */
 type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
@@ -1453,7 +1453,7 @@ async function scanCatalog(auto = false) {
     return;
   }
   // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
-  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store" && !x.instead, catKeys);
+  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store" && catCounts(x), catKeys);
   S.cat = cat;
   if (cat.throttled || cat.offline) retryLater(S.catRetry, () => void scanCatalog(true));
   render();
@@ -3496,7 +3496,9 @@ const isFirmware = (x: { class: string }) => x.class.toLowerCase() === "firmware
 /** A Windows Update driver worth installing: not older than the running one, for a device in the PC,
  *  and not one the maker's own newer package on this page replaces (drivers.rs `DriverUpdate::counts`). */
 const wuCounts = (x: DriverUpdate) => !x.older && !x.absent && !x.instead;
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.filter((x) => !x.instead).length ?? 0) + vendorCount() : 0);
+/** A catalog driver that is worth installing: not one the maker's card has newer, nor one nothing needs. */
+const catCounts = (x: CatalogDriver) => !x.instead && !x.optional;
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.filter(catCounts).length ?? 0) + vendorCount() : 0);
 /** a newer BIOS: from the maker's site (bios.rs) or offered by Windows Update */
 const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
 /** Windows installs Defender's definitions by itself several times a day: listed, but nothing to do, so
@@ -4017,7 +4019,7 @@ function summarySentence() {
   if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: count(crashCount()) }));
   // what the cards and lists below the summary show as well (0.8.18 review: the summary said
   // "all fine" above a device list, a restart banner or a failed hardware-error read)
-  const problemDevices = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).length;
+  const problemDevices = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).filter((p) => !p.harmless).length;
   if (problemDevices) todo.push(t("{n} 个设备没有正常工作", { n: count(problemDevices) }));
   if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
   // Defender's list of open threats can be read by administrators only, so then it should have been read
@@ -4078,7 +4080,8 @@ function pageHome() {
         .join("")
     // its line is there from the start, or everything below moves down when the names come in
     : S.sysErr ? "" : `<span class="chip" style="visibility:hidden">&nbsp;</span>`;
-  const problems = s?.problem_devices ?? [];
+  // what needs nothing done is only explained on the driver page
+  const problems = (s?.problem_devices ?? []).filter((p) => !p.harmless);
   // only drives whose health was actually read count as healthy
   const diskGood = S.disks?.disks.filter((d) => d.health === "good").length ?? 0;
   const diskNum = !S.disks ? "—" : diskNone() ? "!" : diskBad() ? t("{n} 块有风险", { n: diskBad() }) : diskWarn() ? t("{n} 块注意", { n: diskWarn() }) : t("{n} 块健康", { n: diskGood });
@@ -5064,6 +5067,8 @@ function catalogHtml(busy: boolean): string {
         return `<tr><td class="chk"><input type="checkbox" data-sel="catalog" data-id="${esc(x.guid)}" ${S.catSel.has(x.guid) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(x.model)}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div>${x.instead
           ? `<span class="tag" style="margin-left:0">${esc(t("上面有官方新版"))}</span><div class="meta">${esc(t("上面显卡（或厂商）卡片里有厂商官网的 {version}（{date}），不比这一版旧。装官网那一版就够了，所以这一版没有勾选。", { version: x.instead, date: x.instead_date }))}</div>`
+          : x.optional && x.kind === "missing"
+          ? `<span class="tag" style="margin-left:0">${esc(t("可装可不装"))}</span><div class="meta">${esc(t("没有它也能正常存取文件，所以没有勾选。装上后，设备管理器里的黄色感叹号会消失。"))}</div>`
           : `<span class="tag ${cls}" style="margin-left:0">${esc(label)}</span>`}</td>
         <td>${twins(x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`), (h, n) => h.replace("</div>", ` ×${n}</div>`)).join("")}</td>
         <td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td><td>${statusHtml(S.drvStatus[x.guid], true)}</td></tr>`;
@@ -5414,7 +5419,7 @@ function pageDrivers() {
   if (wuCount())
     h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: wuCount() }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
-    h += `<h2>${esc(t("有问题的设备"))}</h2><div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
+    h += `<h2>${esc(d.problem_devices.every((p) => p.harmless) ? t("没装驱动的设备") : t("有问题的设备"))}</h2><div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
       <button class="btn sm" data-act="rescan-devices" ${busy ? "disabled" : ""}>${esc(t("重新检测硬件"))}</button></div>
       <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${d.problem_devices
       .map(problemRow)

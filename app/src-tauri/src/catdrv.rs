@@ -87,6 +87,8 @@ pub struct CatalogDriver {
     /// (`drivers::mark_catalog`)
     pub instead: String,
     pub instead_date: String,
+    /// nothing needs it (`system::drive_extra`): listed, but neither ticked nor counted
+    pub optional: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -233,6 +235,10 @@ fn current_driver(instance: &str) -> Option<Current> {
 fn wanted(instance: &str, class: &str, hw: &[String]) -> bool {
     const BUSES: &[&str] = &["PCI\\", "USB\\", "HDAUDIO\\", "INTELAUDIO\\", "ACPI\\", "HID\\"];
     let Some(first) = hw.first() else { return false };
+    // of an external drive only its control interface, never the disk
+    if instance.starts_with("USBSTOR\\") || instance.starts_with("SCSI\\") {
+        return crate::system::drive_extra(first);
+    }
     if !BUSES.iter().any(|b| instance.starts_with(b)) || instance.starts_with("USB\\ROOT_HUB") {
         return false;
     }
@@ -337,6 +343,12 @@ fn base_id(id: &str) -> String {
 /// a cut-off search is repeated with this Windows version added (`narrow_terms`).
 fn queries(d: &Dev) -> Vec<String> {
     let Some(first) = d.ids.first() else { return vec![] };
+    // an external drive's control interface: its first ID ends in the four characters of the firmware's
+    // revision ("USBSTOR\OtherWD______SES_Device______2003"), which no package lists
+    if crate::system::drive_extra(first) {
+        let plain = d.ids.iter().take(d.hw).find(|i| i.len() + 4 == first.len() && first.starts_with(i.as_str()));
+        return vec![plain.unwrap_or(first).to_uppercase()];
+    }
     let base = base_id(first);
     let mut q = Vec::new();
     if first.starts_with("pci\\") || first.starts_with("hdaudio\\") || first.starts_with("intelaudio\\") {
@@ -1218,6 +1230,7 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
             hwid: p.hwid.clone(),
             instead: String::new(),
             instead_date: String::new(),
+            optional: crate::system::drive_extra(&p.hwid),
         });
     }
     add_store_switches(&devs, &mut out, &in_wu, &mut store_of);
@@ -1599,6 +1612,7 @@ fn add_store_switches(devs: &[Dev], out: &mut CatalogScan, in_wu: &dyn Fn(&str, 
             hwid: d.ids.get(b.pos).cloned().unwrap_or_default(),
             instead: String::new(),
             instead_date: String::new(),
+            optional: false,
         });
     }
 }
@@ -2794,7 +2808,7 @@ AMD = "Advanced Micro Devices, Inc"
     /// What the scan does with small packages it looked into, and with one that didn't arrive.
     #[test]
     fn packages_that_did_not_arrive_are_not_offered() {
-        let drv = |guid: &str| CatalogDriver { guid: guid.into(), title: String::new(), provider: "AMD".into(), model: guid.into(), version: "2.0.0.29".into(), date: String::new(), size: 1, size_text: String::new(), category: String::new(), kind: "newer", devices: vec![], hwid: String::new(), instead: String::new(), instead_date: String::new() };
+        let drv = |guid: &str| CatalogDriver { guid: guid.into(), title: String::new(), provider: "AMD".into(), model: guid.into(), version: "2.0.0.29".into(), date: String::new(), size: 1, size_text: String::new(), category: String::new(), kind: "newer", devices: vec![], hwid: String::new(), instead: String::new(), instead_date: String::new(), optional: false };
         let mut out = CatalogScan { drivers: ["real", "names", "lost", "big"].map(drv).into(), failed: 1, ..Default::default() };
         let seen = HashMap::from([("real".to_string(), Peek::Driver), ("names".into(), Peek::NamesOnly), ("lost".into(), Peek::Lost("dns".into()))]);
         settle_peeks(&mut out, &seen);
@@ -2961,6 +2975,38 @@ AMD = "Advanced Micro Devices, Inc"
 
     fn cur(version: &str, date: &str, matching: &str, inf: &str) -> Option<Current> {
         Some(Current { version: version.into(), date: date.into(), provider: "P".into(), matching: matching.into(), inf: inf.into() })
+    }
+
+    /// The IDs Windows gives the control interface of a WD external drive.
+    const SES: &[&str] = &["usbstor\\otherwd______ses_device______2003", "usbstor\\otherwd______ses_device______", "usbstor\\otherwd______", "usbstor\\wd______ses_device______2"];
+
+    #[test]
+    fn an_external_drives_control_interface_is_looked_up() {
+        let hw: Vec<String> = SES.iter().map(|s| s.to_string()).collect();
+        assert!(wanted("USBSTOR\\OTHER&VEN_WD&PROD_SES_DEVICE&REV_2003\\0&1", "", &hw));
+        // never the disk itself, on whatever bus
+        for id in ["usbstor\\diskwd______my_passport_2626__2003", "scsi\\diskrog_____esd-s1c_________0___"] {
+            let instance = if id.starts_with("scsi") { "SCSI\\DISK&VEN_ROG&PROD_ESD-S1C\\6&0" } else { "USBSTOR\\DISK&VEN_WD&PROD_MY_PASSPORT\\0&0" };
+            assert!(!wanted(instance, "DiskDrive", &[id.to_string()]) && !wanted(instance, "", &[id.to_string()]), "{id}");
+        }
+        // packages list the ID without the revision, so that is what is searched for
+        let d = Dev { problem: 28, ..dev(SES, None) };
+        assert_eq!(queries(&d), ["USBSTOR\\OTHERWD______SES_DEVICE______"]);
+        assert_eq!(verdict(&d, 1, "4.55.25.661", "2020-07-06"), Verdict::Offer("missing"));
+    }
+
+    /// Read-only: what the catalog has for the control interface of a WD external drive, which none of
+    /// our PCs has (cargo test --lib live_catalog_ses -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_catalog_ses() {
+        let (client, gate, os) = (Http::new().unwrap(), Gate::default(), os());
+        let d = Dev { problem: 28, ..dev(SES, None) };
+        let rows: Vec<Row> = queries(&d).iter().flat_map(|q| search(&client, q, &gate).unwrap().0).collect();
+        let detail = |guid: &str| get(&client, &format!("{DETAIL}{guid}"), detail_complete, &gate).ok().map(|h| parse_detail(&h));
+        let p = choose(&d, &rows, &HashMap::new(), &detail, &os).0.expect("a package");
+        println!("{} rows; {} {} {} ({}) {} via {}", rows.len(), p.kind, p.det.provider, p.det.version, p.det.date, p.row.guid, p.hwid);
+        assert_eq!((p.kind, p.hwid.as_str()), ("missing", SES[1]));
     }
 
     #[test]

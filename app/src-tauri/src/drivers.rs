@@ -2222,7 +2222,7 @@ mod tests {
         let offer = |date: &str, kind: &'static str, on: &[&str]| CatalogDriver {
             guid: "g".into(), title: String::new(), provider: "Intel".into(), model: "m".into(), version: "32.0.101.8509".into(), date: date.into(), size: 1, size_text: String::new(),
             category: String::new(), kind, devices: on.iter().map(|i| CatDevice { instance: i.to_string(), name: "d".into(), current: String::new() }).collect(),
-            hwid: String::new(), instead: String::new(), instead_date: String::new(),
+            hwid: String::new(), instead: String::new(), instead_date: String::new(), optional: false,
         };
         let marked = |o: CatalogDriver, maker: &[MakerNew]| {
             let mut s = CatalogScan { drivers: vec![o], ..Default::default() };
@@ -2256,7 +2256,7 @@ mod tests {
             let x = CatalogDriver {
                 guid: "g".into(), title: String::new(), provider: "Intel Corporation".into(), model: "m".into(), version: offered.into(), date: "2026-02-05".into(), size: 1, size_text: String::new(),
                 category: String::new(), kind: "newer", devices: vec![CatDevice { instance: audio.into(), name: "HD Audio Driver for Display Audio".into(), current: String::new() }],
-                hwid: String::new(), instead: String::new(), instead_date: String::new(),
+                hwid: String::new(), instead: String::new(), instead_date: String::new(), optional: false,
             };
             let mut s = CatalogScan { drivers: vec![x], lagging: vec![l], ..Default::default() };
             mark_catalog(&mut s, maker);

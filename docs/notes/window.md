@@ -85,7 +85,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Defender's definitions aren't counted as an update in the badge and the overview (`wuCount`): Windows installs them by itself several times a day.
 - Ignoring a program, a registry entry or a tip shows a toast with 撤销; `toast()` takes such a button as its third argument.
 - What asks for nothing is folded: device cards with nothing to do, Windows Update drivers that are older or not needed, empty clean-up rows, the device list, the log. Tips are open only when there are one or two (13900KS: seven open ones filled 2600 px above the hardware itself).
-- The overview's summary counts problem devices, a pending restart and an unreadable hardware-error log, and says "still checking" while scans run.
+- The overview's summary counts problem devices (not the harmless ones, see [drivers.md](drivers.md)), a pending restart and an unreadable hardware-error log, and says "still checking" while scans run.
 
 ## “Everything is fine” only when every source answered
 
