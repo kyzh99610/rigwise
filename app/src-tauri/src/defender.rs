@@ -1501,7 +1501,7 @@ fn recovery_on(text: &str) -> Option<bool> {
 }
 
 /// Whether BitLocker (or device encryption) protects the Windows drive now.
-fn system_drive_locked() -> Result<bool, String> {
+pub(crate) fn system_drive_locked() -> Result<bool, String> {
     let w = WMIConnection::with_namespace_path(r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption").map_err(|e| e.to_string())?;
     let drive = util::system_drive();
     let rows = system::wmi_query(&w, "SELECT DriveLetter, ProtectionStatus FROM Win32_EncryptableVolume")?;

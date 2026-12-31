@@ -111,7 +111,7 @@ fn codename(vendor: &str, family: u32, model: u32) -> &'static str {
     if vendor.contains("Intel") && family == 6 {
         return match model {
             0x4E | 0x5E => "Skylake",
-            0x8E => tk!("Kaby Lake / Coffee Lake / Comet Lake (笔记本)"),
+            0x8E => tk!("Kaby Lake / Coffee Lake / Comet Lake（笔记本）"),
             0x9E => "Kaby Lake / Coffee Lake",
             0xA5 | 0xA6 => "Comet Lake",
             0xA7 => "Rocket Lake",
@@ -2442,7 +2442,7 @@ pub fn module_text(x: &Module) -> String {
 
 /// "Samsung SSD 980 PRO 2TB（NVMe，SSD，1.82 TB）"; Windows doesn't say SSD or HDD for most USB devices.
 pub fn drive_text(d: &crate::disk::Disk) -> String {
-    let media = if d.removable { tr!("U盘 / 存储卡") } else { d.media.clone() };
+    let media = if d.removable { tr!("U 盘 / 存储卡") } else { d.media.clone() };
     if media.is_empty() {
         tr!("{model}（{bus}，{size}）", model = d.model, bus = d.bus, size = d.size_text)
     } else {
@@ -2844,7 +2844,7 @@ mod tests {
     fn report_drive_line() {
         let d = |removable, media: &str| crate::disk::Disk { model: "UDisk".into(), bus: "USB".into(), media: media.into(), size_text: "7.46 GB".into(), removable, ..Default::default() };
         let r = super::report(&super::HwInfo::default(), &[d(true, ""), d(false, ""), d(false, "SSD")]);
-        for want in ["UDisk（USB，U盘 / 存储卡，7.46 GB）", "UDisk（USB，7.46 GB）", "UDisk（USB，SSD，7.46 GB）"] {
+        for want in ["UDisk（USB，U 盘 / 存储卡，7.46 GB）", "UDisk（USB，7.46 GB）", "UDisk（USB，SSD，7.46 GB）"] {
             assert!(r.contains(want), "{want}: {r}");
         }
     }

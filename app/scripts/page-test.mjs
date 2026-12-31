@@ -67,14 +67,14 @@ const ARMOURY = {
   parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], unregistered: [], idle: [], absent: [], crashes: [], service_errors: [], refused: null, unread: [],
 };
 
-const SHIM = (answers, lang, fail) => `
+const SHIM = (answers, lang, fail, store, slow) => `
   window.__errors = [];
   addEventListener("error", (e) => __errors.push(String(e.error?.stack ?? e.message).slice(0, 300)));
   addEventListener("unhandledrejection", (e) => __errors.push("rejected: " + String(e.reason?.stack ?? e.reason).slice(0, 300)));
-  try { localStorage.clear(); } catch {}
+  try { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(store)}); } catch {}
   window.__answers = ${JSON.stringify(answers)};
   window.__fail = new Set(${JSON.stringify(fail)});
-  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {}; window.__hold = {};
+  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = ${JSON.stringify(slow)}; window.__hold = {};
   let n = 0;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -101,14 +101,16 @@ const SHIM = (answers, lang, fail) => `
   window.__until = async (f, ms = 5000) => { const t0 = Date.now(); for (let n = 0; n < 40 || Date.now() - t0 < ms; n++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
 `;
 let shim = "";
-/** Opens the page anew with these answers and waits until its first scans are done. */
-async function open(answers, { lang = "zh-CN", fail = [] } = {}) {
+/** Opens the page anew with these answers and waits until its first scans are done. `store`: what an earlier
+ *  start left in localStorage; `slow`: commands that take this many milliseconds; `until`: what to wait for
+ *  instead of the end of the scans. */
+async function open(answers, { lang = "zh-CN", fail = [], store = {}, slow = {}, until = "" } = {}) {
   if (shim) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: shim });
-  shim = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SHIM(answers, lang, fail) })).identifier;
+  shim = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SHIM(answers, lang, fail, store, slow) })).identifier;
   await cdp("Page.navigate", { url });
   for (let i = 0; i < 200; i++) {
     await sleep(50);
-    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("${answers.startup_held ? "startup_held" : "scan_drivers"}") && !document.querySelector("#main .spin")`).catch(() => false)) return;
+    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("${answers.startup_held ? "startup_held" : "scan_drivers"}") && ${until || `!document.querySelector("#main .spin")`}`).catch(() => false)) return;
   }
   throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
 }
@@ -1426,6 +1428,118 @@ const CASES = {
     await cdp("Emulation.clearDeviceMetricsOverride");
   },
 
+  // 找回误删的文件: nothing is read before a click, the list says what is doubtful, and only what is ticked and in
+  // sight is saved, never on the drive it came from. 搬到新硬盘: where Windows fits, and the maker's own tool
+  async undelete(out) {
+    const drive = (id, more = {}) => ({ id, letter: id, label: "", fs: "NTFS", size: 1e12, free: 6e11, removable: false, system: false, trim: true, block: "", raw: false, ...more });
+    const row = (id, more = {}) => ({ id, name: `Photo ${id}.jpg`, folder: "Pictures\\Trip", size: 3e6, when: 1798000000 - id, state: "good", binned: false, nameless: false, ...more });
+    const a = structuredClone(FINE);
+    a.undelete_drives = [
+      drive("C:", { system: true, label: "Windows" }), drive("E:", { removable: true, trim: null, fs: "exFAT", size: 6e10, free: 5e10, label: "STICK" }), drive("F:", { removable: true, trim: null, fs: "", raw: true, free: 0 }),
+      drive("vol-x", { letter: "", label: "No letter" }), drive("G:", { block: "SAMPLE REASON" }),
+    ];
+    a.undelete_scan = { found: 5, gone: 12, packed: 2, stopped: false, notes: ["SAMPLE NOTE"] };
+    const rows = [row(0), row(1, { state: "part", binned: true }), row(2, { state: "unsure", folder: "" }), row(3, { nameless: true, when: null, folder: "" }), row(4, { nameless: true, held: true, folder: "" })];
+    a.undelete_list = { rows, all: [...rows.map((r) => [r.id, r.size]), [9, 1e9]], by_programs: 7 };
+    a.undelete_save = { saved: 4, doubtful: 1, failed: 1, folder: "F:\\SAMPLE FOLDER", errors: ["SAMPLE ERROR"], stopped: false };
+    const part = () => js(`document.querySelector("#main").innerText`);
+    const does = (sel, done) => js(`(async () => { document.querySelector('#main ${sel}').click(); await __until(() => ${done}); await new Promise((r) => setTimeout(r, 80)); })()`);
+    const drives = () => does('[data-act="und-drives"]', `__calls.includes("undelete_drives") && !document.querySelector("#main .spin")`);
+    const find = (act, id) => does(`[data-act="${act}"][data-id="${id}"]`, `document.querySelector("#und-list") && !document.querySelector("#und-list input[disabled]")`);
+    const args = (cmd) => js(`__args.filter((x) => x[0] === "${cmd}").map((x) => x[1])`);
+    const has = async (where, ...all) => { const p = await part(); for (const s of all) if (!p.includes(s)) out.push(`${where} doesn't say: ${s}`); };
+    const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`${what}: ${JSON.stringify(got)}`); };
+
+    await open(a);
+    await go("disks");
+    if (await js(`__calls.some((c) => /^undelete|^scan_moving/.test(c))`)) out.push("drives are looked through before the user asked for it");
+    await drives();
+    await has("the page", "先别再往那个盘里存东西", "STICK", "只能按内容找", "SAMPLE REASON", "没有盘符 No letter");
+    same("offered", await js(`[...document.querySelectorAll('#main [data-act="und-scan"], #main [data-act="und-deep"]')].map((x) => x.dataset.act.slice(4) + x.dataset.id).join()`), "scanC:,deepC:,scanE:,deepE:,deepF:,scanvol-x,deepvol-x");
+    await find("und-scan", "E:");
+    same("the search was asked for", await args("undelete_scan"), [{ id: "E:", deep: false }]);
+    await has("the result", "找到 5 个", "另有 12 个只剩名字", "压缩或加密", "SAMPLE NOTE", "Photo 0.jpg", "Pictures\\Trip", "多半完好", "缺了一部分", "从回收站清空的", "可能不完整", "最上层的文件夹", "正被别的程序打开着", "原来的名字找不回来", "这里只列出最新的 5 个，一共 6 个", "（7 个）");
+    // never back onto the same drive, nor onto one Windows can't read
+    same("targets", await js(`[...document.querySelectorAll("#und-to option")].map((x) => x.value).join()`), "C:,G:");
+    const save = `document.querySelector('#main [data-act="und-save"]')`;
+    if (!(await js(`${save}.disabled`))) out.push("nothing is ticked, but the button can be clicked");
+    await js(`document.querySelector('#und-list [data-sel="undelete"][data-id="1"]').click()`);
+    if (!/保存选中的 1 个（2.9\sMB）/.test(await js(`${save}.innerText`))) out.push(`one is ticked: ${await js(`${save}.innerText`)}`);
+    // a filter asks the backend, and what it hides is no longer ticked
+    await change(`(x) => { x.undelete_list = { ...x.undelete_list, rows: x.undelete_list.rows.slice(2), all: x.undelete_list.all.slice(2) }; }`);
+    await js(`(async () => { const q = document.querySelector("#undflt"); q.value = "trip"; q.dispatchEvent(new InputEvent("input", { bubbles: true })); await __until(() => __args.some((x) => x[0] === "undelete_list" && x[1].filter.text === "trip")); await new Promise((r) => setTimeout(r, 80)); })()`);
+    if (!(await js(`${save}.disabled`))) out.push("a file the filter hides is still ticked");
+    await js(`(async () => { const k = document.querySelector('[data-act-change="und-kind"]'); k.value = "photo"; k.dispatchEvent(new Event("change", { bubbles: true })); await new Promise((r) => setTimeout(r, 80)); document.querySelector('[data-act-change="und-programs"]').click(); await new Promise((r) => setTimeout(r, 120)); document.querySelector('[data-act-change="und-all"]').click(); })()`);
+    same("the filter", (await args("undelete_list")).at(-1), { filter: { text: "trip", kind: "photo", programs: true } });
+    // everything that was found, those beyond the rows shown too
+    await does('[data-act="und-save"]', `__calls.includes("undelete_save") && !document.querySelector("#und-list input[disabled]")`);
+    same("saved", await args("undelete_save"), [{ ids: [2, 3, 4, 9], letter: "C:" }]);
+    await has("after saving", "保存了 4 个文件", "SAMPLE FOLDER", "其中 1 个可能不完整", "SAMPLE ERROR");
+    await does('[data-act="und-show"]', `__calls.includes("undelete_show")`);
+
+    // a refusal and nothing found are said; without another drive there is nowhere to save to; no rights, no search
+    await change(`(x) => { __fail.add("undelete_save"); }`);
+    await does('[data-sel="undelete"][data-id="2"]', `true`);
+    await js(`document.querySelector('[data-act-change="und-all"]').click()`);
+    await does('[data-act="und-save"]', `/没有保存：/.test(document.querySelector("#main").innerText)`);
+    await change(`(x) => { x.undelete_scan = { found: 0, gone: 3, packed: 0, stopped: false, notes: [] }; }`);
+    await does('[data-act="und-scan"][data-id="C:"]', `/没有找到还能保存的文件/.test(document.querySelector("#main").innerText)`);
+    await has("nothing found on an SSD", "它自己把内容清空了");
+    if ((await part()).includes("再试试“深度查找”")) out.push("a deep search is suggested for what an SSD cleared");
+    await does('[data-act="und-scan"][data-id="E:"]', `/E: STICK 上没有找到/.test(document.querySelector("#main").innerText)`);
+    await has("nothing found on a stick", "再试试“深度查找”");
+    await change(`(x) => { __fail.add("undelete_scan"); }`);
+    await does('[data-act="und-deep"][data-id="F:"]', `/没找成：/.test(document.querySelector("#main").innerText)`);
+    if (await js(`!!document.querySelector("#und-list")`)) out.push("the last search's files stay under a failed one");
+    await open({ ...a, undelete_drives: [a.undelete_drives[1]] });
+    await go("disks");
+    await drives();
+    await find("und-scan", "E:");
+    await has("without another drive", "请插上另一个 U 盘或移动硬盘");
+    await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
+    await go("disks");
+    await drives();
+    await js(`document.querySelector('#main [data-act="und-scan"]').click()`);
+    if (!(await js(`__until(() => /需要管理员权限/.test(document.querySelector(".modal")?.innerText ?? ""))`)) || (await args("undelete_scan")).length) out.push("without administrator rights the search starts anyway");
+    await js(`document.querySelector('.modal [data-m="cancel"]').click()`);
+
+    // 搬到新硬盘
+    const to = (name, more = {}) => ({ name, bus: "NVMe", size: 2e12, fits: "yes", full: false, tool: { label: "SAMPLE TOOL", url: "https://example.com/tool", note: "SAMPLE HINT" }, why: "", ...more });
+    a.scan_moving = { from: "Old Drive", size: 1e12, used: 6e11, locked: true, targets: [to("New Drive", { full: true }), to("Small Drive", { size: 2.5e11, fits: "no" }), to("Other Drive", { tool: null, why: "SAMPLE WHY" })] };
+    const moving = () => does('[data-act="scan-moving"]', `__calls.includes("scan_moving") && !document.querySelector("#main .spin")`);
+    await open(a);
+    await go("disks");
+    await moving();
+    await has("moving", "Old Drive", "放得下", "太小，放不下", "上面有东西", "SAMPLE TOOL：SAMPLE HINT", "SAMPLE WHY", "先把重要的文件另外备份一份", "BitLocker 或设备加密");
+    same("links", await js(`[...document.querySelectorAll('#main [data-act="url"][data-url="https://example.com/tool"]')].length`), 1);
+    await change(`(x) => { x.scan_moving = { ...x.scan_moving, used: null, locked: null, targets: [] }; }`);
+    await moving();
+    await has("moving without another disk", "没读出用了多少", "没有看到别的硬盘");
+    await change(`(x) => { __fail.add("scan_moving"); }`);
+    await moving();
+    await has("moving, failed", "没读出硬盘：");
+
+    // long names and every language's words fit
+    a.undelete_list.rows[0].name = `${"a very long name without an end ".repeat(5)}.jpg`;
+    a.undelete_list.rows[1].folder = "AFolderNameWithoutAnySpaceInIt".repeat(6);
+    for (const lang of ["zh-CN", "de", "ru", "ja"]) {
+      await open(a, { lang });
+      for (const [width, height] of [[1240, 820], [900, 600]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await go("disks");
+        await drives();
+        await find("und-scan", "E:");
+        await moving();
+        for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}: ${x}`);
+        if (process.env.RIGWISE_SHOTS) for (const [name, sel] of [["drives", '[data-act="und-drives"]'], ["files", "#undflt"], ["moving", '[data-act="scan-moving"]']]) {
+          await js(`document.querySelector('#main ${sel}').scrollIntoView()`);
+          fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `undelete-${lang}-${width}-${name}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+        }
+      }
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  },
+
   async drives(out) {
     for (const temps of [[{ n: 1, c: 76 }, { n: 3, c: 47 }], []]) {
       const a = structuredClone(FINE);
@@ -2151,6 +2265,80 @@ const CASES = {
     const rejected = await said(`Promise.reject("SAMPLE two")`);
     if (rejected.length !== 1 || !/SAMPLE two/.test(rejected[0])) out.push(`a rejected promise was reported as ${JSON.stringify(rejected)}`);
     await js(`__errors.length = 0`);
+  },
+
+  /** nothing moves under the mouse when a slow answer comes in, and the little things of 0.10.0's review */
+  async steady(out) {
+    const top = (sel) => js(`Math.round(document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().top)`);
+    const text = () => js(`document.querySelector("#main").innerText`);
+    // the overview: the hardware check's warnings come last, their place is kept from the last start
+    const a = structuredClone(FINE);
+    const tip = (id) => ({ id, renew: "", level: "warn", area: "AREA", title: `TIP ${id}`, detail: "", how: [] });
+    // everything but the hardware is in
+    const SCANNED = `document.querySelector("#main .cards.nine") && !document.querySelector('#main [data-act="scan-all"]:disabled')`;
+    // from the head down: the made-up answers make the sentence in it longer as well
+    const gap = async () => (await top("#main .cards.nine")) - (await js(`Math.round(document.querySelector("#main .hero").getBoundingClientRect().bottom)`));
+    for (const n of [3, 6]) {
+      a.hw_tips = Array.from({ length: n }, (_, i) => tip(`t${i}`));
+      a.hw_info = FULL.hw_info;
+      await open(a, { store: { "home-warns": String(n) }, slow: { hw_info: 1500 }, until: SCANNED });
+      const before = await gap();
+      if ((await text()).includes("TIP t0")) out.push("the hardware check answered too early for this test");
+      if (!(await text()).includes("正在检查硬件")) out.push("overview: the kept place doesn't say what it waits for");
+      await js(`__until(() => document.querySelector("#main").innerText.includes("TIP t0"))`);
+      const after = await gap();
+      // more than four end in a line to show the rest, which is 20 px lower
+      if (Math.abs(after - before) > 22) out.push(`overview: ${n} warnings moved the cards from ${before} to ${after} px`);
+      if ((await js(`localStorage.getItem("home-warns")`)) !== String(n)) out.push("overview: the number of warnings isn't kept for the next start");
+    }
+    // a first start, and one after a check that found nothing, have no empty rows
+    await open(a, { slow: { hw_info: 1500 }, until: SCANNED });
+    if ((await text()).includes("正在检查硬件")) out.push("overview: empty rows although no number is known");
+
+    // the uninstall page: the search for leftovers ends without moving the list
+    const u = structuredClone(FINE);
+    u.scan_apps.installed = ["one", "two"].map((name) => ({ ...structuredClone(FULL.scan_apps.installed[0]), name, removable: true, no_update: "self" }));
+    u.scan_leftovers = Array.isArray(u.scan_leftovers) ? [] : { ...u.scan_leftovers };
+    await open(u, { slow: { scan_leftovers: 1500 } });
+    await go("uninstall");
+    const looking = (await text()).includes("正在查找卸载残留");
+    const list = await top("#installed-list");
+    await js(`__until(() => !document.querySelector("#main").innerText.includes("正在查找卸载残留"))`);
+    if (!looking) out.push("uninstall: the page doesn't say that it still looks for leftovers");
+    if (looking && (await top("#installed-list")) !== list) out.push(`uninstall: the list moved from ${list} to ${await top("#installed-list")} px`);
+
+    // startup: a task named after a GUID shows what its program is called, and the task's own name below
+    const s = structuredClone(FINE);
+    const item = (id, name, aka) => ({ ...structuredClone(FULL.scan_startup.items[0]), id, name, aka, kind: "task", program: "", publisher: "", hint: null });
+    s.scan_startup.items = [item("a", "SampleTask{12345678-9ABC-4DEF-8123-456789ABCDEF}", ["Sample Updater"]), item("b", "SampleCore1dcc245162af670", ["Sample Core"]), item("c", "Plain name", ["Other name"]), item("d", "NoName{12345678-9ABC-4DEF-8123-456789ABCDEF}", [])];
+    await open(s);
+    await go("startup");
+    const names = await js(`[...document.querySelectorAll("#st-list .name")].map((x) => x.firstChild.textContent.trim())`);
+    if (names.join("|") !== "Sample Updater|Sample Core|Plain name|NoName{12345678-9ABC-4DEF-8123-456789ABCDEF}") out.push(`startup: the names are ${names.join(" | ")}`);
+    if (!(await text()).includes("也叫：SampleTask{12345678-9ABC-4DEF-8123-456789ABCDEF}")) out.push("startup: the task's own name is nowhere");
+
+    // disk space: an elevated scan reads the folder of the restore points; one row, not two
+    const row = (path, name) => ({ path, name, size: 5 * 2 ** 30, dir: true, files: 3, denied: false, link: false, note: { kind: "stop", text: "WHAT", how: "" } });
+    const d = structuredClone(FINE);
+    d.space_drives = [{ ...structuredClone(FULL.space_drives[0]), root: "C:\\", system: true }];
+    for (const [notable, want] of [[[row("C:\\System Volume Information", "System Volume Information")], 1], [[], 1]]) {
+      d.space_scan = { ...structuredClone(FULL.space_scan), notable, restore_points: 5 * 2 ** 30, restore_note: { kind: "stop", text: "WHAT", how: "" } };
+      await open(d);
+      await go("space");
+      await js(`__until(() => document.querySelector("#main .tbl.sp"))`);
+      const n = await js(`[...document.querySelectorAll("#main .tbl.sp tr")].filter((x) => /系统还原点|System Volume/.test(x.innerText)).length`);
+      if (n !== want) out.push(`disk space: ${n} rows for the restore points`);
+      if (!(await text()).includes("系统还原点")) out.push("disk space: the restore points have no name of their own");
+    }
+
+    // the disks page is long: a row with its headings; the updates page has no buttons for an empty list
+    await open(FINE);
+    await go("disks");
+    const jumps = await js(`[...document.querySelectorAll("#main .jumps button")].map((x) => x.innerText.trim())`);
+    if (jumps.length !== 4 || !jumps.includes("找回误删的文件")) out.push(`disks: the row at the top has ${JSON.stringify(jumps)}`);
+    await go("apps");
+    if (await js(`!!document.querySelector('#main [data-act="update-apps"], #main [data-selall="apps"]')`)) out.push("software updates: 全选 and 更新选中的 with nothing to update");
+    for (const x of await js(LOOK)) out.push(x);
   },
 
   /** no text cut off, no button wider than its box, no Chinese left over in the other languages */

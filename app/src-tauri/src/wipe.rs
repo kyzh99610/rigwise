@@ -166,12 +166,12 @@ struct VolumePath {
 
 // ------------------------------------------------------------------ what may not be wiped
 
-fn open(path: &str, write: bool) -> std::io::Result<File> {
+pub(crate) fn open(path: &str, write: bool) -> std::io::Result<File> {
     use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
     std::fs::OpenOptions::new().read(true).write(write).share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0).open(path)
 }
 
-fn control(f: &File, code: u32, input: &[u8], out_len: usize) -> windows::core::Result<Vec<u8>> {
+pub(crate) fn control(f: &File, code: u32, input: &[u8], out_len: usize) -> windows::core::Result<Vec<u8>> {
     let mut out = vec![0u8; out_len];
     let mut got = 0u32;
     unsafe {
@@ -201,14 +201,17 @@ fn extents(b: &[u8]) -> Option<Vec<u32>> {
     (0..n).map(|i| at(8 + i * 24)).collect()
 }
 
-fn disks_of_volume(device: &str) -> Option<Vec<u32>> {
-    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
-    let path = windows::core::HSTRING::from(device);
-    // access 0 is enough, and allowed without admin rights
+/// Opens a volume or disk only to ask about it: access 0 is enough for that, and allowed without admin rights.
+pub(crate) fn open_unread(device: &str) -> Option<File> {
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    let path = windows::core::HSTRING::from(device);
     let h = unsafe { CreateFileW(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok()?;
-    let f = unsafe { <File as std::os::windows::io::FromRawHandle>::from_raw_handle(h.0) };
-    extents(&control(&f, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 24 * 64).ok()?)
+    Some(unsafe { <File as std::os::windows::io::FromRawHandle>::from_raw_handle(h.0) })
+}
+
+pub(crate) fn disks_of_volume(device: &str) -> Option<Vec<u32>> {
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+    extents(&control(&open_unread(device)?, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 24 * 64).ok()?)
 }
 
 /// The disks a file or folder lies on, through whatever folder its volume is mounted at.
@@ -414,7 +417,7 @@ fn key_of(d: &Row, parts: &[&Row]) -> String {
 
 /// The number a file system got when it was made. A card reader shows its own path and serial number for
 /// whatever card is in it, so two cards of one size formatted alike differ in nothing else.
-fn made_as(volume: &str) -> String {
+pub(crate) fn made_as(volume: &str) -> String {
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     let mut n = 0u32;
     let ok = !volume.is_empty() && unsafe { GetVolumeInformationW(&windows::core::HSTRING::from(volume), None, Some(&mut n), None, None, None) }.is_ok();
@@ -748,7 +751,10 @@ struct Format {
 #[derive(Serialize)]
 #[allow(non_snake_case)]
 struct AddAccessPath {
-    AssignDriveLetter: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    AccessPath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    AssignDriveLetter: Option<bool>,
 }
 
 /// The volumes that need their old letter back: they are still there, have none now, and nothing else has taken
@@ -759,12 +765,17 @@ fn without_letter<'a>(before: &'a [(String, String)], now: &dyn Fn(&str) -> Opti
 
 /// Whether a volume (`\\?\Volume{…}\`) has a drive letter; None: there is no such volume.
 fn has_letter(volume: &str) -> Option<bool> {
+    Some(!letter_of(volume)?.is_empty())
+}
+
+/// "E:", "" = the volume has none; None: there is no such volume.
+pub(crate) fn letter_of(volume: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::GetVolumePathNamesForVolumeNameW;
     let mut names = [0u16; 1024];
     let mut n = 0u32;
     unsafe { GetVolumePathNamesForVolumeNameW(&windows::core::HSTRING::from(volume), Some(&mut names), &mut n) }.ok()?;
     let names = String::from_utf16_lossy(&names[..(n as usize).min(names.len())]);
-    Some(names.split('\0').any(|p| p.len() == 3 && drive(p).is_some()))
+    Some(names.split('\0').filter(|p| p.len() == 3).find_map(drive).unwrap_or_default())
 }
 
 /// Gives the volumes that are still there the letters they had. `Clear` takes the letters away first, and
@@ -838,7 +849,12 @@ fn make_volume(w: &WMIConnection, d: &WipeDisk) -> Result<String, String> {
     .ok_or_else(|| tr!("Windows 没有认出新建的分区。"))?;
     let formatted = call::<VolumePath>(w, &volume.__Path, "Format", Format { FileSystem: fs.into(), Full: false });
     // also when that failed: without a letter nobody could format it by hand, nor use the next card in this slot
-    let letter = call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AssignDriveLetter: true });
+    let give = |path, any| call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AccessPath: path, AssignDriveLetter: any });
+    // the letter the drive had, which the user knows it by; another one only when that is taken by now
+    let letter = match d.parts.iter().find(|p| !p.letter.is_empty()) {
+        Some(p) => give(Some(format!("{}\\", p.letter)), None).or_else(|_| give(None, Some(true))),
+        None => give(None, Some(true)),
+    };
     formatted?;
     letter?;
     wait_for(15, || drive(&mine()?.DriveLetter?)).ok_or_else(|| tr!("新建的分区没有分到盘符。"))
@@ -1237,7 +1253,7 @@ mod tests {
         check("MSFT_Disk", "Clear", vec![("RemoveData", yes.clone()), ("RemoveOEM", yes.clone())]);
         check("MSFT_Disk", "Initialize", vec![("PartitionStyle", Variant::UI2(2))]);
         check("MSFT_Disk", "CreatePartition", vec![("UseMaximumSize", yes.clone()), ("AssignDriveLetter", no.clone()), ("MbrType", Variant::UI2(7))]);
-        check("MSFT_Partition", "AddAccessPath", vec![("AssignDriveLetter", yes)]);
+        check("MSFT_Partition", "AddAccessPath", vec![("AssignDriveLetter", yes), ("AccessPath", Variant::String("X:\\".into()))]);
         check("MSFT_Volume", "Format", vec![("FileSystem", Variant::String("NTFS".into())), ("Full", no)]);
     }
 

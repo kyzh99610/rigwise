@@ -58,6 +58,8 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 - **Security check.** Shows whether an antivirus is protecting your PC, and scans it for viruses with Microsoft Defender, which comes with Windows.
 - **Junk cleanup.** Temporary files, update caches and leftover driver installers. Browser caches and old Razer logs are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
+- **Find deleted files.** Lists what can still be found of files you deleted from a drive, USB stick or memory card, says which ones may be damaged, and copies the ones you tick to another drive. A deep search finds photos, videos and documents on a card that was formatted. SSDs usually empty deleted files themselves within a minute, so little comes back from them.
+- **Move to a new drive.** Checks whether everything on drive C fits on the new drive, and links to the free cloning tool of that drive's maker (Samsung, WD, Crucial, Kingston, CORSAIR, Lexar or SK hynix). RigWise doesn't clone drives itself.
 - **Wipe a drive.** Takes everything off a drive you no longer need, hidden partitions included. RigWise first shows what is on it and asks. The drive that Windows runs from is never offered.
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
 - **Debloat.** Lists the apps that come with Windows, such as OneDrive, Copilot, News and Solitaire, and removes the ones you tick after one question. Apps you have opened are never ticked for you, and OneDrive stays while your desktop or documents are in it. For your account only, and no Windows setting is changed.

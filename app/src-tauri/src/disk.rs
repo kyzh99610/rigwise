@@ -959,7 +959,7 @@ fn left_alone(driver: Option<&str>, bus: Option<u32>) -> bool {
 }
 
 /// The numbers of the disks `left_alone` names.
-fn disks_left_alone() -> Vec<i64> {
+pub(crate) fn disks_left_alone() -> Vec<i64> {
     // STORAGE_DEVICE_DESCRIPTOR.BusType, which Windows itself asks every disk for
     let bus = |i: i64| Some(u32::from_le_bytes(query(i, &[0u8; 12], 1024)?.get(28..32)?.try_into().ok()?));
     disk_instances().into_iter().filter(|(i, id)| left_alone(crate::pcie::disk_driver(id).as_deref(), bus(*i))).map(|d| d.0).collect()
@@ -1319,7 +1319,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
         if d.health == "unknown" && !d.alone {
             d.notes.push(if d.usb {
-                tr!("U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
+                tr!("U 盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
             } else if !out.admin {
                 tr!("以管理员身份运行才能读到详细的健康数据")
             } else {

@@ -84,6 +84,11 @@ mod oldgpu;
 mod lighting;
 mod feedback;
 mod defender;
+mod undel_fat;
+mod undel_ntfs;
+mod undel_raw;
+mod moving;
+mod undelete;
 mod wipe;
 
 use serde::Serialize;
@@ -1228,6 +1233,60 @@ async fn wipe_disk(app: AppHandle, state: State<'_, AppState>, key: String, conf
         wipe::wipe(&key, confirmed, destroy, volume, &Reporter::new(&app, "wipe"))
     })
     .await?
+}
+
+/// 搬到新硬盘 (moving.rs): the disks Windows would fit on, and their makers' own tools for it.
+#[tauri::command]
+async fn scan_moving() -> Result<moving::Moving, String> {
+    blocking(moving::scan).await?
+}
+
+/// 找回误删的文件 (undelete.rs): the volumes that can be searched, and those the files can go to.
+#[tauri::command]
+async fn undelete_drives() -> Result<Vec<undelete::Drive>, String> {
+    blocking(undelete::drives).await
+}
+
+/// Looks for deleted files on one volume; reads only. `deep`: by their content too, which takes long.
+#[tauri::command]
+async fn undelete_scan(app: AppHandle, state: State<'_, AppState>, id: String, deep: bool) -> Result<undelete::Summary, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("查找误删的文件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        undelete::scan(&id, deep, &Reporter::new(&app, "undelete"))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn undelete_list(filter: undelete::Filter) -> Result<undelete::Listed, String> {
+    blocking(move || undelete::list(&filter)).await
+}
+
+/// Copies the chosen files into a new folder on another drive.
+#[tauri::command]
+async fn undelete_save(app: AppHandle, state: State<'_, AppState>, ids: Vec<usize>, letter: String) -> Result<undelete::Saved, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("保存找回的文件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        undelete::save(&ids, &letter, &Reporter::new(&app, "undelete"))
+    })
+    .await?
+}
+
+/// Opens the folder the found files were saved into.
+#[tauri::command]
+fn undelete_show() -> Result<String, String> {
+    undelete::show()
+}
+
+#[tauri::command]
+fn undelete_cancel() {
+    undelete::cancel();
 }
 
 #[tauri::command]
@@ -2631,6 +2690,13 @@ pub fn run() {
             scan_disks,
             scan_wipe,
             wipe_disk,
+            undelete_drives,
+            undelete_scan,
+            undelete_list,
+            undelete_save,
+            scan_moving,
+            undelete_cancel,
+            undelete_show,
             install_smartctl,
             open_vendor_tool,
             install_vendor_tool,
