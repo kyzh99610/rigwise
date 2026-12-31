@@ -262,7 +262,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - Windows does the work through MSFT_Disk in `ROOT\Microsoft\Windows\Storage`: `Clear` with RemoveData and RemoveOEM (without RemoveOEM a recovery partition makes it fail with 41007), then if asked `Initialize`, `CreatePartition` and MSFT_Volume's `Format`.
   The methods are called on the object's own path, which holds the device path, not the disk number.
 - A drive gets one NTFS volume on GPT; a stick or card up to 2 TB gets exFAT on MBR, which cameras read.
-  The new volume gets its letter only after the format: Explorer asks to format a drive that shows up without a file system.
+  The new volume gets the letter the drive had, else the next free one (before 2026-12-30 always the next free one: H: came back as F:), and only after the format: Explorer asks to format a drive that shows up without a file system.
   An empty stick or card counts as set up (MBR) for Windows, so `Initialize` is called only when the partition style is 0.
 - Every volume is locked first (FSCTL_LOCK_VOLUME, 8 s of tries) and dismounted only once all locks are had; when one is refused, nothing has changed.
 - After `Clear` the partition list is read again; the page says what that shows, not what the call returned.

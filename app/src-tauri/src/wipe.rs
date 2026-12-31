@@ -751,7 +751,10 @@ struct Format {
 #[derive(Serialize)]
 #[allow(non_snake_case)]
 struct AddAccessPath {
-    AssignDriveLetter: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    AccessPath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    AssignDriveLetter: Option<bool>,
 }
 
 /// The volumes that need their old letter back: they are still there, have none now, and nothing else has taken
@@ -846,7 +849,12 @@ fn make_volume(w: &WMIConnection, d: &WipeDisk) -> Result<String, String> {
     .ok_or_else(|| tr!("Windows 没有认出新建的分区。"))?;
     let formatted = call::<VolumePath>(w, &volume.__Path, "Format", Format { FileSystem: fs.into(), Full: false });
     // also when that failed: without a letter nobody could format it by hand, nor use the next card in this slot
-    let letter = call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AssignDriveLetter: true });
+    let give = |path, any| call::<PartitionPath>(w, &part.__Path, "AddAccessPath", AddAccessPath { AccessPath: path, AssignDriveLetter: any });
+    // the letter the drive had, which the user knows it by; another one only when that is taken by now
+    let letter = match d.parts.iter().find(|p| !p.letter.is_empty()) {
+        Some(p) => give(Some(format!("{}\\", p.letter)), None).or_else(|_| give(None, Some(true))),
+        None => give(None, Some(true)),
+    };
     formatted?;
     letter?;
     wait_for(15, || drive(&mine()?.DriveLetter?)).ok_or_else(|| tr!("新建的分区没有分到盘符。"))
@@ -1245,7 +1253,7 @@ mod tests {
         check("MSFT_Disk", "Clear", vec![("RemoveData", yes.clone()), ("RemoveOEM", yes.clone())]);
         check("MSFT_Disk", "Initialize", vec![("PartitionStyle", Variant::UI2(2))]);
         check("MSFT_Disk", "CreatePartition", vec![("UseMaximumSize", yes.clone()), ("AssignDriveLetter", no.clone()), ("MbrType", Variant::UI2(7))]);
-        check("MSFT_Partition", "AddAccessPath", vec![("AssignDriveLetter", yes)]);
+        check("MSFT_Partition", "AddAccessPath", vec![("AssignDriveLetter", yes), ("AccessPath", Variant::String("X:\\".into()))]);
         check("MSFT_Volume", "Format", vec![("FileSystem", Variant::String("NTFS".into())), ("Full", no)]);
     }
 
