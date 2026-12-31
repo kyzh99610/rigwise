@@ -23,7 +23,7 @@ English · [简体中文](README.zh-CN.md)
 
 </div>
 
-RigWise does the work of an app updater, a driver updater, a cleaner, an uninstaller, a file recovery tool, a system information tool, a sensor monitor, a disk checker and a benchmark. All of it is in this repository under the GPL-3.0.
+RigWise does the work of an app updater, a driver updater, a cleaner, an uninstaller, a data recovery tool, a system information tool, a sensor monitor, a disk checker and a benchmark. All of it is in this repository under the GPL-3.0.
 
 [What it does](#what-it-does) · [Safety](#safety) · [Install](#install) · [What it doesn't do](#what-it-doesnt-do) · [Tested PCs](#tested-pcs) · [Build](#build-from-source) · [Feedback](#feedback-and-contributing)
 
@@ -31,20 +31,20 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 | Live monitor | Hardware info |
 |---|---|
-| <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the processor's microcode, shader cache and monitor, and the list of known issues checked against this PC"> |
+| <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the memory chips, shader cache and monitor, and the list of known issues checked against this PC"> |
 | **Driver updates** | **App updates** |
 | <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, and the results from Windows Update and the Microsoft Update Catalog"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions; HWiNFO's is still in its waiting time"> |
-| **Disk health** | **Recover deleted files** |
-| <img src="docs/screenshots/disks.png" alt="Disk health: an NVMe drive with 97% life remaining, its temperature, power-on time and data written, rated Healthy"> | <img src="docs/screenshots/recover.png" alt="Recover deleted files: seven photos, videos and documents found on a camera card, six probably intact and one with a part missing; four are ticked to be saved to drive C"> |
+| **Disk health** | **Data recovery** |
+| <img src="docs/screenshots/disks.png" alt="Disk health: an NVMe drive with 97% life remaining, its temperature, power-on time and data written, rated Healthy"> | <img src="docs/screenshots/recover.png" alt="Data recovery: what to do after deleting files, when Windows wants to format a drive, after a format, when a partition is gone or a drive has bad sectors; below, a camera card and drive C with the buttons Find and Deep search"> |
 
 - **Do it all.** One dialog lists the ticked app updates, drivers, Windows updates, junk and dead registry entries. Confirm once, and RigWise does them in order.
 - **Find.** Press Ctrl+K to jump to any page, setting, installed program, startup item or device.
-- **Run it from a USB stick.** Settings can put RigWise on a USB stick, so you can check other people's PCs without installing it there. Settings, logs and reports stay on the stick, one folder per PC. The PC keeps only the backups that undo a change. If a PC no longer starts Windows, open RigWise from the command prompt of its recovery environment: it checks the drives, says what the last crashes were and what was installed last, and copies files to another drive.
+- **Run it from a USB stick.** Settings can put RigWise on a USB stick, so you can check other people's PCs without installing it there. Settings, logs and reports stay on the stick, one folder per PC. The PC keeps only the backups that undo a change. If a PC no longer starts Windows, open RigWise from the command prompt of its recovery environment: it checks the drives, says what the last crashes were and what was installed last, and copies files to another drive. This rescue mode is new in 0.11.0 and hasn't been tried on a PC that really doesn't start yet.
 
 ### Updates
 
 - **Apps.** Finds new versions through [winget](https://learn.microsoft.com/windows/package-manager/), shows download progress, and downloads the next app while the current one installs. Programs that winget doesn't know are marked with how they get their updates. Updating Microsoft 365 doesn't bring back the Office apps you removed.
-- **Drivers.** Asks Windows Update, searches the Microsoft Update Catalog for your devices' hardware IDs, and compares Intel, AMD and NVIDIA drivers with the newest ones on the makers' own sites. One click installs a driver, after a restore point.
+- **Drivers.** Asks Windows Update, searches the Microsoft Update Catalog for your devices' hardware IDs, and compares Intel, AMD and NVIDIA drivers with the newest ones on the makers' own sites. One click installs a driver, after a restore point. A download that breaks off goes on where it was, and you can skip a driver that takes too long.
 - **Windows.** Installs Windows updates. When one fails, RigWise explains the error code and offers repairs, mildest first.
 - **BIOS.** Lists published security fixes that your BIOS is missing. On ASUS boards and laptops and on Colorful boards it also shows the newest BIOS version. On ASRock boards it opens your model's BIOS page.
 
@@ -105,7 +105,7 @@ RigWise needs administrator rights for much of its work. This is how it uses the
 2. RigWise isn't code-signed yet, so Windows may say "Windows protected your PC". Select **More info**, then **Run anyway**.
 3. RigWise asks for administrator rights when it starts. If you choose **No**, it still opens and scans with normal rights, and **Reopen as administrator** is one click away.
 
-RigWise looks for its own new versions every 6 hours and downloads them in the background, but installs one only when you select **Restart and update**. To turn this off, go to **Settings > About and updates**.
+RigWise looks for its own new versions every 6 hours and downloads them in the background, but installs one only when you select **Restart and update**. On a slow or unstable connection the download goes on where it broke off. To turn this off, go to **Settings > About and updates**.
 
 ### Check that a download is genuine
 

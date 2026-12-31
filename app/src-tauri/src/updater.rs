@@ -1012,6 +1012,19 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         }
     }
 
+    /// The newest release's installer, downloaded the way a check does it, and deleted again.
+    #[test]
+    #[ignore]
+    fn live_update_download() {
+        let r = latest_release().unwrap();
+        let (a, file) = (r.installer.unwrap(), std::env::temp_dir().join(format!("rigwise-update-{}", std::process::id())));
+        let got = download(None, &a, &file, &r.version);
+        let sha = verify::sha256_file(&file).unwrap_or_default();
+        let _ = fs::remove_file(&file);
+        println!("{}: {got:?}, {} bytes, SHA-256 {sha}, last said: {}", r.version, a.size, status().message);
+        assert!(got.is_ok() && sha.eq_ignore_ascii_case(&a.sha256));
+    }
+
     /// A check that fails on the way (offline, or the download of a still newer version) leaves the
     /// version already downloaded installable, with its own notes; once its file is gone it can't.
     #[test]

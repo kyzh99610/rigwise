@@ -2000,17 +2000,15 @@ mod stream_tests {
             ran > Duration::from_millis(500)
         });
         assert!(o.is_ok_and(|o| o.timed_out && !o.ok()) && asked >= 3 && t.elapsed() < Duration::from_secs(6), "asked {asked} times in {:?}", t.elapsed());
-        // and the end of a program isn't slept through: ten of them take well under 10 x 150 ms
-        // (the fastest of three rounds, for a busy PC)
-        let round = || {
+        // and the end of a program isn't slept through: with a look every 150 ms no run could be shorter than
+        // that (the fastest of thirty, because the other tests keep the PC busy)
+        let one = || {
             let t = Instant::now();
-            for _ in 0..10 {
-                assert!(run("hostname.exe", &[], Duration::from_secs(30)).unwrap().ok());
-            }
+            assert!(run("hostname.exe", &[], Duration::from_secs(30)).unwrap().ok());
             t.elapsed()
         };
-        let best = (0..3).map(|_| round()).min().unwrap();
-        assert!(best < Duration::from_millis(1300), "ten programs took {best:?}");
+        let best = (0..30).map(|_| one()).min().unwrap();
+        assert!(best < Duration::from_millis(130), "the fastest program took {best:?}");
     }
 
     #[test]
