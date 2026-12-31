@@ -24,7 +24,7 @@ RigWise runs with administrator rights, downloads and runs installers, deletes f
 - RigWise sending personal data anywhere, or a diagnostic report that still holds something it should have removed (computer name, user name, serial numbers …);
 - the low-level driver (PawnIO): RigWise writing a hardware register it shouldn't, or another program reading or writing hardware through RigWise.
 
-Wrong readings, unrecognised hardware and interface problems are not security issues: please use the normal issue forms.
+Wrong readings, unrecognized hardware and interface problems are not security issues: please use the normal issue forms.
 
 ### Supported versions
 

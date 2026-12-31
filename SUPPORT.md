@@ -4,7 +4,7 @@
 
 ## English
 
-- **A bug, a wrong reading, unrecognised hardware, a feature request:** in RigWise, open Settings → Feedback and support and pick the matching entry. RigWise builds a diagnostic report without personal data, shows it to you first, copies it and opens the matching form on GitHub. You can also [open an issue](https://github.com/kyzh99610/rigwise/issues/new/choose) here directly.
+- **A bug, a wrong reading, unrecognized hardware, a feature request:** in RigWise, open Settings → Feedback and support and pick the matching entry. RigWise builds a diagnostic report without personal data, shows it to you first, copies it and opens the matching form on GitHub. You can also [open an issue](https://github.com/kyzh99610/rigwise/issues/new/choose) here directly.
 - **No GitHub account:** Settings → Feedback and support → Diagnostic report → Export saves the report to your desktop; send the file to whoever gave you RigWise.
 - **Questions, how-tos, hardware compatibility:** the [discussions](https://github.com/kyzh99610/rigwise/discussions).
 - **Security vulnerabilities:** see [SECURITY.md](SECURITY.md) and report them privately, never in public.
@@ -26,7 +26,7 @@ It leaves out the computer name, the Windows user name, the user folder path, me
 
 ### No support line
 
-RigWise is free, open-source software with no support phone number or e-mail address. Anyone who asks you for money, remote access to your PC or a password in RigWise's name is not its author.
+RigWise is free, open-source software with no support phone number or email address. Anyone who asks you for money, remote access to your PC or a password in RigWise's name is not its author.
 
 ## 中文
 

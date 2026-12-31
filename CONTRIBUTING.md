@@ -4,7 +4,7 @@
 
 ## English
 
-**The most useful help is a hardware report.** However many PCs the maintainer has, they can't cover every combination of motherboard, BIOS, sensor chip and brand PC. Run RigWise as administrator on your PC, and when a reading is wrong or hardware isn't recognised, use Settings → Feedback and support, with the diagnostic report and a screenshot of the same reading in HWiNFO or the BIOS. Board sensor tables, memory-timing register layouts and SMU tables were all added from data like that.
+**The most useful help is a hardware report.** However many PCs the maintainer has, they can't cover every combination of motherboard, BIOS, sensor chip and brand PC. Run RigWise as administrator on your PC, and when a reading is wrong or hardware isn't recognized, use Settings → Feedback and support, with the diagnostic report and a screenshot of the same reading in HWiNFO or the BIOS. Board sensor tables, memory-timing register layouts and SMU tables were all added from data like that.
 
 **Translations:** the interface text is in `app/src/locales/<language>.json`, the Simplified Chinese source on the left and the translation on the right. Run `cd app; npm run i18n` afterwards.
 
