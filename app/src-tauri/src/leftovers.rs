@@ -1829,10 +1829,10 @@ fn old_card_sets() -> Vec<LeftoverSet> {
             Some(l) => {
                 let n = |kind: &str| l.items.iter().filter(|x| x.kind == kind).count();
                 let (packages, records) = (n("driver"), n("device"));
+                let card = if l.state.card.is_empty() { "a card Windows has no record of" } else { &l.state.card };
                 log(&format!(
-                    "old graphics card ({}): \"{}\" is gone, {} of its programs, {packages} driver packages, {records} device records and {} other items left ({})",
+                    "old graphics card ({}): {card} is gone, {} of its programs, {packages} driver packages, {records} device records and {} other items left ({})",
                     l.state.maker,
-                    l.state.card,
                     l.state.programs.len(),
                     l.items.len() - packages - records,
                     l.state.phase

@@ -280,7 +280,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Right before each one the device list is read again and `system::is_there` asked (`record_goes`): with any device of NVIDIA's present, on a laptop or without a device list nothing goes.
   Audio endpoints (SWD\MMDEVAPI) stay, because they run on Windows' own driver, name no NVIDIA ID and give Windows Update nothing to go by; so do records of NVIDIA's old mainboard chips, whose SUBSYS number is another one.
   No backup: Windows writes new records when a card is put in.
-  Not tried on a real card yet (2026-12-30): the unit tests use the 7700X's records, whose session had removed the real ones by hand with the same command.
+  Not tried on a real card yet (2026-12-31): the unit tests use the 7700X's records, whose session had removed the real ones by hand with the same command.
 - 不用了 is remembered for that card's name (`old-gpu.json`, `old-gpu-amd.json`, `old-gpu-intel.json` in `util::private_dir()`), so another card taken out later is mentioned again.
 - Between the two steps Windows reports NVIDIA's virtual sound card (`ROOT\UNNAMED_DEVICE\0000`, hardware ID `USB\VID_0955&PID_9000`, nvvad.inf) with code 32: NVIDIA's uninstaller switches its service off and leaves the device.
   While the card shows here, the device lists say to clean it up here instead of looking for a driver (`oldgpu::left_behind`); the package's removal takes the device along.
@@ -319,19 +319,23 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Out goes everything that sits on the card's slot in the device tree; its second pass drops the uninstallers' own entries, so the folders and settings show too.
   On the i7-11800H (AERO 15, 118266e, 2026-12-30) nothing of the UHD Graphics' (iigd_dch.inf) and nothing of GIGABYTE's was listed for the RTX 3080 Laptop; nvpcf.inf stays there, because its device ACPI\NVDA0820 belongs to the mainboard.
   With the uninstallers' entries dropped as well (6fa3839), its folders, keys, two tasks and the service matched a list made there by hand, and no other program had a file open in them.
-  FrameView, which stays, names the listed key `NvContainer\MessageBus`, whose paths all point into folders that go; not tried whether it misses it.
+  FrameView, which stays, names the listed key `NvContainer\MessageBus`, whose paths all point into folders that go; not tried whether it misses it (on the 7700X the key is gone and FrameView's files are all there, but nobody started it, 2026-12-31).
 - `Drs` holds the driver's 3D settings per program, which somebody who puts an NVIDIA card back in would miss, so the page says so.
 - If the uninstallers leave the entry `_NVPCF` behind, only the shader caches are listed (`Level::Other`).
 - NVIDIA's display driver has another INF name for each PC maker (nvgbi.inf on the AERO 15), so its device class tells too (`ours`).
 - Four folders of older drivers in that laptop's driver store hold nothing but `nvcubins.bin` (319 MB together); RigWise never deletes inside the driver store.
   On the 8700G (118266e, 2026-12-30) it listed the RX 9070 XT's four records (DEV_7550, DEV_AB40, 1479, 1478) and no driver package, because the 780M uses the same one.
 - The switch's extension `amdpcibridgeextension.inf` is never listed: on the 8700G it names only 1478 and 1479 and came with graphics drivers, so it is the card's, but one PC doesn't prove that for all.
-- Not tried on a real card that was taken out: AMD, Intel, and NVIDIA's folders (2026-12-30); the unit tests use the lists of the 7700X and the 8700G.
+- Not tried on a real card that was taken out: AMD and Intel (2026-12-30); the unit tests use the lists of the 7700X and the 8700G.
+- NVIDIA's folders and settings went for real on the 7700X, whose RTX 4060 Ti was taken out (0.11.0 installed, 2026-12-31): 11 items in 10 s, none failed, six folders with 863 MB in the Recycle Bin and five keys with a .reg backup each, after a restore point.
+  That PC's session compared lists from before and after (folders and keys of NVIDIA's, uninstall entries, services, tasks, the first level of Program Files, ProgramData, AppData and SOFTWARE): nothing else had changed.
+  What stays on purpose: empty folders (CrashDumps, umdlogs, NVIDIA app and others), the key `Parameters` (`KEYS_KEPT`), NVHDA and the Store app NVIDIA Control Panel.
+  Bringing the folders or the keys back wasn't tried.
 - Why the records go too, found on the 7700X (2026-12-30): with them left, the driver packages came back.
   Step 2 removed five of them on 2026-12-28 at 13:40; at 19:39 that day Windows Update put NVIDIA's 610.88 in again for the card that isn't there (PCI\VEN_10DE&DEV_2805), four packages.
   Four records of the card were still there, none of them present: the display device and its HDAUDIO sound device, which name oem83.inf and oem84.inf (both gone; NVIDIA's own uninstaller runs before step 2), and the sound controller DEV_22BD and an audio endpoint, both on Windows' own drivers.
   Up to 0.9.11 step 2 found a record only through a package that is left (`leftovers::driver_use`), so it missed them; after the reinstall the two still named the old packages, not the new oem3.inf and oem8.inf.
   setupapi.dev.log shows that Windows Update went by these records: "Device is not present so driver cannot be updated" for both, then it imported nv_dispig.inf with nvhda, nvpcf and nvppc all the same and marked both records for reinstall.
   On 2026-12-30 the owner cleaned the four packages again and had that PC's session remove the records, the children first (endpoint, HDAUDIO, DEV_22BD, DEV_2805; `pnputil /remove-device`, exit 0 each, after CM_Locate_DevNodeW had said that none is there); no record and no package of NVIDIA's was left and no other device had a problem.
-  Whether Windows Update leaves it at that has to show over the next days.
+  Windows Update had brought nothing back a day later (2026-12-31, 13:55); the next days have to show the rest.
 - `live_old_gpu` prints what it finds.
