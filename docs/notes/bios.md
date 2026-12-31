@@ -92,7 +92,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Each entry is "bad" / "fixed" (affected hardware with the maker's BIOS, microcode, driver or firmware fix: 已修复) / "ok" (a model, revision or set-up it doesn't touch: 不受影响) / "unknown" (hardware present, version unreadable, e.g. ROP counts or the PK without admin) / "none" (not on this PC);
   a "bad" one becomes a warn tip with the entry's id (the Raptor Lake microcode entry keeps its own tips).
 - Which chips have Vmin shift (`known::vmin_chip`, used by the tips and the BIOS fixes too): the i9, the i7 and the i5 K of the 13th and 14th generation's desktop chips on the Raptor Lake die.
-  Intel's update of September 2024 on its community forum names the 13th and 14th gen i5 without K and the i3 as not affected, like the mobile chips and the Xeons (read in search results on 2026-12-30, the page itself couldn't be opened that day).
+  Intel's update of September 2024 on its community forum names the 13th and 14th gen i5 without K and the i3 as not affected, like the 12th generation, the mobile chips with HX and the Xeons (page read on 2026-12-31: https://community.intel.com/t5/Mobile-and-Desktop-Processors/Intel-Core-13-14th-Gen-Instability-Update-Future-Products/m-p/1627440).
+  Its support article 000102331 (reviewed 2026-07-21) only speaks of “some” desktop processors and asks for microcode 0x12F or later.
   Up to 0.10.0 the die alone decided (model 0xB7), so an office PC's i5-14400 was called affected; now the page says that such a chip isn't.
 - Entries (2026-12-17): Intel 13/14th-gen Vmin shift; AM5 SoC voltage cap (BIOS before 2023-04-28);
   AMD fTPM stutter PA-410 (AM4, AMD TPM, BIOS before May 2022;
