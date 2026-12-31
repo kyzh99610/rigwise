@@ -278,4 +278,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Tried on the 13900KS (2026-12-31), in its normal Windows with `--rescue`: its own drive C, and a made-up dead Windows on a virtual disk (copies of its hives, event log and dumps, an unfinished update, a SrtTrail.txt, OneDrive-marked files).
   The check took about a second, finding the files of both 18 to 24 s; 8 of 8 files were byte for byte the same after copying, two of them OneDrive files Windows itself refused to open, and nothing was written outside the stick and the chosen drive.
   The same again from the real stick, with the files copied onto it.
-- Never tried: a start in a real recovery environment or from a Setup stick, a drive locked with BitLocker, a SATA drive's health (`ata_smart`), Windows 10, a PC that really doesn't start.
+- First start in a real recovery environment (9950X on the Colorful bench, WinRE 10.0.26100.10247, started by the owner with the stick, 2026-12-31): it opened, had administrator rights, checked in about a second and wrote its report to the stick.
+  Nothing could be read in the window, though: the boot menu's Chinese, Japanese and Korean fonts hold only pictures of their signs, at 24 and 30 pixels, and no outlines (`glyf` 68 bytes); at every other size GDI measures the text and draws nothing, Latin letters included.
+  The window took its size from the screen's height, and `the_recovery_environment_has_the_letters` only asks whether a font has the signs, not whether anything is drawn; drawing them on the 13900KS shows the same.
+  The title bar shows boxes for Chinese, because Windows draws it in its own font; its message boxes will too.
+  With the text gone, 存一份报告 seemed to do nothing, and the owner pressed it four times.
+  WinRE takes the hardware clock for its own time zone: the times it shows are right, but UTC is an hour off when the PC's zone is another one, and so are the times of the files on the stick.
+- Never tried: copying files in a real recovery environment, a start from a Setup stick, a drive locked with BitLocker, a SATA drive's health (`ata_smart`), Windows 10, a PC that really doesn't start.

@@ -238,3 +238,10 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - `live_device_extensions` finds no device with an extension there, and `live_gpuz` needs GPU-Z, which isn't installed.
 
 Also checked there: Colorful's download page (`bios.md`), AMD's null driver for Pluton (`drivers.md`), the gentle memory test's speed and heat (`monitor.md`).
+
+## Rescue mode in the real recovery environment (2026-12-31, RigWise 0.11.1 from the stick)
+
+- What the window showed, and didn't, is in `app.md`; the report was read on the 13900KS and compared with this file, the bench itself was off by then.
+- Right: ten improper shutdowns without a blue screen, the last at 21:58 on 12-26 (the ten stops in the table above), no blue screen on record, the cumulative update of 12-25 02:19, Intel's graphics driver 32.0.101.9261 of 12-26 01:23, the last use at 16:05.
+- The SSD: healthy, 100 % life left, 49 to 50 °C, 60 hours; the hours aren't compared yet.
+- It also warned that a Windows update wasn't finished (`pending.xml`), although this Windows starts; whether one was only waiting for a restart isn't checked yet.
