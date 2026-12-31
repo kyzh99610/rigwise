@@ -1,8 +1,17 @@
+# Dependencies and build output
 node_modules/
 app/dist/
 app/src-tauri/target/
 app/src-tauri/gen/schemas/
+
+# Logs
 *.log
+
+# Keys and certificates are never part of the repository
+*.key
+*.pem
+*.pfx
+*.p12
 
 # Claude Code's personal notes and local settings (never published)
 CLAUDE.local.md

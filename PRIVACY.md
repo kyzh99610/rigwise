@@ -32,7 +32,9 @@ Downloaded installers are scanned with Windows' own Microsoft Defender before th
 
 These services have their own privacy policies: [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [Microsoft](https://privacy.microsoft.com/privacystatement), [NVIDIA](https://www.nvidia.com/privacy-policy/), [Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html), [AMD](https://www.amd.com/en/legal/privacy.html), [ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/).
 
-Data kept on your PC (settings, logs, registry backups, install records, the result of the last virus scan) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. A system report exported from the Hardware info page is saved only to your desktop; it includes the computer name. After uninstalling RigWise you can delete both folders. RigWise on a USB stick keeps its settings, logs and reports on the stick, in a folder with the PC's name; on the PC it leaves only the backups that undo a change, in `%ProgramData%\RigWise`.
+Data recovery, drive images, wiping a drive and the rescue mode work offline. The log says how many files were found, not what they are called.
+
+Data kept on your PC (settings, logs, registry backups, install records, the result of the last virus scan) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. A system report exported from the Hardware info page is saved only to your desktop; it includes the computer name. After uninstalling RigWise you can delete both folders. RigWise on a USB stick keeps its settings, logs and reports on the stick, in a folder with the PC's name; on the PC it leaves only the backups that undo a change, in `%ProgramData%\RigWise`. A report saved in the rescue mode is on the stick too and includes the name of the PC it was made on.
 
 **Feedback and support** (Settings): RigWise builds a diagnostic report on this PC and shows you all of it first. It leaves out the computer name, the Windows user name, the user folder path, memory module serial numbers, MAC addresses and account SIDs. "Copy and open GitHub" only copies the report to the clipboard and opens GitHub's issue form in your browser; whether you paste and submit it is up to you, and once submitted it is public on GitHub. RigWise never uploads the report itself.
 
@@ -66,6 +68,8 @@ Data kept on your PC (settings, logs, registry backups, install records, the res
 
 这些服务各有自己的隐私政策：[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft](https://privacy.microsoft.com/privacystatement)、[NVIDIA](https://www.nvidia.com/privacy-policy/)、[Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html)、[AMD](https://www.amd.com/en/legal/privacy.html)、[ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/)。
 
-保存在这台电脑上的数据（设置、日志、注册表备份、安装记录、上次查病毒的结果）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。从“硬件信息”页导出的配置报告只保存在你的桌面上，里面有电脑名。卸载机灵后可以直接删除这两个文件夹。U 盘版的设置、日志和报告都存在 U 盘上，文件夹名里有那台电脑的电脑名；那台电脑上只在 `%ProgramData%\RigWise` 留下撤销改动要用的备份。
+数据恢复、硬盘镜像、清空硬盘和救援模式都不连网。日志只记找到了多少个文件，不记文件名。
+
+保存在这台电脑上的数据（设置、日志、注册表备份、安装记录、上次查病毒的结果）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。从“硬件信息”页导出的配置报告只保存在你的桌面上，里面有电脑名。卸载机灵后可以直接删除这两个文件夹。U 盘版的设置、日志和报告都存在 U 盘上，文件夹名里有那台电脑的电脑名；那台电脑上只在 `%ProgramData%\RigWise` 留下撤销改动要用的备份。救援模式存的报告也在 U 盘上，里面有那台电脑的电脑名。
 
 **反馈和支持**（设置页）：机灵会在这台电脑上生成一份诊断报告，先给你看全部内容。报告里去掉了电脑名、Windows 用户名、用户文件夹路径、内存条序列号、网卡地址和账户 SID。你点“复制并打开 GitHub”后，报告只是复制到剪贴板，再在浏览器里打开 GitHub 的反馈表单；要不要粘贴、提交，由你决定。提交后它就是 GitHub 上的公开内容。机灵自己不会上传报告。
