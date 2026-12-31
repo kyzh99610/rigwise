@@ -136,7 +136,10 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 
 - Hardware page: RTX 4060 Ti, Arc B580 and the processor's graphics once each, with the right name, memory, driver and link, and the display under the 4060 Ti.
 - Beside HWiNFO, idle for about half a minute: temperatures and clocks of all three the same; the B580's chip 5.9 W beside 6.2 W.
-  Its card power couldn't be judged: 16.9 W beside 9.2 W, HWiNFO's own jumped to 260 W, and RigWise's highest values (chip 118.3 W, card 30.0 W) don't fit each other; cause open.
+  Its card power couldn't be judged: 16.9 W beside 9.2 W, HWiNFO's own jumped to 260 W, and RigWise's highest values (chip 118.3 W, card 30.0 W) don't fit each other.
+  The driver's own counter for the chip jumps (raw values read by a program of its own, 21:47, driver 32.0.101.9261, idle): 86 to 90 W for three seconds at 1 to 3 % load and 31 to 33 °C while the card's counter said 21 W, 186 W on average over 9.8 s beside the card's 29.6 W, otherwise 5.0 to 5.9 W beside 11.7 to 12.7 W.
+  A chip can't take more than its card, so `gpu_energy` is wrong then; why it jumps isn't known, and the card's counter rose in the same three seconds too.
+  In the last 0.2 s before the card sleeps the time runs on and both energies nearly stand still, which would read as 0 W.
 - Without a display the B580 goes to D3 when idle, about 1 s after a reading.
   Then `ctlPowerTelemetryGet` still returns success with every item's `supported` 0 (structure versions 0 and 1, 11 readings in a row), `igcl::live` counts that as an answer, and the card's rows go from 11 to 2 without a word; `ctlInit` wakes the card, so opening the library again is no way out.
 - Driver page: one row per maker, nothing older and nothing twice; the B580's audio package 32.0.101.8509 is no longer listed (9261 runs), and there is no clean-up of a removed card.
