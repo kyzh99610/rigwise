@@ -271,21 +271,38 @@ fn maker_instead<'a>(o: &wu::DriverUpdate, known: &[system::KnownDevice], maker:
 /// card on this page, released on or after the package, stays listed but starts unticked and isn't
 /// counted. For an Arc B580 the page offered Intel's 32.0.101.9261 of 2026-12-11 and, ticked below it,
 /// the catalog's 32.0.101.8509 of February, and the owner took RigWise's offer for an old one (9950X /
-/// COLORFUL X870E, 2026-12-25). The display audio beside it is a device of its own, which Intel's
-/// catalog doesn't name (646 IDs, all of them graphics), so its package stays as it is. A driver that is
-/// on the PC already ("store") is never ticked and downloads nothing: left alone.
-pub(crate) fn mark_catalog(scan: &mut crate::catdrv::CatalogScan, maker: &[MakerNew]) {
+/// COLORFUL X870E, 2026-12-25). A driver that is on the PC already ("store") is never ticked and downloads
+/// nothing: left alone.
+/// The display audio beside a card is a device of its own, which Intel's catalog doesn't name (646 IDs, all of
+/// them graphics), but Intel's graphics package brings its driver too: after 9261 both audio devices there ran
+/// 9261. Its package in the catalog is the whole graphics package once more: on an i3-12100 with an Arc A770 on
+/// a slow line (2026-12-31) 691 MB, ticked below Intel's own offer, held everything else up for hours. So when every
+/// Intel graphics in the PC has a driver of Intel's on this page that isn't older, it counts as covered.
+pub(crate) fn mark_catalog(scan: &mut crate::catdrv::CatalogScan, maker: &[MakerNew], gpus: &[GpuStatus]) {
     for x in scan.drivers.iter_mut().filter(|x| x.kind != "store" && !x.devices.is_empty()) {
         let Some(package) = ymd(&x.date) else { continue };
         let newer = |d: &crate::catdrv::CatDevice| maker.iter().find(|m| m.instance.eq_ignore_ascii_case(&d.instance) && ymd(&m.date).is_some_and(|r| r >= package));
-        let all: Option<Vec<&MakerNew>> = x.devices.iter().map(newer).collect();
-        if let Some(m) = all.and_then(|v| v.first().copied()) {
-            log(&format!("  the catalog's {} {} ({}) for {}: the maker's {} ({}) is offered for it too", x.model, x.version, x.date, x.devices[0].name, m.version, m.date));
-            (x.instead, x.instead_date) = (m.version.clone(), m.date.clone());
+        let mut intel = gpus.iter().filter(|g| g.vendor == "intel").peekable();
+        let first = intel.peek().map(|g| (g.latest.clone(), g.release_date.clone()));
+        let graphics = first.filter(|_| intel.all(|g| g.update_available && ymd(&g.release_date).is_some_and(|r| r >= package)));
+        // (version, date) of the maker's driver that covers a device
+        let covered = |d: &crate::catdrv::CatDevice| {
+            newer(d).map(|m| (m.version.clone(), m.date.clone())).or_else(|| graphics.clone().filter(|_| intel_display_audio(&d.instance)))
+        };
+        let all: Option<Vec<(String, String)>> = x.devices.iter().map(covered).collect();
+        if let Some((version, date)) = all.and_then(|v| v.into_iter().next()) {
+            log(&format!("  the catalog's {} {} ({}) for {}: the maker's {version} ({date}) is offered for it too", x.model, x.version, x.date, x.devices[0].name));
+            (x.instead, x.instead_date) = (version, date);
         }
     }
     let drivers = &scan.drivers;
     scan.lagging.retain(|l| !answered(l, drivers, maker));
+}
+
+/// The sound a graphics chip of Intel's sends to the monitor: Intel makes no other HD Audio codecs.
+fn intel_display_audio(instance: &str) -> bool {
+    let i = instance.to_uppercase();
+    i.starts_with("HDAUDIO\\") && i.contains("VEN_8086&")
 }
 
 /// "The chip maker has a newer one, but not for this PC" is no news about a device this page has a driver for
@@ -1649,61 +1666,294 @@ pub(crate) fn download_checked_ref(url: &str, dest: &Path, item: &str, rep: &Rep
     download_from(url, dest, item, rep, Some(allowed), Some(referer))
 }
 
-fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Option<fn(&str) -> bool>, referer: Option<&str>) -> Result<u64, String> {
-    if let Some(ok) = allowed {
-        if !ok(url) {
-            return Err(tr!("下载地址（{host}）不是官方网站，已拒绝", host = url_host(url)));
+/// What a download says while it runs.
+pub(crate) enum Says<'a> {
+    /// Bytes so far and in all (0: the server didn't say), bytes a second of late, seconds without any.
+    Got { got: u64, total: u64, speed: u64, quiet: u64 },
+    /// The connection ended it: why, and in how many seconds it goes on.
+    Again(&'a str, u64),
+}
+
+/// One file to download.
+pub(crate) struct Get<'a> {
+    pub url: &'a str,
+    pub dest: &'a Path,
+    /// the only addresses it may come from, also after every redirect
+    pub allowed: Option<fn(&str) -> bool>,
+    pub referer: Option<&'a str>,
+    /// more bytes than this are refused
+    pub max: u64,
+    /// seconds to wait before each new try after the connection ended it; new bytes start the list again
+    pub pauses: &'a [u64],
+}
+
+/// Why a download ended early.
+enum Cut {
+    /// another try gets the same answer
+    No(String),
+    /// the connection's fault
+    Net(String),
+    Stopped,
+}
+
+/// How far a download is, for the next try.
+#[derive(Default)]
+struct Part {
+    got: u64,
+    total: u64,
+    /// the server's ETag or date of the file: with it the rest can be asked for, "" = only all of it
+    tag: String,
+    file: Option<fs::File>,
+    /// how often the server gave the rest
+    joined: u32,
+}
+
+/// The first lines of an answer.
+struct Head {
+    status: reqwest::StatusCode,
+    url: String,
+    length: u64,
+    range: String,
+    tag: String,
+}
+
+enum Msg {
+    Head(Head),
+    Data(Vec<u8>),
+    End,
+    /// what the user reads, and whether the connection did it
+    Failed(String, bool),
+}
+
+/// Download a file. When the connection ends it half-way, the rest is asked for (`Range`), if the server still has
+/// the same file. On an i3-12100 on a slow line (2026-12-31) 691 MB came at 29 KB/s: a file that starts from nothing
+/// after every break never arrives there. `stop` is asked four times a second, also while nothing comes.
+/// Err: what the user reads; None in it = `stop` ended it.
+pub(crate) fn fetch(g: &Get, says: &mut dyn FnMut(Says), stop: &dyn Fn() -> bool) -> Result<u64, Option<String>> {
+    if let Some(ok) = g.allowed {
+        if !ok(g.url) {
+            return Err(Some(tr!("下载地址（{host}）不是官方网站，已拒绝", host = url_host(g.url))));
         }
     }
-    let client = http()?;
-    let mut req = client.get(url);
-    if let Some(r) = referer {
-        req = req.header(reqwest::header::REFERER, r);
-    }
-    let mut resp = req.send().map_err(|e| tr!("下载失败：{e}", e = web_error(e)))?;
-    if let Some(ok) = allowed {
-        let fin = resp.url().as_str().to_string();
-        if !ok(&fin) {
-            return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = url_host(&fin)));
-        }
-    }
-    if !resp.status().is_success() {
-        return Err(tr!("下载失败：服务器返回 {status}", status = resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(0);
-    let mut f = fs::File::create(dest).map_err(|e| tr!("无法写入文件：{e}", e))?;
-    let mut buf = vec![0u8; 1 << 20];
-    let mut got = 0u64;
-    let mut last_pct = -1i64;
-    let start = std::time::Instant::now();
+    let client = http().map_err(Some)?;
+    let mut part = Part::default();
+    let (mut best, mut tries) = (0u64, 0usize);
     loop {
-        let n = resp.read(&mut buf).map_err(read_error)?;
-        if n == 0 {
-            break;
+        let e = match fetch_part(&client, g, &mut part, says, stop) {
+            Ok(()) => {
+                if part.joined > 0 {
+                    log(&format!("download of {}: whole, {} bytes, gone on {} times", url_host(g.url), part.got, part.joined));
+                }
+                return Ok(part.got);
+            }
+            Err(Cut::Stopped) => return Err(None),
+            Err(Cut::No(e)) => return Err(Some(e)),
+            Err(Cut::Net(e)) => e,
+        };
+        // further than ever before: a server that always breaks at the same place ends the tries
+        if part.got > best + (256 << 10) {
+            (best, tries) = (part.got, 0);
         }
-        f.write_all(&buf[..n]).map_err(|e| tr!("无法写入文件：{e}", e))?;
-        got += n as u64;
-        if total > 0 {
-            let pct = (got * 100 / total) as i64;
-            if pct != last_pct {
-                last_pct = pct;
-                let secs = start.elapsed().as_secs_f64().max(0.5);
-                let speed = got as f64 / secs;
-                let left = if speed > 0.0 { ((total - got) as f64 / speed) as u64 } else { 0 };
-                let (got_s, total_s, speed_s) = (fmt_size(got), fmt_size(total), fmt_size(speed as u64));
-                let msg = if left >= 60 {
-                    tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 分钟）", got = got_s, total = total_s, speed = speed_s, n = left / 60 + 1)
-                } else {
-                    tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 秒）", got = got_s, total = total_s, speed = speed_s, n = left)
-                };
-                rep.percent(item, "download", &msg, pct as f64);
+        let Some(&n) = g.pauses.get(tries) else { return Err(Some(e)) };
+        tries += 1;
+        log(&format!("download of {}: ended at {} of {} bytes, again in {n} s", url_host(g.url), part.got, part.total));
+        says(Says::Again(&e, n));
+        let end = std::time::Instant::now() + Duration::from_secs(n);
+        while std::time::Instant::now() < end {
+            if stop() {
+                return Err(None);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// One connection of `fetch`. The reading has a thread of its own: a read can wait two minutes for a server that
+/// went quiet, and 跳过 must not.
+fn fetch_part(client: &reqwest::blocking::Client, g: &Get, part: &mut Part, says: &mut dyn FnMut(Says), stop: &dyn Fn() -> bool) -> Result<(), Cut> {
+    use reqwest::header;
+    use std::time::Instant;
+    let rest = part.got > 0 && !part.tag.is_empty() && part.file.is_some();
+    let mut req = client.get(g.url);
+    if let Some(r) = g.referer {
+        req = req.header(header::REFERER, r);
+    }
+    if rest {
+        req = req.header(header::RANGE, format!("bytes={}-", part.got)).header(header::IF_RANGE, &part.tag);
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(8);
+    std::thread::spawn(move || {
+        let net = network_errors();
+        let mut resp = match req.send() {
+            Ok(r) => r,
+            Err(e) => {
+                let said = tr!("下载失败：{e}", e = web_error(e));
+                let _ = tx.send(Msg::Failed(said, network_errors() != net));
+                return;
+            }
+        };
+        let text = |h: header::HeaderName| resp.headers().get(h).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        // a weak ETag names no exact bytes
+        let etag = Some(text(header::ETAG)).filter(|t| !t.starts_with("W/") && !t.is_empty());
+        let head = Head {
+            status: resp.status(),
+            url: resp.url().to_string(),
+            length: resp.content_length().unwrap_or(0),
+            range: text(header::CONTENT_RANGE),
+            tag: etag.unwrap_or_else(|| text(header::LAST_MODIFIED)),
+        };
+        if tx.send(Msg::Head(head)).is_err() {
+            return;
+        }
+        loop {
+            let mut buf = vec![0u8; 64 << 10];
+            let m = match resp.read(&mut buf) {
+                Ok(0) => Msg::End,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Msg::Data(buf)
+                }
+                Err(e) => Msg::Failed(read_error(e), true),
+            };
+            let last = !matches!(m, Msg::Data(_));
+            if tx.send(m).is_err() || last {
+                return;
             }
         }
+    });
+    let (mut last, mut said) = (Instant::now(), Instant::now());
+    let mut late = std::collections::VecDeque::from([(last, part.got)]);
+    let mut open = false;
+    loop {
+        if stop() {
+            return Err(Cut::Stopped);
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Msg::Head(h)) => {
+                if g.allowed.is_some_and(|ok| !ok(&h.url)) {
+                    return Err(Cut::No(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = url_host(&h.url))));
+                }
+                let the_rest = rest && h.status.as_u16() == 206 && h.range == format!("bytes {}-{}/{}", part.got, part.total.saturating_sub(1), part.total);
+                if !the_rest {
+                    if rest && matches!(h.status.as_u16(), 206 | 416) {
+                        part.tag.clear(); // another part than the one asked for: all of it next time
+                        return Err(Cut::Net(network_error(&format!("asked for the rest from {}, got {} {}", part.got, h.status, h.range), tr!("下载不完整，请重试"))));
+                    }
+                    if !h.status.is_success() {
+                        return Err(Cut::No(tr!("下载失败：服务器返回 {status}", status = h.status)));
+                    }
+                    let f = fs::File::create(g.dest).map_err(|e| Cut::No(tr!("无法写入文件：{e}", e)))?;
+                    *part = Part { got: 0, total: h.length, tag: h.tag, file: Some(f), joined: 0 };
+                } else {
+                    part.joined += 1;
+                }
+                open = true;
+                last = Instant::now();
+                late = std::collections::VecDeque::from([(last, part.got)]);
+            }
+            Ok(Msg::Data(b)) => {
+                part.got += b.len() as u64;
+                if part.got > g.max {
+                    return Err(Cut::No(tr!("安装包大得不正常（{size}），已停止", size = fmt_size(part.got))));
+                }
+                let Some(f) = part.file.as_mut() else { return Err(Cut::No(tr!("内部错误"))) };
+                f.write_all(&b).map_err(|e| Cut::No(tr!("无法写入文件：{e}", e)))?;
+                last = Instant::now();
+            }
+            Ok(Msg::End) if part.total > 0 && part.got != part.total => {
+                return Err(Cut::Net(network_error(&format!("{} of {} bytes", part.got, part.total), tr!("下载不完整，请重试"))));
+            }
+            Ok(Msg::End) => {
+                if let Some(f) = part.file.take() {
+                    f.sync_all().map_err(|e| Cut::No(tr!("无法写入文件：{e}", e)))?;
+                }
+                return Ok(());
+            }
+            Ok(Msg::Failed(e, net)) => return Err(if net { Cut::Net(e) } else { Cut::No(e) }),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Cut::No(tr!("内部错误"))),
+        }
+        if open && said.elapsed() > Duration::from_millis(400) {
+            said = Instant::now();
+            // of late: over the last ten seconds, since a line that changes makes the average of an hour useless
+            late.push_back((said, part.got));
+            while late.len() > 2 && late[1].0.elapsed() > Duration::from_secs(10) {
+                late.pop_front();
+            }
+            let speed = (part.got - late[0].1) as f64 / late[0].0.elapsed().as_secs_f64().max(0.1);
+            says(Says::Got { got: part.got, total: part.total, speed: speed as u64, quiet: last.elapsed().as_secs() });
+        }
     }
-    if total > 0 && got != total {
-        return Err(tr!("下载不完整，请重试"));
+}
+
+/// How far a download is, in words.
+fn download_text(got: u64, total: u64, speed: u64, quiet: u64) -> String {
+    let (got_s, total_s, speed_s) = (fmt_size(got), fmt_size(total), fmt_size(speed));
+    let left = total.saturating_sub(got) / speed.max(1);
+    if quiet >= 10 || speed == 0 {
+        tr!("正在下载 {got} / {total}，{n} 秒没有收到数据了，还在等…", got = got_s, total = total_s, n = quiet)
+    } else if left >= 2 * 3600 {
+        tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 小时）", got = got_s, total = total_s, speed = speed_s, n = (left + 1800) / 3600)
+    } else if left >= 60 {
+        tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 分钟）", got = got_s, total = total_s, speed = speed_s, n = left / 60 + 1)
+    } else {
+        tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 秒）", got = got_s, total = total_s, speed = speed_s, n = left)
     }
-    Ok(got)
+}
+
+/// The download the user may skip: its item, and whether they did.
+static SKIP: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+static SKIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn skip() -> std::sync::MutexGuard<'static, Option<(String, bool)>> {
+    SKIP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 跳过 on the download of `item`. False when it isn't downloading (any more).
+pub(crate) fn skip_download(item: &str) -> bool {
+    match skip().as_mut() {
+        Some((i, asked)) if i == item => {
+            *asked = true;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether the last download ended because the user skipped it; asking forgets it.
+pub(crate) fn take_skipped() -> bool {
+    SKIPPED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Option<fn(&str) -> bool>, referer: Option<&str>) -> Result<u64, String> {
+    // a look into a small package during a scan tries again by itself, and nobody sees it to skip it
+    let quiet = rep.is_silent();
+    if !quiet {
+        *skip() = Some((item.to_string(), false));
+    }
+    let asked = || !quiet && matches!(&*skip(), Some((i, true)) if i == item);
+    let g = Get { url, dest, allowed, referer, max: u64::MAX, pauses: if quiet { &[] } else { &RETRY_AFTER } };
+    let got = fetch(
+        &g,
+        &mut |s| match s {
+            Says::Got { got, total, speed, quiet } if total > 0 => rep.percent(item, "download", &download_text(got, total, speed, quiet), got as f64 * 100.0 / total as f64),
+            Says::Got { .. } => {}
+            Says::Again(e, n) => rep.send(item, "download", &tr!("{e}。{n} 秒后自动再试…", e, n)),
+        },
+        &asked,
+    );
+    // asked for right at the end counts too: the window has said that it's skipped
+    let skipped = !quiet && skip().take().is_some_and(|x| x.1);
+    let got = if skipped { Err(None) } else { got };
+    if got.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    got.map_err(|e| {
+        e.unwrap_or_else(|| {
+            SKIPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+            tr!("已停止，没有安装")
+        })
+    })
 }
 
 fn is_nvidia_url(url: &str) -> bool {
@@ -1769,7 +2019,7 @@ pub fn get_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> Result<ReadyN
     let file = dir.join(util::safe_name(&fname));
     rep.send(item, "download", &tr!("正在从 NVIDIA 官网下载 {version}（约 1 GB）…", version = st.latest));
     if !trust::kept(&file, item) {
-        if let Err(e) = patiently(item, rep, || download_checked(&st.download_url, &file, item, rep, is_nvidia_url)) {
+        if let Err(e) = download_checked(&st.download_url, &file, item, rep, is_nvidia_url) {
             r.message = e;
             rep.send(item, "error", &r.message);
             let _ = fs::remove_dir_all(&dir);
@@ -1986,28 +2236,119 @@ mod tests {
         assert!(names.iter().all(|n| n.len() == 1 && n[0].contains("BIOS")) && names[0] != names[1], "{names:?}");
     }
 
-    /// A download that the connection ends half-way is tried again and arrives whole.
-    #[test]
-    fn a_dropped_download_is_tried_again() {
+    /// A server on this PC that answers one connection after the other: what each is sent, and the requests it got.
+    fn server(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", l.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            for body in ["01234", "0123456789"] {
+        let t = std::thread::spawn(move || {
+            let mut asked = vec![];
+            for a in answers {
                 let (mut c, _) = l.accept().unwrap();
-                let _ = c.read(&mut [0u8; 2048]);
-                write!(c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{body}").unwrap();
+                let mut b = [0u8; 2048];
+                let n = c.read(&mut b).unwrap_or(0);
+                asked.push(String::from_utf8_lossy(&b[..n]).to_lowercase());
+                let _ = c.write_all(a.as_bytes());
             }
+            asked
         });
-        let dir = std::env::temp_dir().join(format!("rigwise-again-{}", std::process::id()));
+        (url, t)
+    }
+
+    /// Runs `fetch` against `answers`: its result, the file, the waits it told of, the requests.
+    fn fetched(name: &str, answers: &[(&str, &str)], pauses: &[u64], max: u64) -> (Result<u64, Option<String>>, String, usize, Vec<String>) {
+        let all = answers.iter().map(|(head, body)| format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n{body}")).collect();
+        let (url, t) = server(all);
+        let dir = std::env::temp_dir().join(format!("rigwise-fetch-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("driver.cab");
-        let waits = std::cell::RefCell::new(Vec::new());
-        let got = again(&[0, 0], || download(&url, &file, "test", &Reporter::silent("test")), |_, n| waits.borrow_mut().push(n));
-        let content = fs::read(&file).unwrap_or_default();
+        let mut waits = 0;
+        let g = Get { url: &url, dest: &file, allowed: None, referer: None, max, pauses };
+        let r = fetch(&g, &mut |s| waits += usize::from(matches!(s, Says::Again(..))), &|| false);
+        let content = fs::read_to_string(&file).unwrap_or_default();
         let _ = fs::remove_dir_all(&dir);
-        server.join().unwrap();
-        assert_eq!((got, content.as_slice(), waits.into_inner()), (Ok(10), &b"0123456789"[..], vec![0]));
+        (r, content, waits, t.join().unwrap())
+    }
+
+    /// A download that the connection ends half-way goes on where it was, and arrives whole.
+    #[test]
+    fn a_dropped_download_goes_on() {
+        let half = ("200 OK\r\nETag: \"a\"\r\nContent-Length: 10", "01234");
+        let (r, text, waits, asked) = fetched("rest", &[half, ("206 Partial Content\r\nETag: \"a\"\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5", "56789")], &[0], 99);
+        assert_eq!((r, text.as_str(), waits), (Ok(10), "0123456789", 1));
+        assert!(!asked[0].contains("range:") && asked[1].contains("range: bytes=5-") && asked[1].contains("if-range: \"a\""), "{asked:?}");
+        // the server has another file by now, and sends all of it
+        let (r, text, ..) = fetched("new", &[half, ("200 OK\r\nETag: \"b\"\r\nContent-Length: 10", "abcdefghij")], &[0], 99);
+        assert_eq!((r, text.as_str()), (Ok(10), "abcdefghij"));
+        // it names no version of the file: all of it again, never two halves of two files
+        let (r, text, _, asked) = fetched("none", &[("200 OK\r\nContent-Length: 10", "01234"), ("200 OK\r\nContent-Length: 10", "abcdefghij")], &[0], 99);
+        assert_eq!((r, text.as_str(), asked[1].contains("range:")), (Ok(10), "abcdefghij", false));
+        // another part than the one asked for isn't joined on
+        let (r, text, waits, asked) =
+            fetched("other", &[half, ("206 Partial Content\r\nContent-Range: bytes 0-4/10\r\nContent-Length: 5", "XXXXX"), ("200 OK\r\nContent-Length: 10", "0123456789")], &[0, 0], 99);
+        assert_eq!((r, text.as_str(), waits, asked[2].contains("range:")), (Ok(10), "0123456789", 2, false));
+    }
+
+    /// Whether a real server gives the rest of a file: RIGWISE_URL (or the Update Catalog package RIGWISE_GUID) is cut off after RIGWISE_CUT KB
+    /// (1024) and taken up again.
+    #[test]
+    #[ignore]
+    fn live_goes_on() {
+        let url = std::env::var("RIGWISE_URL").or_else(|_| std::env::var("RIGWISE_GUID").map(|g| crate::catdrv::download_urls(&http().unwrap(), &g).unwrap().remove(0))).expect("RIGWISE_URL or RIGWISE_GUID");
+        let file = std::env::temp_dir().join(format!("rigwise-goes-on-{}", std::process::id()));
+        let g = Get { url: &url, dest: &file, allowed: None, referer: None, max: u64::MAX, pauses: &[] };
+        let (client, mut part) = (http().unwrap(), Part::default());
+        let after = std::env::var("RIGWISE_CUT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(1024) << 10;
+        assert!(matches!(fetch_part(&client, &g, &mut part, &mut |_| {}, &|| fs::metadata(&file).is_ok_and(|m| m.len() > after)), Err(Cut::Stopped)), "too small, or refused");
+        let cut = part.got;
+        let r = fetch_part(&client, &g, &mut part, &mut |_| {}, &|| false);
+        println!("cut at {cut} of {} (tag {}), gone on {}, ok {}, {} bytes, SHA-1 {}, {}", part.total, part.tag, part.joined, r.is_ok(), part.got, verify::sha1_file(&file).unwrap_or_default(), url.rsplit('/').next().unwrap());
+        println!("SHA-256 {}", verify::sha256_file(&file).unwrap_or_default());
+        let _ = fs::remove_file(&file);
+        assert!(r.is_ok() && part.joined == 1);
+    }
+
+    #[test]
+    fn a_download_gives_up() {
+        let half = ("200 OK\r\nContent-Length: 10", "01234");
+        let (r, _, waits, _) = fetched("ends", &[half, half], &[0], 99);
+        assert!(matches!(r, Err(Some(_))) && waits == 1);
+        // a refusal isn't the connection's fault, and a file larger than allowed isn't taken
+        let (r, _, waits, _) = fetched("no", &[("404 Not Found\r\nContent-Length: 0", "")], &[0], 99);
+        assert!(matches!(r, Err(Some(e)) if e.contains("404")) && waits == 0);
+        assert!(fetched("big", &[("200 OK\r\nContent-Length: 10", "0123456789")], &[], 9).0.is_err());
+    }
+
+    /// 跳过 ends a download while its server says nothing, long before a read gives up.
+    #[test]
+    fn a_silent_download_can_be_skipped() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let (end, wait) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0u8; 2048]);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234");
+            let _ = wait.recv_timeout(Duration::from_secs(20));
+        });
+        let file = std::env::temp_dir().join(format!("rigwise-skip-{}", std::process::id()));
+        let start = std::time::Instant::now();
+        let mut heard = 0;
+        let g = Get { url: &url, dest: &file, allowed: None, referer: None, max: 99, pauses: &[0] };
+        let r = fetch(&g, &mut |s| heard = if let Says::Got { got, .. } = s { got } else { 0 }, &|| start.elapsed() > Duration::from_secs(1));
+        assert!(r == Err(None) && heard == 5 && start.elapsed() < Duration::from_secs(5), "{r:?} {heard} {:?}", start.elapsed());
+        let _ = (end.send(()), t.join(), fs::remove_file(&file));
+        // only the download that runs can be skipped
+        assert!(!skip_download("nothing runs"));
+    }
+
+    #[test]
+    fn a_download_in_words() {
+        let mb = 1u64 << 20;
+        let at = |speed: u64, quiet: u64| download_text(180 * mb, 691 * mb, speed, quiet);
+        assert!(at(29 << 10, 0).contains('5') && !at(29 << 10, 0).contains("300"), "{}", at(29 << 10, 0));
+        assert!(at(mb, 0).contains('9') && at(20 * mb, 0).contains("25") && at(0, 12).contains("12") && at(mb, 15).contains("15"));
     }
 
     /// After an install RigWise goes on at once with a connection, waits for one that comes back, and
@@ -2224,19 +2565,29 @@ mod tests {
             category: String::new(), kind, devices: on.iter().map(|i| CatDevice { instance: i.to_string(), name: "d".into(), current: String::new() }).collect(),
             hwid: String::new(), instead: String::new(), instead_date: String::new(), optional: false,
         };
-        let marked = |o: CatalogDriver, maker: &[MakerNew]| {
+        let marked_with = |o: CatalogDriver, maker: &[MakerNew], gpus: &[GpuStatus]| {
             let mut s = CatalogScan { drivers: vec![o], ..Default::default() };
-            mark_catalog(&mut s, maker);
+            mark_catalog(&mut s, maker, gpus);
             (s.drivers[0].instead.clone(), s.drivers[0].instead_date.clone())
         };
+        let marked = |o: CatalogDriver, maker: &[MakerNew]| marked_with(o, maker, &[]);
         let yes = ("32.0.101.9261".to_string(), "2026-12-11".to_string());
         assert_eq!(marked(offer("2026-02-05", "newer", &[card]), &intel), yes);
         // a card without a driver, and an instance written in another case
         assert_eq!(marked(offer("2026-12-11", "missing", &[&card.to_lowercase()]), &intel), yes);
         let no = (String::new(), String::new());
-        // the audio device, which the maker's offer doesn't name; a package for both; a newer package
-        assert_eq!(marked(offer("2026-02-05", "newer", &[audio]), &intel), no);
-        assert_eq!(marked(offer("2026-02-05", "newer", &[card, audio]), &intel), no);
+        // the display audio comes with the graphics driver, when every Intel graphics here has one that isn't older
+        let gpu = |vendor: &str, update: bool, latest: &str, date: &str| GpuStatus {
+            vendor: vendor.into(), update_available: update, latest: latest.into(), release_date: date.into(), ..Default::default()
+        };
+        let (arc, uhd) = (gpu("intel", true, "32.0.101.9261", "2026-12-11"), gpu("intel", true, "32.0.101.7095", "2026-12-04"));
+        let sound = |gpus: &[GpuStatus]| marked_with(offer("2026-02-05", "newer", &[audio]), &intel, gpus);
+        assert_eq!((sound(&[arc.clone()]), sound(&[arc.clone(), uhd.clone()]), sound(&[gpu("nvidia", false, "", ""), arc.clone()])), (yes.clone(), yes.clone(), yes.clone()));
+        assert_eq!(marked_with(offer("2026-02-05", "newer", &[card, audio]), &intel, &[arc.clone()]), yes);
+        // not without a graphics offer, beside a graphics without one or with an older one, or for a Realtek
+        assert_eq!((sound(&[]), sound(&[arc.clone(), gpu("intel", false, "", "")]), sound(&[gpu("intel", true, "32.0.101.8000", "2026-01-05")])), (no.clone(), no.clone(), no.clone()));
+        assert_eq!(marked_with(offer("2026-02-05", "newer", &[r"HDAUDIO\FUNC_01&VEN_10EC&DEV_0897\2"]), &intel, &[arc]), no);
+        // a newer package
         assert_eq!(marked(offer("2026-12-20", "newer", &[card]), &intel), no);
         // no date, a driver already on the PC, no offer from the maker
         assert_eq!(marked(offer("", "newer", &[card]), &intel), no);
@@ -2259,7 +2610,7 @@ mod tests {
                 hwid: String::new(), instead: String::new(), instead_date: String::new(), optional: false,
             };
             let mut s = CatalogScan { drivers: vec![x], lagging: vec![l], ..Default::default() };
-            mark_catalog(&mut s, maker);
+            mark_catalog(&mut s, maker, &[]);
             s.lagging.len()
         };
         let intel = [MakerNew { instance: card.into(), version: "32.0.101.9261".into(), date: "2026-12-11".into() }];

@@ -688,6 +688,14 @@ fn stop_app_update(id: String) -> bool {
     ok
 }
 
+/// 跳过 for the driver that is downloading: false when its download is over.
+#[tauri::command]
+fn skip_driver_download(id: String) -> bool {
+    let ok = drivers::skip_download(&id);
+    util::log(&format!("the user skipped the download of {id}: {}", if ok { "stopping" } else { "it isn't downloading any more" }));
+    ok
+}
+
 /// The installed versions' running programs, which the installers would close, per app.
 #[derive(Serialize)]
 struct InUse {
@@ -785,7 +793,7 @@ async fn scan_catalog_drivers(app: AppHandle, state: State<'_, AppState>) -> Res
     blocking(move || {
         let mut r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
         if let Ok(d) = drivers.lock() {
-            drivers::mark_catalog(&mut r, &d.maker_new);
+            drivers::mark_catalog(&mut r, &d.maker_new, &d.gpus);
         }
         // kept for installing only when it was made against the Windows Update offers of the
         // newest driver scan: a rescan that finished meanwhile may offer what this one listed
@@ -840,6 +848,7 @@ async fn install_drivers(
         let rep = Reporter::new(&app, "drivers");
         let mut results = Vec::new();
         let mut todo = Vec::new();
+        drivers::take_skipped();
         for d in cat {
             match catdrv::already_installed(&d) {
                 Some(r) => results.push(r),
@@ -877,7 +886,9 @@ async fn install_drivers(
         // driver drops the connection for a few seconds, and the next driver's download then failed
         // (MediaTek Wi-Fi and Bluetooth, COLORFUL X870E, 2026-12-25). A failed download ends only its
         // own item.
-        let got_nvidia = scan.gpus.iter().find(|g| nvidia && g.vendor == "nvidia" && g.update_available).map(|g| drivers::get_nvidia(g, &s, &rep));
+        // skipped by the user while it came in: the others go on
+        let skipped = |r: apps::ItemResult| if drivers::take_skipped() { apps::stopped_result(r, &rep) } else { r };
+        let got_nvidia = scan.gpus.iter().find(|g| nvidia && g.vendor == "nvidia" && g.update_available).map(|g| drivers::get_nvidia(g, &s, &rep).map_err(skipped));
         let got_wu = (!ids.is_empty()).then(|| wu::get_ready(&ids, "Driver", &rep));
         let mut got_cat = Vec::new();
         for d in &todo {
@@ -886,17 +897,17 @@ async fn install_drivers(
             } else {
                 util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
             }
-            got_cat.push(catdrv::get_ready(d, &s, &rep));
+            got_cat.push(catdrv::get_ready(d, &s, &rep).map_err(skipped));
         }
         let mut got_intel = Vec::new();
         for g in &intel_todo {
             util::log(&tr!("从 Intel 官网安装 {package} {version}", package = g[0].package, version = g[0].version));
-            got_intel.push(intelcat::get_ready(g, &s, &rep));
+            got_intel.push(intelcat::get_ready(g, &s, &rep).map_err(skipped));
         }
         let mut got_amd = Vec::new();
         for o in &amd_todo {
             util::log(&tr!("从 AMD 官网安装 {package}", package = amddrv::package_name(o)));
-            got_amd.push(amddrv::get_ready(o, &s, &rep));
+            got_amd.push(amddrv::get_ready(o, &s, &rep).map_err(skipped));
         }
 
         // the installs; each waits for the connection to come back, for the makers' installers that go
@@ -2809,6 +2820,7 @@ pub fn run() {
             update_apps,
             replace_app,
             stop_app_update,
+            skip_driver_download,
             apps_in_use,
             apps_waiting,
             scan_drivers,

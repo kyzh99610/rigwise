@@ -492,7 +492,7 @@ fn prepare(o: &Offer, file: &std::path::Path, defender: bool, rep: &Reporter, ch
     let item = ITEM;
     rep.send(item, "download", &tr!("正在从 AMD 官网下载 AMD Chipset Software {v}…", v = o.version));
     if !crate::trust::kept(file, item) {
-        crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?;
+        crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER)?;
     }
     checks.push(tr!("✔ 从 AMD 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     check_signed(file, defender, item, rep, checks)
@@ -966,7 +966,7 @@ fn prepare_gfx(o: &Offer, file: &Path, defender: bool, rep: &Reporter, checks: &
     let got = if crate::trust::kept(file, item) {
         std::fs::metadata(file).map(|m| m.len()).unwrap_or(0)
     } else {
-        crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?
+        crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER)?
     };
     checks.push(tr!("✔ 从 AMD 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     // AMD publishes no checksum; its page gives the size in MiB, rounded

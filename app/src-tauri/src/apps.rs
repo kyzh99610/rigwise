@@ -3165,7 +3165,7 @@ impl Prepared {
     }
 }
 
-fn stopped_result(mut res: ItemResult, rep: &Reporter) -> ItemResult {
+pub(crate) fn stopped_result(mut res: ItemResult, rep: &Reporter) -> ItemResult {
     res.ok = false;
     res.verified = false;
     res.cancelled = true;

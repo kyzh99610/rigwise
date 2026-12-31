@@ -19,7 +19,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - The private key exists only as the secret `UPDATE_SIGNING_KEY` of the GitHub environment `release` (v* tags only); the release workflow's `sign` job uses it via `app/scripts/sign-update.py` (Python stdlib + OpenSSL).
 - Never replace the key casually: every installed copy trusts only this one, so a new key means every user downloads one version by hand.
 - Self-update: an installer that fails its checks at 重启并更新 is deleted and downloaded again instead of being offered once more.
-- A step the connection ended (the lookup, the signature, the installer) is tried again after 3, 8 and 20 s (`updater::patiently`, not while a version waits for 重启并更新), and the next check comes after 30 minutes instead of 6 h (0.8.31).
+- A step the connection ended (the lookup, the signature, the installer) is tried again after 3, 8 and 20 s (`updater::patiently`, not while a version waits for 重启并更新; the installer goes on where it was, `drivers::fetch`), and the next check comes after 30 minutes instead of 6 h (0.8.31).
   Not checked: a self-update during a real loss of the connection.
 - When GitHub answers that the release page doesn't exist (404), that is an error on the page, not “already the newest version”.
 - What makes a file ours is the account and the signature, not a name (since 2026-12-23): `our_release` takes any repository of the account `kyzh99610`, `installer_name` any `<program>_<version>_x64-setup.exe` (one starting with `RigWise_` first), and the signature must name exactly that file.

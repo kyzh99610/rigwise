@@ -2022,6 +2022,52 @@ const CASES = {
     if (last !== 100) out.push(`the bar for all ends at ${last} %`);
   },
 
+  /** a driver that takes hours can be skipped while it downloads, not once it is there or being installed, and a
+   *  package that names 46 chips doesn't blow up the job panel (i3-12100, 2026-12-31) */
+  async skip(out) {
+    const cat = (id, model) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, model, kind: "newer", instead: "", devices: [{ instance: id, name: id, current: "1.0" }] });
+    const a = structuredClone(FINE);
+    a.scan_catalog_drivers.drivers = [cat("one", Array.from({ length: 46 }, (_, i) => `Intel(R) Host Bridge/DRAM Registers - 46${i}`).join(", ")), cat("two", "Sample Audio")];
+    a.install_drivers = { confirm: null, restore_point: "", results: [{ id: "one", name: "one", ok: false, verified: false, reboot: false, cancelled: true, message: "已停止，没有安装", checks: [] }, { id: "two", name: "two", ok: true, verified: true, reboot: false, message: "", checks: [] }] };
+    for (const width of [1240, 900]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      await open(a);
+      await go("drivers");
+      const r = await js(`(async () => {
+        const wait = (f) => __until(f, 3000), skip = () => document.querySelector('.job [data-act="skip-driver"]');
+        const say = async (item, stage, percent = null) => { __fire("progress", { task: "drivers", item, stage, message: "SAMPLE " + item + stage, percent }); return wait(() => document.querySelector(".job")?.innerText.includes("SAMPLE " + item + stage)); };
+        __calls.length = 0; __slow.install_drivers = 2500;
+        document.querySelectorAll('#main [data-sel="catalog"]').forEach((x) => { if (!x.checked) x.click(); });
+        document.querySelector('#main [data-act="install-drivers"]').click();
+        await wait(() => document.querySelector(".modal"));
+        const dialog = document.querySelector(".modal").innerText;
+        document.querySelector('.modal [data-m="ok"]').click();
+        await wait(() => document.querySelector(".job"));
+        await say("one", "search"); const early = !!skip();
+        await say("one", "download", 26); const shown = !!skip(), label = skip()?.innerText;
+        const head = document.querySelector(".job-head"), high = head.offsetHeight, wide = head.scrollWidth > head.clientWidth + 1, text = head.innerText;
+        skip()?.click(); const off = await wait(() => skip()?.disabled);
+        await say("one", "cancelled"); await say("two", "download", 10); const next = !!skip() && !skip().disabled;
+        await say("two", "install"); const late = !!skip();
+        await wait(() => !document.querySelector(".job"));
+        await wait(() => document.querySelector(".toast"));
+        return { dialog, early, shown, label, high, wide, text, off, next, late, called: __calls.includes("skip_driver_download"), toast: document.querySelector(".toast")?.innerText ?? "" };
+      })()`);
+      if (r.early || !r.shown || r.label !== "跳过这一项" || !r.off || !r.next || r.late || !r.called) out.push(`skipping a download at ${width}: ${JSON.stringify({ ...r, dialog: 0, text: 0 })}`);
+      if (r.high > 90 || r.wide || !r.text.includes("等 46 个")) out.push(`the job panel's first line at ${width} is ${r.high} px high, too wide: ${r.wide}: ${r.text}`);
+      if (r.dialog.length > 700) out.push(`the question names every chip: ${r.dialog.length} characters`);
+      if (!r.toast.includes("被你停止了")) out.push(`the toast doesn't name the skipped one: ${r.toast}`);
+    }
+    if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "de"]) {
+      await open(a, { lang });
+      await go("drivers");
+      await js(`(async () => { __slow.install_drivers = 4000; document.querySelectorAll('#main [data-sel="catalog"]').forEach((x) => { if (!x.checked) x.click(); });
+        document.querySelector('#main [data-act="install-drivers"]').click(); await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click();
+        await __until(() => document.querySelector(".job")); __fire("progress", { task: "drivers", item: "one", stage: "download", message: "SAMPLE", percent: 26 }); await __until(() => document.querySelector('[data-act="skip-driver"]')); })()`);
+      fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `skip-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    }
+  },
+
   /** while a restore point is made there is a way out of the wait; it is gone when the installs begin */
   async restore(out) {
     const a = structuredClone(FINE);

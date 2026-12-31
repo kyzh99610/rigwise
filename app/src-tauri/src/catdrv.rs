@@ -1681,7 +1681,7 @@ fn inf_version(inf: &str) -> String {
 
 /// The package's .cab download addresses (Microsoft servers only); empty when the catalog's answer
 /// names none.
-fn download_urls(client: &reqwest::blocking::Client, guid: &str) -> Result<Vec<String>, String> {
+pub(crate) fn download_urls(client: &reqwest::blocking::Client, guid: &str) -> Result<Vec<String>, String> {
     let body = format!(
         "updateIDs={}",
         drivers::url_encode(&format!("[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]", guid))
@@ -1931,7 +1931,7 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         let name = util::safe_name(u.rsplit('/').next().unwrap_or("driver.cab"));
         let cab = dir.join(&name);
         rep.send(&item, "download", &tr!("正在从微软服务器下载 {name}…", name));
-        if let Err(e) = drivers::patiently(&item, rep, || drivers::download_checked(u, &cab, &item, rep, wufix::is_microsoft_url)) {
+        if let Err(e) = drivers::download_checked(u, &cab, &item, rep, wufix::is_microsoft_url) {
             fail(r, e);
             cleanup(&dir);
             return None;
@@ -2002,6 +2002,13 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
     Some((dir, files))
 }
 
+/// A package for a whole family of chips names every one of them, 46 for Intel's host bridges: the first two
+/// and how many (main.ts `shortModel`).
+fn short_model(m: &str) -> String {
+    let all: Vec<&str> = m.split(", ").collect();
+    if all.len() > 4 { tr!("{list} 等 {n} 个", list = all[..2].join(&tr!("、")), n = all.len()) } else { m.to_string() }
+}
+
 /// Already done (every device runs this version, e.g. a second click before the rescan
 /// finished): the result to show, without downloading or installing anything.
 pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
@@ -2009,7 +2016,7 @@ pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
         && d.devices.iter().all(|x| current_driver(&x.instance).is_some_and(|c| ver_cmp(&c.version, &d.version) == Ordering::Equal));
     all.then(|| ItemResult {
         id: d.guid.clone(),
-        name: tr!("{model} 驱动 {version}", model = d.model, version = d.version),
+        name: tr!("{model} 驱动 {version}", model = short_model(&d.model), version = d.version),
         ok: true,
         verified: true,
         reboot: false,
@@ -2034,7 +2041,7 @@ pub struct Ready {
 pub fn get_ready(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> Result<Ready, ItemResult> {
     let mut r = ItemResult {
         id: d.guid.clone(),
-        name: tr!("{model} 驱动 {version}", model = d.model, version = d.version),
+        name: tr!("{model} 驱动 {version}", model = short_model(&d.model), version = d.version),
         ok: false,
         verified: false,
         reboot: false,

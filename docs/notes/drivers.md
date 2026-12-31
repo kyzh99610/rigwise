@@ -32,14 +32,22 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `install_drivers` works in two rounds (since 2026-12-25): every chosen driver, whatever its source, is downloaded and checked first (`get_ready` in `catdrv.rs`, `intelcat.rs`, `amddrv.rs` and `wu.rs`, `drivers::get_nvidia`), then they are installed one by one; the installs take only what the first round left ready.
   Until then each was downloaded right before its own install, and a network adapter's new driver takes the connection away for some seconds: MediaTek's Wi-Fi driver 5.108.0.6579 on the COLORFUL X870E (its only connection) did from 10:52:57 to 10:53:01, the Bluetooth driver's download address was asked for at 10:52:59 and failed with a DNS error, and the rescan right after couldn't read the newest BIOS.
   A download that fails ends only its own item.
-- A download the connection ended is tried again after 3, 8 and 20 s (`drivers::patiently`, over `drivers::again`, which the self-updater uses too); it starts over, nothing is resumed.
+- A download the connection ended goes on where it was, after 3, 8 and 20 s (`drivers::fetch`, which the self-updater uses too): `Range` with `If-Range` and the file's ETag or date; a server that names neither, or has another file by now, sends all of it again, and two halves are never joined unless the answer is exactly the part that was asked for.
+  More than 256 KB beyond the furthest point so far starts the list of waits anew.
+  Checked with `live_goes_on` on the 13900KS (2026-12-31): GitHub's release files and the Update Catalog's download server both gave the rest, and the files had the right SHA-256 and SHA-1; Intel's, AMD's and NVIDIA's servers are not checked.
+  Until 0.10.1 every try started at zero: an i3-12100 with an Arc A770 on a slow line got 180 of 691 MB in 1 h 46 min (29 KB/s, 2026-12-31).
+- What a download says is renewed twice a second, with the speed of the last ten seconds; it changed only with every whole per cent before, four minutes apart on that PC, and looked stuck.
+- 跳过这一项 ends the driver download that runs (`skip_driver_download`, 停止 when it is the only one), the others go on; it isn't there for Windows Update's own downloads nor once something is being installed.
+  Without it the only way out of a download of hours was quitting RigWise, and 重启并更新 waits for the job too.
+- Lookups are still tried again as a whole (`drivers::patiently`, over `drivers::again`).
 - After each install `drivers::Connection::wait` waits up to 30 s until Microsoft's catalog server takes a connection again, only when it did before the first install, and no more once it stayed away: for the makers' installers that go online themselves, and for the rescan.
 - A driver that waits for the others has the stage `ready` (已下载); in the bar for the whole job its download is the first half of its share and its install the second (`itemShare` in main.ts), so the bar doesn't go back when the installs begin.
 - The page Windows 更新 downloads all chosen updates before the first install too, because it shares `wu::install`.
 - With NVIDIA's own driver and Windows Update's older one for the same card both ticked, the older one is now downloaded before NVIDIA's install shows that it isn't needed; it still isn't installed.
 - An Update Catalog package isn't ticked and isn't counted when every device it is for has a driver from its maker dated on or after it (`drivers::mark_catalog`, `CatalogDriver.instead`); its row says so and it can still be picked.
   Until 2026-12-25 only Windows Update's offers were compared that way (`maker_instead`): beside Intel's 32.0.101.9261 of 2026-12-11 the COLORFUL X870E's page had the catalog's 32.0.101.8509 of 2026-02-05 for the Arc B580 ticked.
-  A display's audio device isn't covered: Intel's graphics package lists 646 hardware IDs there, none of them HDAUDIO, so nothing says that it brings that driver along.
+  An Intel display audio device (`HDAUDIO\…VEN_8086`) counts as covered when every Intel graphics in the PC has an offer of Intel's that isn't older: Intel's catalog doesn't name it (646 hardware IDs, none of them HDAUDIO), but its package brings that driver, and after 9261 both audio devices of the COLORFUL X870E ran 9261.
+  Until 0.10.1 the i3-12100's page had the catalog's 691 MB package for it ticked below Intel's own offer (2026-12-31).
 - Intel's and AMD's newest graphics driver has its 安装 button on the graphics card's own box (`GpuStatus.install`), as well as on the maker's card further down: the page's main button installs what is ticked, and on that PC those were only the older ones.
   Page test `ticks`; on the AERO 15 (2026-12-25) the button stood on the UHD Graphics' box with a pretended older version (`RIGWISE_INTEL_PRETEND`), for the same device as the row on Intel's card; it wasn't clicked.
 - Texts name only the makers this PC has (`makerNotes`), and the Studio driver switch needs an NVIDIA card.

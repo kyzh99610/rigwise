@@ -289,7 +289,7 @@ type StartupItem = {
 /** `unread`: what Windows couldn't be asked for (startup.rs `Scan`) */
 type StartupScan = { items: StartupItem[]; unread: string[] };
 type StartupOutcome = { confirm: string | null; restore_point: string; results: { id: string; name: string; ok: boolean; message: string }[] };
-type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string; stopping?: boolean };
+type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string; stopping?: boolean; skipping?: string };
 
 // ------------------------------------------------------------------ state
 interface Guard { when: string; stop: string; unsure: boolean; version: string; steps: string[]; again: boolean; manual: boolean }
@@ -1011,8 +1011,8 @@ function jobHtml() {
   }
   const overall = jobOverall(j);
   return `<div class="job"><div class="job-head"><i class="spin"></i>${batchTag()}<b>${esc(t("正在{what}", { what: j.label }))}</b>
-      ${which ? `<span class="muted">${esc(which)}</span>` : ""}<span class="grow"></span>
-      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.task === "undelete" || j.task === "imaging" ? ` <button class="btn sm" data-act="und-stop" ${S.undStopping ? "disabled" : ""}>${esc(S.undStopping ? t("正在停止…") : t("停止"))}</button>` : j.stage === "restore" ? restoreStopButton(j) : ""}${batchStopButton()}</div>
+      ${which ? `<span class="muted which" title="${esc(which)}">${esc(which)}</span>` : ""}<span class="grow"></span>
+      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.task === "undelete" || j.task === "imaging" ? ` <button class="btn sm" data-act="und-stop" ${S.undStopping ? "disabled" : ""}>${esc(S.undStopping ? t("正在停止…") : t("停止"))}</button>` : j.stage === "restore" ? restoreStopButton(j) : skippable(j) ? skipButton(j) : ""}${batchStopButton()}</div>
     ${barHtml(overall, true)}
     <div class="meta">${esc(j.message)}</div>
     <div class="muted small">${esc(t("这段时间电脑不会自动睡眠，可以去做别的事；完成后任务栏图标会闪一下提醒你。"))}</div></div>`;
@@ -1026,6 +1026,24 @@ const batchStopButton = () => (S.batch && S.batch.n < S.batch.total ? ` <button 
  *  out the window looked dead for 7 minutes (COLORFUL X870E, 2026-12-25). Stopped, the user is asked
  *  whether to go on without one. */
 const restoreStopButton = (j: Job) => ` <button class="btn sm" data-act="restore-stop" ${j.stopping ? "disabled" : ""}>${esc(j.stopping ? t("正在停止…") : t("不等了"))}</button>`;
+
+/** A driver RigWise itself is downloading (Windows Update's come through Windows). */
+const skippable = (j: Job) => j.task === "drivers" && j.stage === "download" && j.ids.includes(j.item)
+  && (j.item === "nvidia" || j.item.startsWith("intel:") || !!S.drv?.amd_offers?.some((o) => o.id === j.item) || !!S.cat?.drivers.some((x) => x.guid === j.item));
+
+/** Nothing is installed before the last download, so one that takes hours held the small ones up, and an update of
+ *  RigWise too, with no way out but quitting (i3-12100, 2026-12-31: 691 MB at 29 KB/s). */
+function skipButton(j: Job) {
+  const off = j.skipping === j.item;
+  const label = off ? t("正在停止…") : j.ids.length > 1 ? t("跳过这一项") : t("停止");
+  return ` <button class="btn sm" data-act="skip-driver" data-id="${esc(j.item)}" title="${esc(t("不装这个了：正在下载的会马上停下，已下载的部分会删掉"))}" ${off ? "disabled" : ""}>${esc(label)}</button>`;
+}
+
+/** A package for a whole family of chips names every one of them, 46 for Intel's host bridges. */
+function shortModel(m: string) {
+  const all = m.split(", ");
+  return all.length > 4 ? t("{list} 等 {n} 个", { list: all.slice(0, 2).join(t("、")), n: all.length }) : m;
+}
 
 function syncTaskbar() {
   if (!S.job) return;
@@ -2435,7 +2453,7 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
   }
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
   for (const x of cat) {
-    const v = { model: x.model, version: x.version, devices: twins(x.devices.map((d) => d.name)).join(t("、")) };
+    const v = { model: shortModel(x.model), version: x.version, devices: shortModel(twins(x.devices.map((d) => d.name)).join(", ")) };
     parts.push(x.kind === "store" ? t("{model} {version}（这台电脑上已有的驱动，给 {devices}）", v) : t("{model} {version}（微软官方驱动目录，给 {devices}）", v));
   }
   if (intel.length)
@@ -2472,7 +2490,7 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
   const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid), ...(intel.length ? [`intel:${intel[0].package_id}`] : []), ...amd.map((o) => o.id)];
   const names: Record<string, string> = Object.fromEntries(list.map((d) => [d.id, d.title]));
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
-  for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
+  for (const x of cat) names[x.guid] = `${shortModel(x.model)} ${x.version}`;
   if (intel.length) names[`intel:${intel[0].package_id}`] = `${intel[0].package} ${intel[0].version}`;
   for (const o of amd) names[o.id] = o.kind === "adrenalin" ? `AMD Software: Adrenalin Edition ${o.version}` : `AMD Chipset Software ${o.version}`;
   const out = await callWithRestore(
@@ -2499,7 +2517,7 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
     const c = resultCounts(out.results);
     const ok = out.results.filter((x) => x.ok).length;
     const head = c.held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", c) : t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed });
-    said = { text: countsThen(head, c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
+    said = { text: countsThen(head, c.unsure, c.restart, c.stopped, c.gone), bad: c.failed > 0 };
     toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone || c.held ? "" : "ok");
     void scanDrivers(true);
     refreshJunk();
@@ -2600,7 +2618,7 @@ function openSteps(): Step[] {
   const nv = S.nvidiaSel ? nvUpdate() : undefined;
   const drv = (S.drv?.wu_drivers ?? []).filter((x) => S.drvSel.has(x.id) && wuCounts(x) && !isFirmware(x));
   const cat = S.catLoading ? [] : (S.cat?.drivers ?? []).filter((x) => S.catSel.has(x.guid) && x.kind !== "store" && !x.instead);
-  const all = [...(nv ? [t("NVIDIA 驱动 {version}", { version: nv.latest })] : []), ...drv.map((x) => x.title), ...cat.map((x) => `${x.model} ${x.version}`)];
+  const all = [...(nv ? [t("NVIDIA 驱动 {version}", { version: nv.latest })] : []), ...drv.map((x) => x.title), ...cat.map((x) => `${shortModel(x.model)} ${x.version}`)];
   const black = !!nv || drv.some((x) => ["display", "video"].includes(x.class.toLowerCase()));
   add("drivers", t("安装 {n} 个驱动", { n: all.length }), [names(all), black ? t("安装显卡驱动时屏幕会黑几秒，远程连接也可能断开，都属于正常现象。装完之前不要关机或断电，否则正在写的文件会损坏。") : ""].filter(Boolean).join("\n"), [...(nv ? [nvKey(nv)] : []), ...drv.map((x) => x.id), ...cat.map((x) => x.guid)], !S.admin);
   // after the drivers: a system update that waits for a restart can keep Windows from installing more
@@ -5285,7 +5303,7 @@ function catalogHtml(busy: boolean): string {
       .map((x) => {
         const [cls, label] = kind[x.kind];
         return `<tr><td class="chk"><input type="checkbox" data-sel="catalog" data-id="${esc(x.guid)}" ${S.catSel.has(x.guid) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
-        <td><div class="name">${esc(x.model)}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div>${x.instead
+        <td><div class="name" title="${esc(x.model)}">${esc(shortModel(x.model))}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div>${x.instead
           ? `<span class="tag" style="margin-left:0">${esc(t("上面有官方新版"))}</span><div class="meta">${esc(t("上面显卡（或厂商）卡片里有厂商官网的 {version}（{date}），不比这一版旧。装官网那一版就够了，所以这一版没有勾选。", { version: x.instead, date: x.instead_date }))}</div>`
           : x.optional && x.kind === "missing"
           ? `<span class="tag" style="margin-left:0">${esc(t("可装可不装"))}</span><div class="meta">${esc(t("没有它也能正常存取文件，所以没有勾选。装上后，设备管理器里的黄色感叹号会消失。"))}</div>`
@@ -7302,6 +7320,12 @@ document.addEventListener("click", async (ev) => {
     case "item-startup-off": void startupOff(id); break;
     case "item-close-opened": void closeOpened(id); break;
     case "stop-app": void stopApp(id); break;
+    case "skip-driver":
+      if (S.job?.item !== id) break;
+      S.job.skipping = id;
+      void invoke("skip_driver_download", { id });
+      render();
+      break;
     case "ignore-registry": {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
       try {

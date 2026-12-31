@@ -30,6 +30,11 @@ impl Reporter {
         Reporter { app: None, task: task.into() }
     }
 
+    /// Nobody sees what it says.
+    pub fn is_silent(&self) -> bool {
+        self.app.is_none()
+    }
+
     pub fn send(&self, item: &str, stage: &str, message: &str) {
         log(&tr!("[{task}] {item} · {stage}：{message}", task = self.task, item, stage, message));
         self.emit(item, stage, message, None);

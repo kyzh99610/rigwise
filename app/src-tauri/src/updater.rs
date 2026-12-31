@@ -25,11 +25,11 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 use crate::settings;
@@ -378,45 +378,29 @@ fn fetch_signature(a: &Asset) -> Result<String, String> {
     Ok(text)
 }
 
+/// The installer, into `dest`. Broken off half-way, it goes on where it was (`drivers::fetch`).
 fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> Result<(), String> {
+    use crate::drivers::{fetch, Get, Says};
     if a.size > MAX_INSTALLER {
         return Err(tr!("安装包大得不正常（{size}），已停止", size = util::fmt_size(a.size)));
     }
-    let mut resp = http()?.get(&a.url).send().map_err(|e| tr!("下载失败：{e}", e = crate::drivers::web_error(e)))?;
-    if !github_host(resp.url().as_str()) {
-        return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(resp.url().as_str())));
-    }
-    if !resp.status().is_success() {
-        return Err(tr!("下载失败：服务器返回 {status}", status = resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(a.size);
-    let mut f = fs::File::create(dest).map_err(|e| tr!("无法写入文件：{e}", e))?;
-    let mut buf = vec![0u8; 1 << 20];
-    let (mut got, mut last) = (0u64, Instant::now());
-    loop {
-        let n = resp.read(&mut buf).map_err(crate::drivers::read_error)?;
-        if n == 0 {
-            break;
-        }
-        got += n as u64;
-        if got > MAX_INSTALLER {
-            return Err(tr!("安装包大得不正常（{size}），已停止", size = util::fmt_size(got)));
-        }
-        f.write_all(&buf[..n]).map_err(|e| tr!("无法写入文件：{e}", e))?;
-        if total > 0 && last.elapsed() > Duration::from_millis(400) {
-            last = Instant::now();
-            let pct = got as f64 * 100.0 / total as f64;
+    // no waiting between tries with a version already downloaded: 重启并更新 waits while a check runs
+    let pauses: &[u64] = if ready_file().is_some() { &[] } else { &RETRY_AFTER };
+    let g = Get { url: &a.url, dest, allowed: Some(github_host), referer: None, max: MAX_INSTALLER, pauses };
+    let mut says = |x: Says| match x {
+        Says::Got { got, total, .. } => {
+            let total = if total > 0 { total } else { a.size };
             set(app, |s| {
-                s.percent = pct;
+                s.percent = if total > 0 { got as f64 * 100.0 / total as f64 } else { 0.0 };
                 s.message = tr!("正在下载机灵 {version}：{got} / {total}", version, got = util::fmt_size(got), total = util::fmt_size(total));
             });
         }
-    }
-    if total > 0 && got != total {
-        return Err(crate::drivers::network_error(&format!("{got} of {total} bytes"), tr!("下载不完整，请重试")));
-    }
-    f.sync_all().map_err(|e| tr!("无法写入文件：{e}", e))?;
-    Ok(())
+        Says::Again(e, n) => {
+            log(&format!("update check: {e}; again in {n} s"));
+            set(app, |s| s.message = tr!("{e}。{n} 秒后自动再试…", e, n));
+        }
+    };
+    fetch(&g, &mut says, &|| false).map(|_| ()).map_err(|e| e.unwrap_or_default())
 }
 
 /// Remove downloaded updates (all but the file names in `keep`), in every downloads folder we can reach.
@@ -428,7 +412,7 @@ fn remove_downloads(keep: &[&str]) {
 
 // ------------------------------------------------------------------ check / download
 
-/// One step of a check (the lookup, the signature, the installer), tried again when the connection
+/// One step of a check (the lookup, the signature), tried again when the connection
 /// ended it. Not with a version already downloaded: 重启并更新 waits while a check runs.
 fn patiently<T>(app: Option<&AppHandle>, pauses: &[u64], step: impl Fn() -> Result<T, String>) -> Result<T, String> {
     crate::drivers::again(if ready_file().is_some() { &[] } else { pauses }, step, |e, n| {
@@ -580,7 +564,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         });
         log(&tr!("发现机灵新版本 {version}，开始下载", version));
         let part = dir.join(format!("{name}.part"));
-        let r = patiently(app, &RETRY_AFTER, || download(app, installer, &part, &version)).and_then(|_| fs::rename(&part, &path).map_err(|e| tr!("无法写入文件：{e}", e)));
+        let r = download(app, installer, &part, &version).and_then(|_| fs::rename(&part, &path).map_err(|e| tr!("无法写入文件：{e}", e)));
         if let Err(e) = r {
             let _ = fs::remove_file(&part);
             return Err(e);

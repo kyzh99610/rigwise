@@ -809,7 +809,7 @@ fn prepare(o: &Offer, dir: &Path, defender: bool, item: &str, rep: &Reporter, ch
     let got = if crate::trust::kept(&file, item) {
         std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)
     } else {
-        crate::drivers::patiently(item, rep, || crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url))?
+        crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url)?
     };
     checks.push(tr!("✔ 从 Intel 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     if o.size > 0 && got != o.size {

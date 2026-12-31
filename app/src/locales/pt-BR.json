@@ -5532,5 +5532,8 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
-  "格式是 {fs}，这里只能列出 NTFS 分区里的文件": "O formato é {fs}; aqui só dá para listar arquivos de partições NTFS"
+  "格式是 {fs}，这里只能列出 NTFS 分区里的文件": "O formato é {fs}; aqui só dá para listar arquivos de partições NTFS",
+  "跳过这一项": "Pular este",
+  "正在下载 {got} / {total}（{speed}/秒，还要约 {n} 小时）": "Baixando {got} / {total} ({speed}/s, faltam cerca de {n} h)",
+  "正在下载 {got} / {total}，{n} 秒没有收到数据了，还在等…": "Baixando {got} / {total}: sem dados há {n} s, ainda aguardando…"
 }
