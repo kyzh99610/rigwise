@@ -1644,25 +1644,35 @@ fn stop_name(code: u64) -> Option<&'static str> {
         0x19 => "BAD_POOL_HEADER",
         0x1A => "MEMORY_MANAGEMENT",
         0x1E => "KMODE_EXCEPTION_NOT_HANDLED",
+        0x24 => "NTFS_FILE_SYSTEM",
         0x3B => "SYSTEM_SERVICE_EXCEPTION",
         0x4E => "PFN_LIST_CORRUPT",
         0x50 => "PAGE_FAULT_IN_NONPAGED_AREA",
+        0x51 => "REGISTRY_ERROR",
+        0x74 => "BAD_SYSTEM_CONFIG_INFO",
+        0x77 => "KERNEL_STACK_INPAGE_ERROR",
+        0x7A => "KERNEL_DATA_INPAGE_ERROR",
+        0x7B => "INACCESSIBLE_BOOT_DEVICE",
         0x7E => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
         0x7F => "UNEXPECTED_KERNEL_MODE_TRAP",
         0x9F => "DRIVER_POWER_STATE_FAILURE",
         0xC2 => "BAD_POOL_CALLER",
         0xD1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+        0xED => "UNMOUNTABLE_BOOT_VOLUME",
         0xEF => "CRITICAL_PROCESS_DIED",
         0xFC => "ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY",
         0x101 => "CLOCK_WATCHDOG_TIMEOUT",
         0x109 => "CRITICAL_STRUCTURE_CORRUPTION",
+        0x113 => "VIDEO_DXGKRNL_FATAL_ERROR",
         0x116 => "VIDEO_TDR_FAILURE",
+        0x119 => "VIDEO_SCHEDULER_INTERNAL_ERROR",
         0x124 => "WHEA_UNCORRECTABLE_ERROR",
         0x133 => "DPC_WATCHDOG_VIOLATION",
         0x139 => "KERNEL_SECURITY_CHECK_FAILURE",
         0x13A => "KERNEL_MODE_HEAP_CORRUPTION",
         0x154 => "UNEXPECTED_STORE_EXCEPTION",
         0x1A1 => "WIN32K_CALLOUT_WATCHDOG_BUGCHECK",
+        0xC000021A => "WINLOGON_FATAL_ERROR",
         _ => return None,
     })
 }
@@ -1675,7 +1685,7 @@ fn stop_name(code: u64) -> Option<&'static str> {
 /// faults at the instruction itself, or a few bytes on when it crosses into the next page, so a
 /// difference of 4 KB or more can't be a real fetch. The 13900KS test PC's one blue screen
 /// (2026-12-15): 0x50, 0xfffff80761685a40 fetched by 0xfffff807e1685a40, which differ in bit 31.
-fn bit_flip(code: u64, p: &[u64; 4]) -> bool {
+pub(crate) fn bit_flip(code: u64, p: &[u64; 4]) -> bool {
     let (addr, ip) = match code {
         0x50 if p[1] & 0x10 != 0 => (p[0], p[2]),
         0x0A | 0xD1 if p[2] & 0x8 != 0 => (p[0], p[3]),
@@ -1686,16 +1696,16 @@ fn bit_flip(code: u64, p: &[u64; 4]) -> bool {
 }
 
 /// A blue screen: time, stop code, parameters.
-type Stop = (chrono::DateTime<chrono::Utc>, u64, [u64; 4]);
+pub(crate) type Stop = (chrono::DateTime<chrono::Utc>, u64, [u64; 4]);
 
 /// What the Kernel-Power 41 events say.
 #[derive(Debug, Default, PartialEq)]
-struct Restarts {
-    n: u32,
+pub(crate) struct Restarts {
+    pub n: u32,
     /// how many of `n` had a blue screen first
-    bsod: u32,
-    last: Option<chrono::DateTime<chrono::Utc>>,
-    stops: Vec<Stop>,
+    pub bsod: u32,
+    pub last: Option<chrono::DateTime<chrono::Utc>>,
+    pub stops: Vec<Stop>,
     /// ended by holding the power button, not in `n`
     held: u32,
     held_last: Option<chrono::DateTime<chrono::Utc>>,
@@ -1708,7 +1718,7 @@ struct Restarts {
 /// button may follow a freeze, so those are counted, but apart: nothing about them is "like a power cut".
 /// `modern`: the PC has Modern Standby. Without it ConnectedStandbyInProgress says nothing about sleep:
 /// a test bench that only knows S3 had it set after a freeze with the screen off and no sleep logged.
-fn parse_kp41(xml: &str, modern: bool) -> Restarts {
+pub(crate) fn parse_kp41(xml: &str, modern: bool) -> Restarts {
     let mut out = Restarts::default();
     let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string());
     for ev in xml.split("<Event ").skip(1) {
@@ -1759,7 +1769,7 @@ pub(crate) fn first_unclean(xml: &str) -> Option<(String, String)> {
 }
 
 /// "0x50 PAGE_FAULT_IN_NONPAGED_AREA"
-fn stop_text(code: u64) -> String {
+pub(crate) fn stop_text(code: u64) -> String {
     stop_name(code).map(|n| format!("0x{code:X} {n}")).unwrap_or_else(|| format!("0x{code:X}"))
 }
 

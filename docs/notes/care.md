@@ -238,7 +238,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - Places that can't be read are read around, down to 4 KB (64 KB in the deep search), and the page says how much that was; when nothing at all can be read, it says that instead of "nothing found" (`read_most`, checked with made-up volumes only).
 - A drive locked with BitLocker says so and isn't searched: Windows answers its first read with 0x80310000 (FVE_E_LOCKED_VOLUME).
 - Damaged drives are what this is used on, so no number on the volume is taken for granted: pieces must lie inside the volume, chains that lead back into themselves end, and nothing asks for more memory than the volume can fill.
-  `a_damaged_volume_does_no_harm` changes random bytes on a small NTFS and a small exFAT volume; 250,000 rounds on each found one crash (a cluster size beyond any limit in the boot sector), fixed.
+  `a_damaged_volume_does_no_harm` changes random bytes on a small NTFS and a small exFAT volume, `a_damaged_disk_does_no_harm` on a whole disk with its partition table; the first long run found one crash (a cluster size beyond any limit in the boot sector), fixed, and the last one (13900KS, 2026-12-31: 950,000 rounds on volumes, 612,000 on disks) found none.
+  `RIGWISE_FUZZ=<rounds>` makes them run longer.
+- OneDrive marks its files with a reparse point, also those whose content lies on the drive; they are read like any other, and one that is only in the cloud (`Lost.online`) says so instead of coming back empty.
 - Tried on the 13900KS (2026-12-30), files put there, deleted, found and compared byte by byte: a 16 GB stick with exFAT 16 of 16 and 17 of 17, NTFS on an SSD in a USB enclosure 16 of 16 (also through the emptied recycle bin, and on the same SSD unlocked with BitLocker), the stick as FAT32 14 of 16 (the two files in several pieces came back wrong and were marked).
   After a quick format of the stick, the deep search brought back 12 of 12 photos in 12.6 minutes, but no text file and none of the files without a known start.
   Drive C (read only): 44,488 files in 18 s.

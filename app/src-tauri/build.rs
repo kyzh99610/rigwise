@@ -11,6 +11,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         println!("cargo:rustc-link-arg-bins=/SWAPRUN:CD");
+        // Windows' recovery environment lacks these two, and Windows doesn't start a program with a library missing.
+        // The rescue mode (src/rescue.rs) calls nothing in them; lib.rs loads them first everywhere else.
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:pdh.dll");
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:msi.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     tauri_build::try_build(attrs).expect("failed to run tauri build script");
 }

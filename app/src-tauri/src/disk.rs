@@ -1125,6 +1125,70 @@ fn newest(fw: &Option<crate::ssdfw::Guide>) -> bool {
     fw.as_ref().is_some_and(|g| g.steps.is_empty())
 }
 
+// ------------------------------------------------------------------ without WMI and smartctl
+
+/// What Windows itself asks a SATA drive about every hour (IOCTL_STORAGE_PREDICT_FAILURE): whether the drive
+/// expects to fail, and its SMART values, twelve bytes each behind a version of two.
+fn ata_smart(b: &[u8], model: &str) -> Option<Value> {
+    let bogus = model.to_ascii_uppercase().contains("MX500");
+    let failing = b.get(..4)?.iter().any(|x| *x != 0);
+    let raw = |a: &[u8]| le(a, 5, 6) as u64;
+    let table: Vec<&[u8]> = b.get(4 + 2..4 + 362).unwrap_or_default().chunks_exact(12).filter(|a| a[0] != 0).collect();
+    let one = |id: u8| table.iter().find(|a| a[0] == id).map(|a| raw(a));
+    let rows: Vec<Value> = table
+        .iter()
+        .filter_map(|a| {
+            // only counts that mean the same on every drive; Crucial's MX500 shows 197 for a moment during its own writes
+            let (name, count) = match a[0] {
+                5 => ("Reallocated_Sector_Ct", raw(a) & 0xFFFF),
+                197 if !bogus => ("Current_Pending_Sector", raw(a) & 0xFFFF_FFFF),
+                198 => ("Offline_Uncorrectable", raw(a) & 0xFFFF_FFFF),
+                199 => ("UDMA_CRC_Error_Count", raw(a) & 0xFFFF_FFFF),
+                _ => return None,
+            };
+            Some(serde_json::json!({ "id": a[0], "name": name, "value": a[3], "worst": a[4], "raw": { "value": count, "string": count.to_string() } }))
+        })
+        .collect();
+    if table.is_empty() && !failing {
+        return None;
+    }
+    Some(serde_json::json!({
+        "smart_status": { "passed": !failing },
+        "ata_smart_attributes": { "table": rows },
+        "temperature": { "current": one(194).or(one(190)).map(|t| t & 0xFF).filter(|t| (1..100).contains(t)) },
+        "power_on_time": { "hours": one(9).map(|h| h & 0xFF_FFFF) },
+        "power_cycle_count": one(12).map(|n| n & 0xFFFF_FFFF),
+    }))
+}
+
+/// A disk as far as it can be judged with nothing but its own answers: for the rescue mode, which can count on
+/// neither WMI nor smartctl. The same disks are left alone as everywhere else.
+pub(crate) fn by_itself(index: i64, model: &str, size: u64, removable: bool, letters: &[String]) -> Disk {
+    const BUS: [(u32, &str); 5] = [(3, "ATA"), (7, "USB"), (8, "RAID"), (11, "SATA"), (17, "NVMe")];
+    let bus = query(index, &[0u8; 12], 1024).and_then(|b| Some(u32::from_le_bytes(b.get(28..32)?.try_into().ok()?)));
+    let name = BUS.iter().find(|b| Some(b.0) == bus).map(|b| b.1).unwrap_or_default();
+    let mut d = Disk { index, model: model.into(), size, removable, letters: letters.to_vec(), bus: name.into(), usb: name == "USB", alone: disks_left_alone().contains(&index), ..Default::default() };
+    if !removable && !d.alone {
+        match asks(index) {
+            Asks::Nvme => {
+                if let Some(b) = nvme_log(index) {
+                    apply_smart(&mut d, &nvme_value(&b));
+                }
+            }
+            Asks::Temperature => {
+                if let Some(v) = control(index, windows::Win32::System::Ioctl::IOCTL_STORAGE_PREDICT_FAILURE, &[], 4 + 512).as_deref().and_then(|b| ata_smart(b, model)) {
+                    apply_smart(&mut d, &v);
+                }
+            }
+            Asks::Nothing => {}
+        }
+    }
+    show_size(&mut d);
+    settle(&mut d, None, 0);
+    verdict(&mut d);
+    d
+}
+
 pub fn scan(rep: &Reporter) -> DiskScan {
     let mut out = DiskScan { admin: util::is_admin(), ..Default::default() };
     rep.send("disks", "run", &tr!("正在读取硬盘列表…"));

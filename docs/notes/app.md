@@ -1,6 +1,6 @@
 # The app itself: start, updates, installer, restarts, crashes
 
-Files: `lib.rs`, `elevation.rs`, `instance.rs`, `updater.rs`, `util.rs`, `system.rs`, `settings.rs`, `crashlog.rs`, `crashfiles.rs`, `portable.rs`, `nsis/hooks.nsh`.
+Files: `lib.rs`, `elevation.rs`, `instance.rs`, `updater.rs`, `util.rs`, `system.rs`, `settings.rs`, `crashlog.rs`, `crashfiles.rs`, `portable.rs`, `rescue.rs`, `rescue_ui.rs`, `regf.rs`, `nsis/hooks.nsh`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -238,8 +238,35 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - It doesn't update itself: the installed one is updated, then the stick is written anew.
 - The stick names its author as well (the maintainer, 2026-12-31): `RigWise-USB.txt`, the line below the sidebar, 设置 → U 盘版, and as everywhere the report, 关于和更新 and the exe's properties.
 - Without WebView2 the window can't open; from a stick RigWise then offers to write the text report instead (`without_window`, not tried on such a PC).
-- It needs a running Windows.
-  Windows' recovery environment (WinRE) has neither WebView2 nor `pdh.dll`, `msi.dll` and `comctl32.dll`, which RigWise.exe is linked to, so it can't start there (seen on the 13900KS, 2026-12-31).
-  For a PC that doesn't start, its drive goes into another PC and is read on the page 数据恢复; a boot stick would need a separate small program.
+- On a PC that doesn't start Windows any more the same exe opens the rescue mode (next section).
 - Tried on the 13900KS (2026-12-31) from a folder with the marker file, elevated, window hidden: settings, looks, log and report landed in the folder, the theme was there again at the next start, a window that was killed left its temp folder and the next start removed it, closing the window ended the process within 1 s and removed the temp folder, and neither the installed RigWise's settings nor its data folder changed.
   Never tried: a real stick, another PC, UAC from a stick, a stick pulled out while it runs.
+
+## 救援模式: a PC that doesn't start Windows (rescue.rs, rescue_ui.rs, regf.rs, since 2026-12-31)
+
+- The maintainer's wish: one stick for checking other people's PCs, also those that no longer start.
+  The stick's RigWise.exe is started from the command prompt of Windows' recovery environment (WinRE) or of a Windows Setup stick (Shift+F10), `D:\RigWise\RigWise.exe`; the settings page and the stick's text file say how.
+- `rescue::wanted()`: the registry key `SYSTEM\CurrentControlSet\Control\MiniNT`, which only a Windows running from memory has, or the argument `--rescue`, which opens the same window in a normal Windows for a test.
+  The branch in `run()` comes before everything the recovery environment lacks: the page, the single instance, UAC, the tray.
+- It reads and changes nothing: no repair, no `bcdboot`, no `chkdsk`; it names the command or the menu entry, and the user decides.
+  The one thing written to a drive are the files the user copies, onto another partition, and the report on the stick.
+- What the recovery environment has was read from the 13900KS's own Winre.wim (10.0.26100.10247), unpacked, never started:
+  no WebView2, no `pdh.dll`, no `msi.dll`, no `cldflt.sys`, no PowerShell; `comctl32.dll` 6 is in WinSxS, where the exe's manifest finds it; EventLog and Winmgmt are there, `wevtutil`, `manage-bde`, `chkdsk` and `robocopy` too.
+  `build.rs` therefore links `pdh.dll` and `msi.dll` with /DELAYLOAD, and a normal start loads both from System32 before anything else (`load_delayed`), as before.
+  `scripts/imports.mjs` reads the finished exe's import table and fails `npm run release` when it needs a library that isn't in the list; every function the exe imports was looked up in that WinRE's libraries as well.
+- Fonts: WinRE has no Chinese, Japanese or Korean font in `Windows\Fonts`, only the boot menu's in `Windows\Boot\Fonts`; `face_for` loads the fitting one for its own process, the other languages get Tahoma.
+  The test `the_recovery_environment_has_the_letters` checks every sign of every text there; a missing font means English.
+  Names of folders in another script than the window's language may show as boxes there; the copies keep their right names.
+- The window is plain Win32 with standard controls, because nothing else is there: the result as text, 保存报告, 复制文件…, 重新检查.
+- Registry: the dead Windows' hives are read by `regf.rs` from the files, not loaded with RegLoadKey, which would replay their logs and write to the drive.
+  When Windows wasn't shut down properly, the last changes are only in the `.LOG` files; the report says that the newest entries may be missing (`Hive::behind`).
+- What it looks at: disks and partitions with their health (`disk::by_itself`, without WMI), BitLocker locks with the first eight digits of the key's ID, partitions Windows can't open, the EFI boot files, the hives, an unfinished update (`pending.xml`), start drivers whose file is gone or damaged, disk filters without a driver, stop codes from minidumps and the event log (with the module the failing address lies in), SrtTrail.txt, fatal hardware errors, storage errors and improper shutdowns of the last month before its last use, and free space.
+- A disk behind Intel's RST / VMD driver isn't asked for its NVMe health there either (`disks_left_alone`, the blue screens of 2026-12-30).
+- False alarms found on the 13900KS and fixed: boot files in use counted as missing; nearly all storage errors came from sticks and virtual disks that had been unplugged (`fixed_disk`); fewer than three of them are only a note.
+- Copying: the files come from the NTFS file table (`undel_ntfs::files_with`) of every internal NTFS partition, not through the file system, so permissions don't matter and a OneDrive file whose content is on the drive can be read although `cldflt.sys` is missing.
+  Files that are only in the cloud are counted and named as such; files encrypted with EFS are left out; Windows' own folders, programs and AppData aren't offered.
+  A partition inside the PC with another format than NTFS is named as one whose files can't be listed.
+- A partition without a letter and of an unknown format isn't called damaged: it is usually another system's, such as Linux'.
+- Tried on the 13900KS (2026-12-31), in its normal Windows with `--rescue`: its own drive C, and a made-up dead Windows on a virtual disk (copies of its hives, event log and dumps, an unfinished update, a SrtTrail.txt, OneDrive-marked files).
+  The check took about a second, finding the files of both 18 to 24 s; 8 of 8 files were byte for byte the same after copying, two of them OneDrive files Windows itself refused to open, and nothing was written outside the stick and the chosen drive.
+- Never tried: a start in a real recovery environment or from a Setup stick, a drive locked with BitLocker, a SATA drive's health (`ata_smart`), Windows 10, a PC that really doesn't start.

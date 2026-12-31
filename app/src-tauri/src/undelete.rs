@@ -223,6 +223,8 @@ pub struct Lost {
     pub binned: bool,
     /// encrypted by NTFS
     pub locked: bool,
+    /// OneDrive or the like holds its content, this drive doesn't
+    pub online: bool,
     /// compressed by NTFS: so many bytes together, 0 = it isn't
     pub unit: u64,
     /// not deleted: a file of a volume that Windows doesn't open any more
@@ -324,7 +326,7 @@ fn taken(f: &Lost, used: &Bits) -> (u64, u64) {
 
 /// First look, without reading any content. True: the content decides.
 fn judge(f: &mut Lost, used: &Bits) -> bool {
-    if f.locked {
+    if f.locked || f.online {
         f.state = State::Gone;
         return false;
     }
@@ -463,6 +465,8 @@ pub struct Drive {
     pub block: String,
     /// Windows doesn't know its format
     pub raw: bool,
+    /// BitLocker, and nobody has unlocked it yet
+    pub locked: bool,
     /// Windows doesn't, but its list of files can still be read: the format it had. "" = only the search by
     /// content is left
     pub was: String,
@@ -532,6 +536,7 @@ pub fn drives() -> Vec<Drive> {
                 let mut b = [0u8; 512];
                 let r = Volume::open(&id).and_then(|v| v.read(0, &mut b));
                 if &b[3..11] == b"-FVE-FS-" || r.is_err_and(|e| e.raw_os_error() == Some(LOCKED)) {
+                    d.locked = true;
                     d.block = tr!("它被 BitLocker 锁着。先在“此电脑”里双击它，输入密码解锁，再回来重新查看。");
                 } else if let Some(k) = Volume::open(&id).ok().and_then(|v| undel_parts::known(&v)) {
                     (d.was, d.label) = (k.fs.into(), k.label);
@@ -903,7 +908,11 @@ fn search(src: &dyn Source, closed: bool, deep: bool, rep: &Reporter) -> Result<
     }
     give_names(&mut files, src);
     sum.locked = files.iter().filter(|f| f.locked).count();
-    sum.gone = files.iter().filter(|f| f.state == State::Gone && !f.locked).count();
+    let online = files.iter().filter(|f| f.online && f.alive && !f.locked).count();
+    sum.gone = files.iter().filter(|f| f.state == State::Gone && !f.locked).count() - online;
+    if online > 0 {
+        sum.notes.push(only_online(online));
+    }
     files.retain(|f| f.state != State::Gone);
     sum.alive = files.iter().filter(|f| f.alive).count();
     sum.found = files.len();
@@ -911,6 +920,10 @@ fn search(src: &dyn Source, closed: bool, deep: bool, rep: &Reporter) -> Result<
         sum.notes.insert(0, tr!("这个盘是 FAT 格式，文件一删，它就忘了大文件分成了哪几块。找回来的大文件请打开看看是不是完整。"));
     }
     Ok((files, sum))
+}
+
+pub fn only_online(n: usize) -> String {
+    tr!("有 {n} 个文件只在云端（OneDrive 之类），这个盘上没有它们的内容：用原来的账号登录，就能从网上下载。", n)
 }
 
 /// A read of a failing drive can hang for a minute. While this is there, 停止 ends the read that hangs.
@@ -1312,6 +1325,52 @@ fn wall_to_system(t: i64) -> Option<std::time::SystemTime> {
     std::time::UNIX_EPOCH.checked_add(Duration::from_secs(u64::try_from(t).ok()?))
 }
 
+/// The files of an NTFS volume that aren't deleted and that `keep` wants, out of its file table. For the rescue
+/// mode: Windows' recovery environment can't go into a folder OneDrive looks after, and the table asks for no rights.
+pub(crate) fn living(id: &str, keep: &dyn Fn(&Lost) -> bool, step: &mut dyn FnMut(u64, u64) -> bool) -> Result<Vec<Lost>, String> {
+    begin();
+    let p = place(id)?;
+    let _breaker = Breaker::new();
+    let v = Volume::open(&p.path).map_err(|e| tr!("打不开这个分区：{e}", e))?;
+    let src = p.window(&v);
+    let mut files = undel_ntfs::files_with(&src, true, &|f| f.alive && keep(f), step).ok_or_else(|| tr!("没能读懂这个分区的文件表，它可能坏了。"))?;
+    let used = Bits { bits: vec![], base: 0, cluster: 4096 };
+    files.iter_mut().for_each(|f| {
+        judge(f, &used);
+    });
+    Ok(files)
+}
+
+/// Copies files `living` gave into a new folder `name` on another volume.
+pub(crate) fn copy_living(id: &str, files: &[&Lost], letter: &str, name: &str, tick: &mut dyn FnMut(usize, u64) -> bool) -> Result<Saved, String> {
+    begin();
+    let p = place(id)?;
+    let _breaker = Breaker::new();
+    let v = Volume::open(&p.path).map_err(|e| tr!("打不开这个分区：{e}", e))?;
+    let to = target(letter)?;
+    if to.id == p.path {
+        return Err(tr!("不能复制到同一个分区，请选别的盘。"));
+    }
+    log(&format!("Copying {} files to {}", files.len(), to.letter));
+    write_out(files, &p.window(&v), &to, name, tick)
+}
+
+fn target(letter: &str) -> Result<Drive, String> {
+    drives().into_iter().find(|d| !d.letter.is_empty() && d.letter.eq_ignore_ascii_case(letter)).ok_or_else(|| tr!("找不到要存到的那个盘了，请重新选一个。"))
+}
+
+/// Into a new folder, when there is room for all of them.
+fn write_out(files: &[&Lost], src: &dyn Source, to: &Drive, name: &str, tick: &mut dyn FnMut(usize, u64) -> bool) -> Result<Saved, String> {
+    let need = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
+    if need.saturating_add(64 << 20) > to.free {
+        return Err(tr!("{letter} 只剩 {free}，选中的文件有 {need}，放不下。", letter = to.letter, free = fmt_size(to.free), need = fmt_size(need)));
+    }
+    let root = PathBuf::from(format!("{}\\", to.letter)).join(format!("{name} {}", chrono::Local::now().format("%Y-%m-%d %H%M%S")));
+    let out = save_all(files, src, &root, to.fs == "FAT32" || to.fs == "FAT", tick).map_err(|e| tr!("没能在 {letter} 上建文件夹：{e}", letter = to.letter, e))?;
+    log(&format!("  {} saved, {} of them maybe not whole, {} failed, stopped {}", out.saved, out.doubtful, out.failed, out.stopped));
+    Ok(out)
+}
+
 /// Copies the chosen files into a new folder on another drive (`letter`, "E:").
 pub fn save(ids: &[usize], letter: &str, rep: &Reporter) -> Result<Saved, String> {
     let held = RESULTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1326,32 +1385,25 @@ pub fn save(ids: &[usize], letter: &str, rep: &Reporter) -> Result<Saved, String
     if r.place.made(&v) != r.made {
         return Err(again());
     }
-    let to = drives().into_iter().find(|d| !d.letter.is_empty() && d.letter.eq_ignore_ascii_case(letter)).ok_or_else(|| tr!("找不到要存到的那个盘了，请重新选一个。"))?;
+    let to = target(letter)?;
     // a partition no table names may lie under a volume of the same disk
     let same = r.place.disk.is_some_and(|d| crate::wipe::disks_of_volume(to.id.trim_end_matches('\\')).is_none_or(|all| all.contains(&d)));
     if to.id == r.id || same {
         return Err(tr!("不能存回同一个盘：那样可能正好盖掉还没找回的文件。请选别的盘。"));
     }
     let need = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
-    if need.saturating_add(64 << 20) > to.free {
-        return Err(tr!("{letter} 只剩 {free}，选中的文件有 {need}，放不下。", letter = to.letter, free = fmt_size(to.free), need = fmt_size(need)));
-    }
-    let src = r.place.window(&v);
-    let root = PathBuf::from(format!("{}\\", to.letter)).join(format!("{} {}", tr!("机灵找回的文件"), chrono::Local::now().format("%Y-%m-%d %H%M%S")));
     CANCEL.store(false, Ordering::Relaxed);
     log(&format!("Saving {} deleted files ({}) to {}", files.len(), fmt_size(need), to.letter));
     let (mut done, mut last, total) = (0u64, Instant::now(), files.len());
-    let out = save_all(&files, &src, &root, to.fs == "FAT32" || to.fs == "FAT", &mut |i, n| {
+    let out = write_out(&files, &r.place.window(&v), &to, &tr!("机灵找回的文件"), &mut |i, n| {
         done += n;
         if last.elapsed() > Duration::from_millis(400) {
             last = Instant::now();
             rep.progress(TASK_ITEM, "run", &tr!("正在保存第 {n} / {total} 个文件…", n = i + 1, total), Some(done as f64 * 100.0 / need.max(1) as f64));
         }
         !CANCEL.load(Ordering::Relaxed)
-    })
-    .map_err(|e| tr!("没能在 {letter} 上建文件夹：{e}", letter = to.letter, e))?;
+    })?;
     *FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = out.folder.clone();
-    log(&format!("  {} saved, {} of them maybe not whole, {} failed, stopped {}", out.saved, out.doubtful, out.failed, out.stopped));
     Ok(out)
 }
 

@@ -96,6 +96,7 @@ Never parse a maker's HTML pages, never get around bot protection (MSI's and GIG
   A damaged drive is never repaired in place; an image of a failing one (`imaging.rs`) is a file on another drive, only for reading files out of it.
   RigWise clones no drive: 搬到新硬盘 (`moving.rs`) names the new drive's own maker's tool.
 - U 盘版 (`portable.rs`): what it writes for itself goes onto the stick, nothing starts by itself on somebody else's PC, and only the backups that undo a change stay there.
+  Its 救援模式 (`rescue.rs`, for a PC that no longer starts Windows) repairs nothing: it reads, reports and copies files to another drive.
 - Installs need admin rights.
   The exe is `asInvoker` (`app.manifest`, embedded in every build); on an admin account a release build asks UAC itself at start (`elevation.rs`).
   "是" → the elevated copy runs and the first process exits before it opens anything; "否" → normal-rights (scan-only) mode with the "以管理员身份重新打开" banner (`relaunch_admin`).
@@ -141,7 +142,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |
 | `main.ts` `styles.css` `i18n.ts` `feedback.rs`, page tests | `window.md` | the 简洁 sidebar stays at five entries |
-| `lib.rs` `startup_guard.rs` `elevation.rs` `instance.rs` `settings.rs` `updater.rs` `util.rs` `system.rs` `crashlog.rs` `crashfiles.rs` `portable.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |
+| `lib.rs` `startup_guard.rs` `elevation.rs` `instance.rs` `settings.rs` `updater.rs` `util.rs` `system.rs` `crashlog.rs` `crashfiles.rs` `portable.rs` `rescue.rs` `rescue_ui.rs` `regf.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |
 | installer, `release.yml`, versions | `release.md` | only the lead publishes |
 
 What was checked on which PC (dated, with HWiNFO's values beside RigWise's): `pcs/13900ks.md` (the lead's PC), `pcs/7950x3d.md`, `pcs/8700g.md`, `pcs/9700x.md`, `pcs/9950x.md`, `pcs/9950x-colorful.md`, `pcs/9800x3d.md`, `pcs/9800x3d-carrara.md`, `pcs/9800x3d-ocf.md`, `pcs/7700x.md`, `pcs/7800x3d.md`, `pcs/bd790i.md`, `pcs/5980hx.md` (laptop), `pcs/aero15.md` (laptop).

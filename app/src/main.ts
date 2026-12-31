@@ -4050,7 +4050,7 @@ function findables(): Find[] {
     t("也检查版本号未知的软件"), t("NVIDIA 显卡使用 Studio 驱动"), t("临时文件至少多久没动过才清理"), t("界面大小"), t("左边栏"), t("关闭窗口时缩到右下角托盘"), t("在后台持续监测"), t("启动时请求管理员权限"),
     t("共享给其他程序"), t("关于和更新"), t("自动检查并下载新版本"), t("反馈和支持"), t("论坛求助报告"), t("诊断报告"), t("已忽略"), t("日志"), t("快捷键"),
   ]) part("settings", x);
-  part("settings", t("U 盘版"), "portable usb stick");
+  part("settings", t("U 盘版"), `portable usb stick rescue winre ${t("救援模式")}`);
   part("settings", t("语言"), "language");
   part("settings", t("颜色主题"), "dark light theme");
   part("settings", t("底层驱动（PawnIO）"), "pawnio ring0");
@@ -6596,7 +6596,7 @@ function stickSettings() {
       ${s.block || s.state === "newer" ? "" : `<button class="btn sm ${first ? "primary" : ""}" data-act="stick-make" data-id="${esc(s.letter)}" ${S.stickBusy || S.busy ? "disabled" : ""}>${busy ? `<span class="spin"></span> ` : ""}${esc(make)}</button>`}</div>`;
   }
   if (S.stickDone) h += `<div class="note ok">${esc(t("放好了。先从右下角弹出 U 盘再拔；到别的电脑上打开 {letter} 里的 RigWise 文件夹，双击 RigWise.exe。Windows 会问一次权限，写着“未知发布者”，点“是”。", { letter: S.stickDone }))}</div>`;
-  return h + `<p class="muted small">${esc(t("电脑进不了 Windows 的话，U 盘版也打不开。要救里面的文件，可以把硬盘拆下来接到另一台电脑上，用“数据恢复”页读。"))}</p></div>`;
+  return h + `<p class="muted small">${esc(t("电脑进不了 Windows 时也能用：插着这个 U 盘进恢复环境（开机连续失败几次会自己出现），选“疑难解答 → 高级选项 → 命令提示符”，输入 D:\\RigWise\\RigWise.exe 再按回车；不对就把 D 换成 E、F、G 再试。用 Windows 安装 U 盘启动的话，按 Shift+F10 打开命令提示符。机灵会检查硬盘和 Windows 留下的记录，还能把文件复制到别的盘。"))}</p></div>`;
 }
 
 // ---------------------------------------------------------------- RigWise's own updates

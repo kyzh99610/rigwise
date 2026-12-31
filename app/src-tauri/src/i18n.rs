@@ -75,7 +75,7 @@ pub fn current() -> &'static str {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
-fn lookup(lang: &str, key: &str) -> Option<&'static str> {
+pub(crate) fn lookup(lang: &str, key: &str) -> Option<&'static str> {
     if lang == SOURCE {
         return None;
     }

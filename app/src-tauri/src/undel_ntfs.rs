@@ -284,6 +284,8 @@ pub struct Collect {
     // the content of a file in many pieces goes on in other records, which name the first one
     more: HashMap<u64, Vec<(u64, Vec<Run>)>>,
     long: Vec<(usize, u64)>,
+    /// those OneDrive and the like look after
+    cloud: Vec<usize>,
 }
 
 /// Compressed by NTFS: how many bytes are packed together, 0 = the file isn't.
@@ -294,7 +296,7 @@ fn unit_of(a: &Attr, g: &Geometry) -> u64 {
 
 impl Collect {
     fn new(g: Geometry, living: bool, old: bool) -> Self {
-        Collect { g, living, old, folders: HashMap::new(), bin: HashMap::new(), files: vec![], more: HashMap::new(), long: vec![] }
+        Collect { g, living, old, folders: HashMap::new(), bin: HashMap::new(), files: vec![], more: HashMap::new(), long: vec![], cloud: vec![] }
     }
 
     /// For the records of a volume that is gone: they lie about in the free space, and each knows its number.
@@ -359,12 +361,18 @@ impl Collect {
             self.bin.insert((name.parent & NUMBER, rest.to_uppercase()), x);
             return;
         }
-        // a reparse point: the content was in the cloud, or packed in another stream, or it is a link
-        if alive && !self.living || all.iter().any(|a| a.kind == 0xC0) {
+        // a reparse point: a file OneDrive looks after, which lies here like any other once it was downloaded, or
+        // one whose content is packed in another stream, or a link
+        let tag = all.iter().find(|a| a.kind == 0xC0).map(|a| a.resident().and_then(|b| u32_at(b, 0)).unwrap_or(0));
+        let cloud = tag.is_some_and(|t| t & 0xFFFF_0FFF == 0x9000_001A); // IO_REPARSE_TAG_CLOUD, _1 to _F
+        if alive && !self.living || tag.is_some() && !cloud {
             return;
         }
-        let when = all.iter().find(|a| a.kind == 0x10).and_then(|a| a.resident()).and_then(|b| filetime(u64_at(b, 8)?));
-        let mut lost = Lost { name: name.text, when, place: name.parent, alive, ..Default::default() };
+        let about = all.iter().find(|a| a.kind == 0x10).and_then(|a| a.resident());
+        let when = about.and_then(|b| filetime(u64_at(b, 8)?));
+        const NOT_HERE: u32 = 0x0040_1000; // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, _OFFLINE
+        let online = cloud && about.and_then(|b| u32_at(b, 32)).is_some_and(|a| a & NOT_HERE != 0);
+        let mut lost = Lost { name: name.text, when, place: name.parent, alive, online, ..Default::default() };
         match data {
             Some(d) if d.flags & 0x4000 != 0 => lost.locked = true,
             Some(d) => {
@@ -384,10 +392,18 @@ impl Collect {
         } else if data.is_none() || lost.size == 0 && !lost.locked {
             return;
         }
+        if cloud {
+            self.cloud.push(self.files.len());
+        }
         self.files.push((me, lost));
     }
 
-    pub fn finish(mut self) -> Vec<Lost> {
+    pub fn finish(self) -> Vec<Lost> {
+        self.finish_with(&|_| true)
+    }
+
+    /// Only those `keep` wants: a whole Windows has a million files.
+    fn finish_with(mut self, keep: &dyn Fn(&Lost) -> bool) -> Vec<Lost> {
         for (i, me) in std::mem::take(&mut self.long) {
             let mut parts = self.more.remove(&me).unwrap_or_default();
             parts.sort_by_key(|p| p.0);
@@ -401,6 +417,11 @@ impl Collect {
                 }
             }
         }
+        for i in std::mem::take(&mut self.cloud) {
+            // what was never downloaded is a hole
+            let f = &mut self.files[i].1;
+            f.online |= matches!(&f.body, Body::Runs(p) if p.iter().any(|p| p.0.is_none()));
+        }
         let mut out = vec![];
         for (_, mut f) in self.files {
             let known: u64 = match &f.body {
@@ -413,7 +434,9 @@ impl Collect {
             f.cut = !f.locked && known < f.size;
             let place = std::mem::take(&mut f.place);
             resolve(&mut f, place, &self.folders, &self.bin);
-            out.push(f);
+            if keep(&f) {
+                out.push(f);
+            }
         }
         out
     }
@@ -422,6 +445,10 @@ impl Collect {
 /// Every deleted file whose record is still there, and with `living` those that aren't deleted too.
 /// `step(done, all)` answers false to stop.
 pub fn files(src: &dyn Source, living: bool, step: &mut dyn FnMut(u64, u64) -> bool) -> Option<Vec<Lost>> {
+    files_with(src, living, &|_| true, step)
+}
+
+pub fn files_with(src: &dyn Source, living: bool, keep: &dyn Fn(&Lost) -> bool, step: &mut dyn FnMut(u64, u64) -> bool) -> Option<Vec<Lost>> {
     let t = table(src, geometry(src)?)?;
     let rec = t.g.record as usize;
     let mut found = Collect::new(t.g, living, false);
@@ -450,7 +477,7 @@ pub fn files(src: &dyn Source, living: bool, step: &mut dyn FnMut(u64, u64) -> b
             }
         }
     }
-    Some(found.finish())
+    Some(found.finish_with(keep))
 }
 
 /// The volume's name; None when its file table can't be read.

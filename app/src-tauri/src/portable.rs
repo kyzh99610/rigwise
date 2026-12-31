@@ -53,6 +53,10 @@ fn drive_type(p: &Path) -> u32 {
 /// Which folder is this PC's: its name, for whoever looks at the stick, and a few digits that tell it from another
 /// one of the same name.
 fn this_pc() -> String {
+    // the recovery environment makes up another name at every start
+    if crate::rescue::in_recovery() {
+        return "Rescue".into();
+    }
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     let id: String = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(r"SOFTWARE\Microsoft\Cryptography", KEY_READ | KEY_WOW64_64KEY)
@@ -108,6 +112,20 @@ pub fn reports_dir() -> Option<PathBuf> {
     let d = home().filter(|h| !h.temp)?.root.join(REPORTS).join(this_pc());
     fs::create_dir_all(&d).ok()?;
     Some(d)
+}
+
+/// The rescue mode's report, beside the others; without a stick, or on one that can't be written to, it lies beside
+/// the program or in the temp folder.
+pub fn rescue_report(name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let beside = std::env::current_exe()?.parent().map(|p| p.join(REPORTS)).unwrap_or_default();
+    let mut last = std::io::Error::other(beside.display().to_string());
+    for dir in [root().map(|r| r.join(REPORTS)).unwrap_or(beside), std::env::temp_dir()] {
+        match fs::create_dir_all(&dir).and_then(|_| put(&dir, name, text)) {
+            Ok(()) => return Ok(dir.join(name)),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// The window's own files.
@@ -364,6 +382,7 @@ fn about() -> String {
             util::HOME
         ),
         tr!("双击 RigWise.exe 打开，不用安装。Windows 会问要不要让它更改电脑（写着“未知发布者”，机灵还没有买代码签名证书），点“是”才能用全部功能。"),
+        tr!("电脑进不了 Windows 时也能用：插着这个 U 盘进恢复环境（开机连续失败几次会自己出现），选“疑难解答 → 高级选项 → 命令提示符”，输入 D:\\RigWise\\RigWise.exe 再按回车；不对就把 D 换成 E、F、G 再试。用 Windows 安装 U 盘启动的话，按 Shift+F10 打开命令提示符。机灵会检查硬盘和 Windows 留下的记录，还能把文件复制到别的盘。"),
         tr!("设置、日志在 Data 文件夹里，每台电脑一个；报告在 Reports 文件夹里。"),
         tr!("用完先关掉机灵，再从右下角弹出 U 盘。"),
         tr!("U 盘插到有病毒的电脑上，上面的程序可能被改掉。回到装着机灵的电脑，在“设置 → U 盘版”里能检查，也能重新写一份。"),

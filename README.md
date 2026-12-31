@@ -39,7 +39,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 - **Do it all.** One dialog lists the ticked app updates, drivers, Windows updates, junk and dead registry entries. Confirm once, and RigWise does them in order.
 - **Find.** Press Ctrl+K to jump to any page, setting, installed program, startup item or device.
-- **Run it from a USB stick.** Settings can put RigWise on a USB stick, so you can check other people's PCs without installing it there. Settings, logs and reports stay on the stick, one folder per PC. The PC keeps only the backups that undo a change. The PC has to be able to start Windows.
+- **Run it from a USB stick.** Settings can put RigWise on a USB stick, so you can check other people's PCs without installing it there. Settings, logs and reports stay on the stick, one folder per PC. The PC keeps only the backups that undo a change. If a PC no longer starts Windows, open RigWise from the command prompt of its recovery environment: it checks the drives, says what the last crashes were and what was installed last, and copies files to another drive.
 
 ### Updates
 

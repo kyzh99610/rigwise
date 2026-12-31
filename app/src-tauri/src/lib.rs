@@ -42,6 +42,9 @@ mod accel;
 mod display;
 mod pdh;
 mod portable;
+mod regf;
+mod rescue;
+mod rescue_ui;
 mod clock;
 mod procs;
 mod sensors;
@@ -2585,6 +2588,28 @@ fn fit_main_window(app: &tauri::App) {
     let _ = w.set_position(tauri::PhysicalPosition::new(pos.0, pos.1));
 }
 
+/// The two libraries Windows' recovery environment doesn't have (build.rs has them loaded only when something in them
+/// is called). By then a file of that name beside the exe would do, so everywhere else they come first, from System32.
+fn load_delayed() {
+    use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    for name in [windows::core::w!("pdh.dll"), windows::core::w!("msi.dll")] {
+        let _ = unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
+}
+
+fn rescue_mode() {
+    #[cfg(debug_assertions)]
+    drop_own_console();
+    portable::start();
+    crashlog::install();
+    i18n::init();
+    util::log(&format!("RigWise {} in rescue mode, recovery environment: {}, administrator: {}", env!("CARGO_PKG_VERSION"), rescue::in_recovery(), util::is_admin()));
+    if let Err(e) = rescue_ui::run() {
+        util::log(&format!("rescue mode: no window: {e}"));
+    }
+    portable::clean_up();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // first, before anything is created: what an elevated RigWise and its installers make belongs to
@@ -2594,6 +2619,11 @@ pub fn run() {
     let dropped_dotnet = drop_dotnet_overrides();
     let system_paths = fix_system_paths();
     let pwsh_modules = clean_ps_module_path();
+    // A PC that doesn't start Windows any more: nothing below works in its recovery environment
+    if rescue::wanted() {
+        return rescue_mode();
+    }
+    load_delayed();
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
     let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");

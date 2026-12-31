@@ -348,6 +348,12 @@ fn classify(id: u32, level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Ki
     }
 }
 
+/// How many of these events (wevtutil /f:xml, newest first) are fatal errors, and the newest one's time.
+pub(crate) fn fatal(xml: &str) -> (usize, Option<DateTime<Utc>>) {
+    let evs: Vec<Ev> = parse(xml).into_iter().filter(|e| e.fatal).collect();
+    (evs.len(), evs.iter().filter_map(|e| e.time).max())
+}
+
 /// wevtutil /f:xml output, newest first
 fn parse(xml: &str) -> Vec<Ev> {
     xml.split("<Event ")
