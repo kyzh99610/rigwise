@@ -223,6 +223,7 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cu
 .note { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 14px; line-height: 1.6; }
 .note.info { background: var(--brand-soft); color: var(--info-ink); }
 .note.warn { background: var(--warn-soft); color: var(--warn-ink); }
+.setting .d.warn-text { color: var(--warn); }
 .tbl + .note { margin-top: 12px; }
 .note.bad { background: var(--bad-soft); color: var(--bad-ink); }
 .note.err-note { display: flex; align-items: center; gap: 12px; }
@@ -353,6 +354,13 @@ tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparen
 .move-steps { margin: 12px 0 2px; padding-left: 20px; line-height: 1.7; }
 .meta.und-deep { margin-top: 10px; }
 .note.und-saved { display: flex; gap: 12px; align-items: center; }
+.und-cases { display: grid; gap: 8px; }
+.und-cases .case { display: grid; grid-template-columns: minmax(180px, 32%) 1fr; gap: 14px; line-height: 1.6; }
+.und-cases .case span { color: var(--muted); }
+.und-parts { margin: 0 0 6px 18px; padding-left: 14px; border-left: 2px solid var(--line); }
+.und-parts > .tool:last-child { border-bottom: 0; }
+.input.img-path { display: block; width: 100%; margin-top: 6px; }
+@media (max-width: 760px) { .und-cases .case { grid-template-columns: 1fr; gap: 0; } }
 #und-list { margin-bottom: 22px; }
 /* up to 400 rows: they scroll in a box of their own, so the sections below stay within reach */
 #und-list .tbl { max-height: 560px; overflow-y: auto; }
@@ -547,28 +555,29 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
   #nav.full .nav-item { padding-top: 5px; padding-bottom: 5px; }
   #nav.full .nav-sec { padding-top: 6px; }
 }
-@media (max-height: 780px) {
+@media (max-height: 830px) {
   #nav.full .nav-item { padding-top: 4px; padding-bottom: 4px; }
   #side:has(#nav.full) .brand { padding: 2px 8px 6px; }
 }
-/* icons only at 600 px: all sixteen, without a scrollbar over them */
+/* icons only at 600 px: all seventeen, without a scrollbar over them */
 @media (max-width: 1000px) {
   .nav-list { scrollbar-width: none; }
 }
 /* a 1080p laptop at 150 % has 672 px for a maximized window: the whole list still fits */
-@media (max-height: 735px) and (min-width: 1001px) {
+@media (max-height: 770px) and (min-width: 1001px) {
   #nav.full .nav-list { gap: 0; }
   #nav.full .nav-item { font-size: 13px; padding-top: 3px; padding-bottom: 3px; }
   #nav.full .nav-item svg { width: 16px; height: 16px; }
   #nav.full .nav-sec { padding: 4px 12px 0; }
   #side:has(#nav.full) .nav-foot { margin-top: 3px; padding-top: 3px; }
-  #side:has(#nav.full) .side-foot { padding: 2px 8px; }
+  #side:has(#nav.full) .side-foot { padding: 2px 8px 0; line-height: 1.35; }
   #side:has(#nav.full) .side-pc { display: none; }
   #side:has(#nav.full) .side-ver { margin-top: 0; }
 }
 @media (max-width: 1000px) and (max-height: 680px) {
   #nav.full .nav-list { gap: 0; }
   #nav.full .nav-sec { padding: 0; height: 0; margin: 4px 8px; }
+  #nav.full .nav-item { padding-top: 3px; padding-bottom: 3px; }
   .nav-find { margin: 3px 0 5px; }
 }
 .side-admin {

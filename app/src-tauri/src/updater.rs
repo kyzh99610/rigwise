@@ -641,7 +641,7 @@ pub fn start(app: AppHandle) {
 
 /// The folder the installer put RigWise in: default value of Software\RigWise contributors\RigWise,
 /// under HKLM since the per-machine installer (0.6.5), under HKCU for an older per-user install.
-fn installed_dir() -> Option<PathBuf> {
+pub fn installed_dir() -> Option<PathBuf> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().find_map(|root| {
         let k = winreg::RegKey::predef(root)
@@ -653,8 +653,16 @@ fn installed_dir() -> Option<PathBuf> {
     })
 }
 
+/// Is this folder the one the installer put RigWise in?
+pub fn installed_here(dir: &Path) -> bool {
+    installed_dir().is_some_and(|d| fs::canonicalize(&d).ok().is_some_and(|d| fs::canonicalize(dir).ok() == Some(d)))
+}
+
 /// Why this copy can't install an update, if it can't.
 fn install_supported() -> Result<(), String> {
+    if crate::portable::on() {
+        return Err(tr!("U 盘版不会自己更新：在装着机灵的电脑上先更新它，再到“设置 → U 盘版”里重新写一份"));
+    }
     if cfg!(debug_assertions) {
         return Err(tr!("这是开发版，不会自动安装更新"));
     }

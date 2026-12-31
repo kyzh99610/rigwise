@@ -5,10 +5,12 @@
 //! exFAT says whether a file lies in one piece, and leaves the chain of its clusters alone when it is deleted.
 //! FAT wipes the chain, and Windows wipes the upper half of the first cluster's number in the entry too: the
 //! file is taken to lie in one piece, and the upper half is looked for (`Lost::maybe`).
+//!
+//! A format empties the table and the top folder; the other folders stay in the free space (`old_files`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::undelete::{dos_time, read_most, u16_at, u32_at, u64_at, utf16, Bits, Body, Lost, Run, Source};
+use crate::undelete::{dos_time, read_most, stopped, u16_at, u32_at, u64_at, utf16, Bits, Body, Lost, Run, Source};
 
 enum Root {
     Cluster(u32),
@@ -27,13 +29,17 @@ pub struct Volume<'a> {
     root: Root,
     /// the next cluster of each cluster
     next: Vec<u32>,
+    /// where the table is, how long it is, and how many copies there are
+    table: (u64, u64, u8),
+    wide: bool,
 }
 
-pub fn open(src: &dyn Source) -> Option<Volume<'_>> {
+/// What the boot sector says, without the table itself.
+fn layout(src: &dyn Source) -> Option<Volume<'_>> {
     let mut b = [0u8; 512];
     src.read(0, &mut b).ok()?;
     let ex = &b[3..11] == b"EXFAT   ";
-    let (sector, cluster, fat, fat_len, heap, count, root, wide);
+    let (sector, cluster, fat, fat_len, heap, count, root, wide, copies);
     if ex {
         sector = 1u64.checked_shl(b[108] as u32).filter(|s| (512..=4096).contains(s))?;
         cluster = sector.checked_shl(b[109] as u32).filter(|c| (sector..=32 << 20).contains(c))?;
@@ -43,6 +49,7 @@ pub fn open(src: &dyn Source) -> Option<Volume<'_>> {
         count = u32_at(&b, 92)?;
         root = Root::Cluster(u32_at(&b, 96)?);
         wide = true;
+        copies = b[110];
     } else {
         sector = u16_at(&b, 11)? as u64;
         if !(b[0] == 0xEB || b[0] == 0xE9) || !sector.is_power_of_two() || !(512..=4096).contains(&sector) || !b[13].is_power_of_two() || !(1..=2).contains(&b[16]) {
@@ -62,6 +69,7 @@ pub fn open(src: &dyn Source) -> Option<Volume<'_>> {
         }
         wide = count >= 65525;
         root = if wide { Root::Cluster(u32_at(&b, 44)?) } else { Root::Fixed(after, fixed) };
+        copies = b[16];
     }
     // a wrong number must not ask for more memory than the table can hold, nor lead out of the volume
     let width = if wide { 4 } else { 2 };
@@ -69,12 +77,132 @@ pub fn open(src: &dyn Source) -> Option<Volume<'_>> {
     if fat + entries * width > src.size() || heap + count as u64 * cluster > src.size() || entries > 1 << 28 {
         return None;
     }
-    let mut table = vec![0u8; (entries * width) as usize];
+    Some(Volume { src, ex, cluster, heap, count, root, next: vec![], table: (fat, entries * width, copies), wide })
+}
+
+pub fn open(src: &dyn Source) -> Option<Volume<'_>> {
+    let mut v = layout(src)?;
+    let (at, len, copies) = v.table;
+    let mut table = vec![0u8; len as usize];
+    // what FAT calls the length of a table is that of all its sectors, and the copy begins behind them
+    let second = if v.ex { None } else { second_table(src).filter(|_| copies > 1) };
     for (i, part) in table.chunks_mut(1 << 20).enumerate() {
-        src.read(fat + ((i as u64) << 20), part).ok()?;
+        let off = (i as u64) << 20;
+        // a place that can't be read: from the copy, else around it
+        if src.read(at + off, part).is_err() && second.is_none_or(|s| src.read(s + off, part).is_err()) {
+            read_most(src, at + off, part, 4096);
+            if stopped() {
+                return None;
+            }
+        }
     }
-    let next = if wide { table.chunks_exact(4).map(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]) & if ex { u32::MAX } else { 0x0FFF_FFFF }).collect() } else { table.chunks_exact(2).map(|e| u16::from_le_bytes([e[0], e[1]]) as u32).collect() };
-    Some(Volume { src, ex, cluster, heap, count, root, next })
+    v.next = if v.wide {
+        table.chunks_exact(4).map(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]) & if v.ex { u32::MAX } else { 0x0FFF_FFFF }).collect()
+    } else {
+        table.chunks_exact(2).map(|e| u16::from_le_bytes([e[0], e[1]]) as u32).collect()
+    };
+    Some(v)
+}
+
+fn second_table(src: &dyn Source) -> Option<u64> {
+    let mut b = [0u8; 512];
+    src.read(0, &mut b).ok()?;
+    let len = match u16_at(&b, 22)? {
+        0 => u32_at(&b, 36)? as u64,
+        n => n as u64,
+    };
+    Some((u16_at(&b, 14)? as u64 + len) * u16_at(&b, 11)? as u64)
+}
+
+/// The volume's name; None when what the boot sector says doesn't fit what is there.
+pub fn label(src: &dyn Source) -> Option<String> {
+    let v = layout(src)?;
+    let mut first = [0u8; 4];
+    src.read(v.table.0, &mut first).ok()?;
+    if first[0] < 0xF0 || first[1] != 0xFF {
+        return None; // a table begins with the kind of the drive and an end mark
+    }
+    let mut b = vec![0u8; match v.root { Root::Fixed(_, len) => len, _ => v.cluster.min(1 << 20) } as usize];
+    let at = match v.root {
+        Root::Cluster(c) if v.known(c) => v.at(c),
+        Root::Cluster(_) => return None,
+        Root::Fixed(at, _) => at,
+    };
+    src.read(at, &mut b).ok()?;
+    if v.ex {
+        let mut e = b.chunks_exact(32).take(64);
+        // the list of used places stands in every top folder
+        e.clone().find(|e| e[0] == 0x81)?;
+        return Some(e.find(|e| e[0] == 0x83).map(|e| utf16(&e[2..2 + (e[1].min(11) as usize) * 2])).unwrap_or_default());
+    }
+    if b[..4096.min(b.len())].iter().any(|x| *x != 0) && !entries_like(&b) {
+        return None;
+    }
+    let name = b.chunks_exact(32).take_while(|e| e[0] != 0).find(|e| e[11] & 0x3F == 0x08 && e[0] != 0xE5);
+    Some(name.map(|e| e[..11].iter().map(|c| if c.is_ascii_graphic() || *c == b' ' { *c as char } else { '_' }).collect::<String>().trim().to_string()).unwrap_or_default())
+}
+
+/// A FAT32 boot sector made anew, when it and its copy are gone (a stick somebody began to write something else
+/// to): from the two tables, which look the same and follow each other, and the top folder behind them.
+pub fn boot_of_tables(src: &dyn Source) -> Option<[u8; 512]> {
+    let mut b = vec![0u8; src.size().min(16 << 20) as usize & !511];
+    read_most(src, 0, &mut b, 64 << 10);
+    let heads: Vec<usize> = b
+        .chunks_exact(512)
+        .enumerate()
+        .filter(|(_, s)| s[0] >= 0xF0 && s[1..3] == [0xFF, 0xFF] && s[3] & 15 == 15 && s[4..7] == [0xFF; 3] && s[7] & 3 == 3 && s[8..12] != [0; 4])
+        .map(|(i, _)| i)
+        .take(64)
+        .collect();
+    let (first, second) = heads.iter().enumerate().flat_map(|(i, a)| heads[i + 1..].iter().map(move |z| (*a, *z))).find(|(a, z)| b[a * 512..][..512] == b[z * 512..][..512] && *a < 65536)?;
+    let (long, all) = (second - first, u32::try_from(src.size() / 512).ok()?);
+    let heap = second + long;
+    let boot = |per: u8| {
+        let mut b = [0u8; 512];
+        b[..13].copy_from_slice(b"\xEB\x58\x90MSDOS5.0\0\x02");
+        b[13] = per;
+        b[14..16].copy_from_slice(&(first as u16).to_le_bytes());
+        b[16] = 2;
+        b[21] = 0xF8;
+        // no more than the table has entries for: what is read may be longer than the volume
+        let most = (heap as u64 + (long as u64 * 128 - 2) * per as u64).min(all as u64) as u32;
+        b[32..36].copy_from_slice(&most.to_le_bytes());
+        b[36..40].copy_from_slice(&(long as u32).to_le_bytes());
+        b[44] = 2;
+        b[82..90].copy_from_slice(b"FAT32   ");
+        b[510..].copy_from_slice(&[0x55, 0xAA]);
+        b
+    };
+    let sizes = || (0..8).map(|i| 1u8 << i);
+    // the clusters are at least so large that the table has an entry for each
+    let enough = |per: &u8| ((all as usize).saturating_sub(heap) / *per as usize + 2).div_ceil(128) <= long;
+    // better: a folder says itself which cluster it lies in
+    let right = |per: &u8| {
+        let at = |c: u32| (heap as u64 + (c as u64 - 2) * *per as u64) * 512;
+        let mut top = [0u8; 4096];
+        src.read(at(2), &mut top).ok()?;
+        let of = |e: &[u8]| Some((u16_at(e, 20)? as u32) << 16 | u16_at(e, 26)? as u32);
+        let c = top.chunks_exact(32).take_while(|e| e[0] != 0).find(|e| e[0] != 0xE5 && e[11] & 0x18 == 0x10).and_then(of).filter(|c| *c > 2)?;
+        let mut in_it = [0u8; 512];
+        src.read(at(c), &mut in_it).ok()?;
+        (in_it.starts_with(b".          ") && of(&in_it[..32]) == Some(c)).then_some(())
+    };
+    sizes().find(|p| right(p).is_some()).or_else(|| sizes().find(enough)).map(boot)
+}
+
+/// Whether a cluster holds what a FAT folder holds.
+fn entries_like(b: &[u8]) -> bool {
+    let mut n = 0;
+    for e in b.chunks_exact(32).take_while(|e| e[0] != 0) {
+        let long = e[11] & 0x3F == 0x0F && e[26..28] == [0, 0];
+        let short = e[11] & 0xC8 == 0 || e[11] & 0x3F == 0x08;
+        let plain = e[1..11].iter().all(|c| *c >= 0x20 && !b"\"*+,/:;<=>?[\\]|".contains(c));
+        if !long && !(short && plain) {
+            return false;
+        }
+        n += 1;
+    }
+    n > 0
 }
 
 /// What is said of a file or folder in a folder.
@@ -175,7 +303,7 @@ impl Volume<'_> {
     }
 
     fn entries(&self, b: &[u8]) -> Vec<Entry> {
-        if self.ex { exfat_entries(b) } else { fat_entries(b, self.count >= 65525) }
+        if self.ex { exfat_entries(b) } else { fat_entries(b, self.wide) }
     }
 }
 
@@ -272,8 +400,37 @@ fn fat_entries(b: &[u8], wide: bool) -> Vec<Entry> {
     out
 }
 
-/// Every deleted file whose entry is still there. `step(folders read, 0)` answers false to stop.
-pub fn deleted(v: &Volume, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> {
+/// Fills in where a file lies. False: nothing is known about that.
+fn place(v: &Volume, used: Option<&Bits>, kept: &mut usize, e: &mut Entry, alive: bool) -> bool {
+    let room = v.count as u64 * v.cluster;
+    if e.lost.size == 0 || e.lost.size > room || !v.known(e.first) && !e.half {
+        return false;
+    }
+    if e.half {
+        e.lost.guessed = true;
+        e.lost.maybe = firsts(v, e.first).into_iter().filter(|c| used.is_none_or(|u| u.free(v.at(*c)))).map(|c| v.at(c)).collect();
+        let Some(at) = e.lost.maybe.first().copied() else { return false };
+        // hundreds of places each on a large volume: at some point only the first one is kept
+        if *kept > 16 << 20 {
+            e.lost.maybe.truncate(1);
+        }
+        *kept += e.lost.maybe.len();
+        e.lost.maybe.shrink_to_fit();
+        e.lost.body = Body::Runs(vec![(Some(at), e.lost.size.next_multiple_of(v.cluster).min(v.heap + v.count as u64 * v.cluster - at))]);
+    } else {
+        // the chain of a file that is there is right; of a deleted one only exFAT keeps it
+        e.lost.guessed = !alive && !(v.ex && e.whole);
+        e.lost.body = Body::Runs(if e.whole && (v.ex || !alive) { v.whole(e.first, e.lost.size) } else { v.chain(e.first, e.lost.size) });
+    }
+    let Body::Runs(p) = &e.lost.body else { return false };
+    e.lost.cut = p.iter().map(|p| p.1).sum::<u64>() < e.lost.size;
+    e.lost.alive = alive;
+    true
+}
+
+/// Every deleted file whose entry is still there, and with `living` those that aren't deleted too.
+/// `step(folders read, 0)` answers false to stop.
+pub fn files(v: &Volume, living: bool, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> {
     let mut out = vec![];
     let mut seen: HashSet<u32> = HashSet::new();
     let top = match v.root {
@@ -319,26 +476,10 @@ pub fn deleted(v: &Volume, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> 
                 }
                 continue;
             }
-            let room = v.count as u64 * v.cluster;
-            if !gone || e.lost.size == 0 || e.lost.size > room || !v.known(e.first) && !e.half {
+            if !gone && !living || !place(v, used.as_ref(), &mut places_kept, &mut e, !gone) {
                 continue;
             }
             e.lost.folder = path.clone();
-            if e.half {
-                e.lost.maybe = firsts(v, e.first).into_iter().filter(|c| used.as_ref().is_none_or(|u| u.free(v.at(*c)))).map(|c| v.at(c)).collect();
-                let Some(at) = e.lost.maybe.first().copied() else { continue };
-                // hundreds of places each on a large volume: at some point only the first one is kept
-                if places_kept > 16 << 20 {
-                    e.lost.maybe.truncate(1);
-                }
-                places_kept += e.lost.maybe.len();
-                e.lost.maybe.shrink_to_fit();
-                e.lost.body = Body::Runs(vec![(Some(at), e.lost.size.next_multiple_of(v.cluster).min(v.heap + v.count as u64 * v.cluster - at))]);
-            } else {
-                e.lost.body = Body::Runs(if e.whole { v.whole(e.first, e.lost.size) } else { v.chain(e.first, e.lost.size) });
-            }
-            let Body::Runs(p) = &e.lost.body else { continue };
-            e.lost.cut = p.iter().map(|p| p.1).sum::<u64>() < e.lost.size;
             out.push(e.lost);
         }
         let Some((c, size, next, is)) = todo.pop() else { return out };
@@ -357,6 +498,111 @@ fn looks_like_folder(v: &Volume, b: &[u8], first: u32) -> bool {
     }
     // the first entry names the folder itself, with its own place
     b.len() >= 64 && &b[..11] == b".          " && (u16_at(b, 20).unwrap_or(0) as u32) << 16 | u16_at(b, 26).unwrap_or(0) as u32 == if v.count >= 65525 { first } else { first & 0xFFFF } && b[32..34] == *b".."
+}
+
+// ------------------------------------------------------------------ folders of a volume that was formatted
+
+/// Where a folder of an old volume begins, and the number of that cluster when it says so (FAT). A quick format
+/// empties the top folder and the table only: the folders below it stay in the free space.
+pub fn old_folder(b: &[u8]) -> Option<Option<u32>> {
+    if b.len() < 96 {
+        return None;
+    }
+    if &b[..11] == b".          " && &b[32..43] == b"..         " && b[11] & 0x10 != 0 && b[43] & 0x10 != 0 {
+        return Some(Some((u16_at(b, 20)? as u32) << 16 | u16_at(b, 26)? as u32));
+    }
+    (matches!(b[0] & 0x7F, 0x05 | 0x40 | 0x41) && !exfat_entries(b).is_empty()).then_some(None)
+}
+
+/// A FAT32 volume whose boot sector and its copy are gone: two of its folders tell the size of the clusters and
+/// where the first one was, since each says its own number.
+fn guess<'a>(src: &'a dyn Source, starts: &[(u64, Option<u32>)]) -> Option<Volume<'a>> {
+    let own: Vec<(u64, u64)> = starts.iter().filter_map(|(at, n)| Some((*at, (*n).filter(|n| *n > 1)? as u64))).take(2000).collect();
+    let mut votes: HashMap<(u64, u64), usize> = HashMap::new();
+    for w in own.windows(2) {
+        let (Some(way), Some(steps)) = (w[1].0.checked_sub(w[0].0), w[1].1.checked_sub(w[0].1).filter(|n| *n > 0)) else { continue };
+        let cluster = way / steps;
+        if way % steps == 0 && cluster.is_power_of_two() && (512..=1 << 18).contains(&cluster)
+            && let Some(heap) = w[0].0.checked_sub((w[0].1 - 2) * cluster)
+        {
+            *votes.entry((cluster, heap)).or_default() += 1;
+        }
+    }
+    let ((cluster, heap), _) = votes.into_iter().max_by_key(|v| (v.1, v.0))?;
+    let count = u32::try_from((src.size() - heap) / cluster).ok()?.max(65525);
+    Some(Volume { src, ex: false, cluster, heap, count, root: Root::Fixed(0, 0), next: vec![], table: (0, 0, 0), wide: true })
+}
+
+/// The files in the folders that lie at `starts`. Each is taken to lie in one piece: the table that knew better
+/// was emptied by the format.
+pub fn old_files(src: &dyn Source, now: Option<Volume>, starts: &[(u64, Option<u32>)]) -> Vec<Lost> {
+    let number = |v: &Volume, at: u64| at.checked_sub(v.heap).filter(|o| o % v.cluster == 0).and_then(|o| u32::try_from(o / v.cluster + 2).ok()).filter(|c| v.known(*c));
+    let fits = |v: &Volume| {
+        let right = starts.iter().filter(|(at, n)| number(v, *at).is_some_and(|c| if v.ex { n.is_none() } else { *n == Some(c) || !v.wide && *n == Some(c & 0xFFFF) })).count();
+        right > 0 && right * 2 >= starts.len()
+    };
+    let Some(v) = now.filter(|v| fits(v)).or_else(|| guess(src, starts).filter(|v| fits(v))) else { return vec![] };
+    let begins: HashSet<u32> = starts.iter().filter(|(_, n)| v.ex == n.is_none()).filter_map(|(at, _)| number(&v, *at)).collect();
+    let read = |c: u32| {
+        let mut b = vec![0u8; v.cluster as usize];
+        read_most(v.src, v.at(c), &mut b, 4096);
+        b
+    };
+    // folders that some entry names begin a new one, also when they lie right behind another
+    let mut named: HashMap<u32, (String, u32)> = HashMap::new();
+    let mut heads: BTreeMap<u32, Vec<u8>> = begins.iter().map(|c| (*c, vec![])).collect();
+    for c in begins.iter().filter(|_| !stopped()) {
+        for e in v.entries(&read(*c)).into_iter().filter(|e| e.dir && v.known(e.first) && !e.half) {
+            named.insert(e.first, (e.lost.name, *c));
+        }
+    }
+    if v.ex {
+        heads.retain(|c, _| named.contains_key(c) || !begins.contains(&(c - 1)));
+    }
+    let starts: HashSet<u32> = heads.keys().copied().collect();
+    let mut of: HashMap<u32, u32> = HashMap::new();
+    for (c, bytes) in heads.iter_mut() {
+        // it goes on in the next cluster as long as that holds entries as well
+        for n in 0..(16 << 20) / v.cluster as u32 {
+            let k = c + n;
+            if stopped() || !v.known(k) || n > 0 && starts.contains(&k) {
+                break;
+            }
+            let b = read(k);
+            if n > 0 && !(if v.ex { begins.contains(&k) } else { entries_like(&b) }) {
+                break;
+            }
+            of.insert(k, *c);
+            bytes.extend(b);
+        }
+    }
+    let way = |mut c: u32| {
+        let mut names = vec![];
+        for _ in 0..40 {
+            let Some((name, parent)) = named.get(&c) else {
+                names.push("…");
+                break;
+            };
+            names.push(name.as_str());
+            c = of.get(parent).copied().unwrap_or(*parent);
+        }
+        names.reverse();
+        names.join("\\")
+    };
+    let (mut out, mut kept) = (vec![], 0);
+    for (c, bytes) in &heads {
+        let folder = way(*c);
+        for mut e in v.entries(bytes).into_iter().filter(|e| !e.dir) {
+            // exFAT says when a file lies in several pieces, and where the others are nobody knows any more
+            let pieces = !e.whole;
+            (e.whole, e.lost.folder) = (true, folder.clone());
+            if place(&v, None, &mut kept, &mut e, false) {
+                e.lost.cut |= pieces && e.lost.size > v.cluster;
+                out.push(e.lost);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -398,6 +644,8 @@ pub mod tests {
         }
         (d[108], d[109]) = (9, 0);
         let next = |d: &mut Vec<u8>, c: usize, n: u32| d[1024 + c * 4..1028 + c * 4].copy_from_slice(&n.to_le_bytes());
+        next(&mut d, 0, 0xFFFF_FFF8);
+        next(&mut d, 1, u32::MAX);
         next(&mut d, 4, 5); // the root folder has two clusters
         next(&mut d, 5, u32::MAX);
         next(&mut d, 20, 30); // a deleted file in two pieces
@@ -419,7 +667,7 @@ pub mod tests {
         let inside = set("inside.txt", 12, 10, true, false);
         let d = exfat([set("alive.txt", 11, 10, true, false), unused(set("a longer name than fifteen.jpg", 14, 1000, true, false)), unused(set("two.bin", 20, 600, false, false)), unused(set("Folder", 10, 512, true, true))].concat(), inside);
         let v = open(&d).unwrap();
-        let mut got = deleted(&v, &mut |_, _| true);
+        let mut got = files(&v, false, &mut |_, _| true);
         got.sort_by(|a, b| a.name.cmp(&b.name));
         let at = |c: u64| 2048 + (c - 2) * 512;
         let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.folder.as_str(), f.size, f.body.clone())).collect();
@@ -433,6 +681,69 @@ pub mod tests {
         );
         let used = v.bits().unwrap();
         assert_eq!([2u64, 3, 4, 5, 6].map(|c| used.free(at(c))), [false, true, false, false, true]);
+    }
+
+    #[test]
+    fn folders_of_a_card_that_was_formatted() {
+        let inside = [set("one.jpg", 40, 1000, true, false), set("Deeper", 25, 512, true, true)].concat();
+        let mut d = exfat([set("alive.txt", 11, 10, true, false), set("Folder", 10, 512, true, true)].concat(), inside);
+        let deeper = set("two.mp4", 50, 2000, false, false);
+        d[2048 + 23 * 512..][..deeper.len()].copy_from_slice(&deeper);
+        // the format: an empty table, an empty top folder
+        d[1024..2048].fill(0);
+        d[3072..4096].fill(0);
+        d[3072] = 0x81;
+        let grains: Vec<(u64, Option<u32>)> = (0..64).map(|c| 2048 + c * 512).filter_map(|at| Some((at as u64, old_folder(&d[at..at + 512])?))).collect();
+        assert_eq!(grains.len(), 2);
+        let got = old_files(&d, open(&d), &grains);
+        let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.folder.as_str(), f.size, f.cut)).collect();
+        // the top folder that named the first one is gone; the second film lay in pieces, and only the first is certain
+        assert_eq!(see, [("one.jpg", "…", 1000, false), ("two.mp4", "…\\Deeper", 2000, true)]);
+    }
+
+    #[test]
+    fn a_fat32_volume_whose_boot_sector_is_gone() {
+        const C: usize = 4096;
+        let entry = |name: &[u8; 11], kind: u8, first: u32, size: u32| {
+            let mut e = [0u8; 32];
+            e[..11].copy_from_slice(name);
+            e[11] = kind;
+            e[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+            e[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+            e[28..32].copy_from_slice(&size.to_le_bytes());
+            e
+        };
+        let mut d = vec![0u8; 80 * C];
+        let folder = |own: u32, above: u32, more: &[[u8; 32]]| [&[entry(b".          ", 0x10, own, 0), entry(b"..         ", 0x10, above, 0)][..], more].concat().concat();
+        // cluster 2 lies at 5 * C
+        for (c, b) in [(10u32, folder(10, 0, &[entry(b"PHOTO   JPG", 0x20, 30, 5000), entry(b"SUB        ", 0x10, 20, 0)])), (20, folder(20, 10, &[entry(b"NOTE    TXT", 0x20, 40, 7)]))] {
+            d[(c as usize + 3) * C..][..b.len()].copy_from_slice(&b);
+        }
+        let starts: Vec<(u64, Option<u32>)> = (0..80).filter_map(|c| Some(((c * C) as u64, old_folder(&d[c * C..][..C])?))).collect();
+        assert_eq!(starts, [(13 * C as u64, Some(10)), (23 * C as u64, Some(20))]);
+        let got = old_files(&d, None, &starts);
+        let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.folder.as_str(), f.body.clone())).collect();
+        let at = |c: u64, n: u64| Body::Runs(vec![(Some((c + 3) * C as u64), n * C as u64)]);
+        assert_eq!(see, [("PHOTO.JPG", "…", at(30, 2)), ("NOTE.TXT", "…\\SUB", at(40, 1))]);
+    }
+
+    #[test]
+    fn a_boot_sector_made_from_the_tables() {
+        let mut d = vec![0u8; 70_000 * 1024];
+        // 32 sectors, two tables of 547, and behind them clusters of two sectors
+        let (long, heap) = (547, 32 + 2 * 547);
+        for t in [32, 32 + long] {
+            d[t * 512..][..16].copy_from_slice(&[0xF8, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F]);
+        }
+        let entry = |name: &[u8; 11], first: u16| [&name[..], &[0x10], &[0; 14], &first.to_le_bytes(), &[0; 4]].concat();
+        d[heap * 512..][..32].copy_from_slice(&entry(b"SUB        ", 3));
+        d[(heap + 2) * 512..][..32].copy_from_slice(&entry(b".          ", 3));
+        let b = boot_of_tables(&d).unwrap();
+        assert_eq!((b[13], u16_at(&b, 14), u32_at(&b, 36)), (2, Some(32), Some(long as u32)));
+        assert_eq!(crate::undel_parts::known(&d).map(|k| (k.fs, k.boot)), Some(("FAT32", Some(b))));
+        // with one table only, nobody knows how long it was
+        d[(32 + long) * 512] = 0;
+        assert!(boot_of_tables(&d).is_none());
     }
 
     #[test]

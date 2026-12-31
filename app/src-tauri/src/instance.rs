@@ -29,6 +29,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 const NAME: PCWSTR = w!("Local\\RigWise.Instance");
 #[cfg(debug_assertions)]
 const NAME: PCWSTR = w!("Local\\RigWise.Dev.Instance");
+/// The one on a USB stick opens beside an installed one: it is another version, with other settings.
+const ON_A_STICK: PCWSTR = w!("Local\\RigWise.USB.Instance");
 
 /// SYSTEM and Administrators: everything; interactive users: EVENT_MODIFY_STATE (SetEvent) only;
 /// integrity label Medium, no write-up.
@@ -87,7 +89,7 @@ fn wake_existing(name: PCWSTR) -> Option<()> {
 /// First thing at start. true = this is the only copy and now holds the lock; false = another copy
 /// runs and has been asked to show its window, so this one should quit right away.
 pub fn claim() -> bool {
-    claim_as(NAME)
+    claim_as(if crate::portable::on() { ON_A_STICK } else { NAME })
 }
 
 fn claim_as(name: PCWSTR) -> bool {

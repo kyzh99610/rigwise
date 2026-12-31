@@ -17,7 +17,7 @@ import { removeWork, sleep, startBrowser } from "./browser.mjs";
 import { Answers } from "./page-data.mjs";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "debloat", "uninstall", "startup", "registry", "repair", "settings"];
+const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "rescue", "monitor", "bench", "safety", "junk", "space", "debloat", "uninstall", "startup", "registry", "repair", "settings"];
 /** What `go` opens: the pages, and the second list of the 卸载软件 page. */
 const VIEWS = PAGES.flatMap((p) => (p === "uninstall" ? [p, "uninstall:store"] : [p]));
 const LANGS = ["zh-CN", ...fs.readdirSync(path.join(APP, "src/locales")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))];
@@ -55,6 +55,8 @@ FULL.scan_startup.items[1].kind = "store";
 for (const x of FULL.scan_catalog_drivers.drivers) x.optional = false;
 for (const x of [...FULL.get_system_info.problem_devices, ...FULL.scan_drivers.problem_devices]) x.harmless = false;
 const EMPTY = make.all(false);
+// installed, not on a stick (the case `stick` has the other kind)
+FULL.portable_info = EMPTY.portable_info;
 // a normal start: case `guard` has the other kind
 FULL.startup_held = EMPTY.startup_held = null;
 // nothing stopped to ask (the case `held` does)
@@ -70,11 +72,13 @@ const ARMOURY = {
   parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], unregistered: [], idle: [], absent: [], crashes: [], service_errors: [], refused: null, unread: [],
 };
 
+let opened = 0;
 const SHIM = (answers, lang, fail, store, slow) => `
   window.__errors = [];
   addEventListener("error", (e) => __errors.push(String(e.error?.stack ?? e.message).slice(0, 300)));
   addEventListener("unhandledrejection", (e) => __errors.push("rejected: " + String(e.reason?.stack ?? e.reason).slice(0, 300)));
-  try { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(store)}); } catch {}
+  // a page that loads itself again keeps what it stored
+  try { if (sessionStorage.getItem("__open") !== "${++opened}") { sessionStorage.clear(); sessionStorage.setItem("__open", "${opened}"); localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(store)}); } } catch {}
   window.__answers = ${JSON.stringify(answers)};
   window.__fail = new Set(${JSON.stringify(fail)});
   window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = ${JSON.stringify(slow)}; window.__hold = {};
@@ -1469,14 +1473,14 @@ const CASES = {
   // 找回误删的文件: nothing is read before a click, the list says what is doubtful, and only what is ticked and in
   // sight is saved, never on the drive it came from. 搬到新硬盘: where Windows fits, and the maker's own tool
   async undelete(out) {
-    const drive = (id, more = {}) => ({ id, letter: id, label: "", fs: "NTFS", size: 1e12, free: 6e11, removable: false, system: false, trim: true, block: "", raw: false, ...more });
-    const row = (id, more = {}) => ({ id, name: `Photo ${id}.jpg`, folder: "Pictures\\Trip", size: 3e6, when: 1798000000 - id, state: "good", binned: false, nameless: false, ...more });
+    const drive = (id, more = {}) => ({ id, letter: id, label: "", fs: "NTFS", size: 1e12, free: 6e11, removable: false, system: false, trim: true, block: "", raw: false, was: "", ...more });
+    const row = (id, more = {}) => ({ id, name: `Photo ${id}.jpg`, folder: "Pictures\\Trip", size: 3e6, when: 1798000000 - id, state: "good", binned: false, nameless: false, held: false, alive: false, ...more });
     const a = structuredClone(FINE);
     a.undelete_drives = [
       drive("C:", { system: true, label: "Windows" }), drive("E:", { removable: true, trim: null, fs: "exFAT", size: 6e10, free: 5e10, label: "STICK" }), drive("F:", { removable: true, trim: null, fs: "", raw: true, free: 0 }),
-      drive("vol-x", { letter: "", label: "No letter" }), drive("G:", { block: "SAMPLE REASON" }),
+      drive("vol-x", { letter: "", label: "No letter" }), drive("G:", { block: "SAMPLE REASON" }), drive("H:", { removable: true, trim: null, fs: "", raw: true, free: 0, was: "exFAT" }),
     ];
-    a.undelete_scan = { found: 5, gone: 12, packed: 2, stopped: false, notes: ["SAMPLE NOTE"] };
+    a.undelete_scan = { found: 5, gone: 12, locked: 2, alive: 0, old: 0, stopped: false, notes: ["SAMPLE NOTE"] };
     const rows = [row(0), row(1, { state: "part", binned: true }), row(2, { state: "unsure", folder: "" }), row(3, { nameless: true, when: null, folder: "" }), row(4, { nameless: true, held: true, folder: "" })];
     a.undelete_list = { rows, all: [...rows.map((r) => [r.id, r.size]), [9, 1e9]], by_programs: 7 };
     a.undelete_save = { saved: 4, doubtful: 1, failed: 1, folder: "F:\\SAMPLE FOLDER", errors: ["SAMPLE ERROR"], stopped: false };
@@ -1489,14 +1493,14 @@ const CASES = {
     const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`${what}: ${JSON.stringify(got)}`); };
 
     await open(a);
-    await go("disks");
-    if (await js(`__calls.some((c) => /^undelete|^scan_moving/.test(c))`)) out.push("drives are looked through before the user asked for it");
+    await go("rescue");
+    if (await js(`__calls.some((c) => /^undelete|^scan_moving|^imaging/.test(c))`)) out.push("drives are looked through before the user asked for it");
     await drives();
-    await has("the page", "先别再往那个盘里存东西", "STICK", "只能按内容找", "SAMPLE REASON", "没有盘符 No letter");
-    same("offered", await js(`[...document.querySelectorAll('#main [data-act="und-scan"], #main [data-act="und-deep"]')].map((x) => x.dataset.act.slice(4) + x.dataset.id).join()`), "scanC:,deepC:,scanE:,deepE:,deepF:,scanvol-x,deepvol-x");
+    await has("the page", "先别再往那个盘里存东西", "STICK", "只能按内容找", "机灵还读得出它的文件表（exFAT）", "SAMPLE REASON", "没有盘符 No letter");
+    same("offered", await js(`[...document.querySelectorAll('#main [data-act="und-scan"], #main [data-act="und-deep"]')].map((x) => x.dataset.act.slice(4) + x.dataset.id).join()`), "scanC:,deepC:,scanE:,deepE:,deepF:,scanvol-x,deepvol-x,scanH:,deepH:");
     await find("und-scan", "E:");
     same("the search was asked for", await args("undelete_scan"), [{ id: "E:", deep: false }]);
-    await has("the result", "找到 5 个", "另有 12 个只剩名字", "压缩或加密", "SAMPLE NOTE", "Photo 0.jpg", "Pictures\\Trip", "多半完好", "缺了一部分", "从回收站清空的", "可能不完整", "最上层的文件夹", "正被别的程序打开着", "原来的名字找不回来", "这里只列出最新的 5 个，一共 6 个", "（7 个）");
+    await has("the result", "找到 5 个", "另有 12 个只剩名字", "加密功能（EFS）", "SAMPLE NOTE", "Photo 0.jpg", "Pictures\\Trip", "多半完好", "缺了一部分", "从回收站清空的", "可能不完整", "最上层的文件夹", "正被别的程序打开着", "原来的名字找不回来", "这里只列出最新的 5 个，一共 6 个", "（7 个）");
     // never back onto the same drive, nor onto one Windows can't read
     same("targets", await js(`[...document.querySelectorAll("#und-to option")].map((x) => x.value).join()`), "C:,G:");
     const save = `document.querySelector('#main [data-act="und-save"]')`;
@@ -1508,7 +1512,7 @@ const CASES = {
     await js(`(async () => { const q = document.querySelector("#undflt"); q.value = "trip"; q.dispatchEvent(new InputEvent("input", { bubbles: true })); await __until(() => __args.some((x) => x[0] === "undelete_list" && x[1].filter.text === "trip")); await new Promise((r) => setTimeout(r, 80)); })()`);
     if (!(await js(`${save}.disabled`))) out.push("a file the filter hides is still ticked");
     await js(`(async () => { const k = document.querySelector('[data-act-change="und-kind"]'); k.value = "photo"; k.dispatchEvent(new Event("change", { bubbles: true })); await new Promise((r) => setTimeout(r, 80)); document.querySelector('[data-act-change="und-programs"]').click(); await new Promise((r) => setTimeout(r, 120)); document.querySelector('[data-act-change="und-all"]').click(); })()`);
-    same("the filter", (await args("undelete_list")).at(-1), { filter: { text: "trip", kind: "photo", programs: true } });
+    same("the filter", (await args("undelete_list")).at(-1), { filter: { text: "trip", kind: "photo", programs: true, which: "" } });
     // everything that was found, those beyond the rows shown too
     await does('[data-act="und-save"]', `__calls.includes("undelete_save") && !document.querySelector("#und-list input[disabled]")`);
     same("saved", await args("undelete_save"), [{ ids: [2, 3, 4, 9], letter: "C:" }]);
@@ -1520,7 +1524,14 @@ const CASES = {
     await does('[data-sel="undelete"][data-id="2"]', `true`);
     await js(`document.querySelector('[data-act-change="und-all"]').click()`);
     await does('[data-act="und-save"]', `/没有保存：/.test(document.querySelector("#main").innerText)`);
-    await change(`(x) => { x.undelete_scan = { found: 0, gone: 3, packed: 0, stopped: false, notes: [] }; }`);
+    if (await js(`!!document.querySelector('[data-act-change="und-which"]')`)) out.push("every file was deleted, but it asks which ones to show");
+    // a drive Windows can't open: most of its files were never deleted
+    await change(`(x) => { x.undelete_scan = { found: 5, gone: 0, locked: 0, alive: 3, old: 2, stopped: false, notes: [] }; x.undelete_list.rows = x.undelete_list.rows.map((r, i) => ({ ...r, alive: i < 2, state: "good" })); }`);
+    await does('[data-act="und-scan"][data-id="H:"]', `/没有删过，只是 Windows 打不开/.test(document.querySelector("#main").innerText)`);
+    await has("files that were never deleted", "上读出 3 个文件", "另外找到 2 个删掉的文件", "其中 2 个是格式化之前的", "没有删过", "也列出 Windows 和软件自己的（7 个）");
+    await js(`(async () => { const k = document.querySelector('[data-act-change="und-which"]'); k.value = "alive"; k.dispatchEvent(new Event("change", { bubbles: true })); await new Promise((r) => setTimeout(r, 80)); })()`);
+    same("only those", (await args("undelete_list")).at(-1), { filter: { text: "", kind: "", programs: false, which: "alive" } });
+    await change(`(x) => { x.undelete_scan = { found: 0, gone: 3, locked: 0, alive: 0, old: 0, stopped: false, notes: [] }; }`);
     await does('[data-act="und-scan"][data-id="C:"]', `/没有找到还能保存的文件/.test(document.querySelector("#main").innerText)`);
     await has("nothing found on an SSD", "它自己把内容清空了");
     if ((await part()).includes("再试试“深度查找”")) out.push("a deep search is suggested for what an SSD cleared");
@@ -1530,12 +1541,12 @@ const CASES = {
     await does('[data-act="und-deep"][data-id="F:"]', `/没找成：/.test(document.querySelector("#main").innerText)`);
     if (await js(`!!document.querySelector("#und-list")`)) out.push("the last search's files stay under a failed one");
     await open({ ...a, undelete_drives: [a.undelete_drives[1]] });
-    await go("disks");
+    await go("rescue");
     await drives();
     await find("und-scan", "E:");
     await has("without another drive", "请插上另一个 U 盘或移动硬盘");
     await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
-    await go("disks");
+    await go("rescue");
     await drives();
     await js(`document.querySelector('#main [data-act="und-scan"]').click()`);
     if (!(await js(`__until(() => /需要管理员权限/.test(document.querySelector(".modal")?.innerText ?? ""))`)) || (await args("undelete_scan")).length) out.push("without administrator rights the search starts anyway");
@@ -1564,14 +1575,201 @@ const CASES = {
       await open(a, { lang });
       for (const [width, height] of [[1240, 820], [900, 600]]) {
         await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-        await go("disks");
-        await drives();
-        await find("und-scan", "E:");
-        await moving();
+        for (const [page, shots] of [["rescue", [["top", "h1"], ["drives", '[data-act="und-drives"]'], ["files", "#undflt"]]], ["disks", [["moving", '[data-act="scan-moving"]']]]]) {
+          await go(page);
+          if (page === "rescue") {
+            await drives();
+            await find("und-scan", "E:");
+          } else await moving();
+          for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}, ${page}: ${x}`);
+          if (process.env.RIGWISE_SHOTS) for (const [name, sel] of shots) {
+            await js(`(document.querySelector('#main ${sel}') ?? document.querySelector("#main")).scrollIntoView()`);
+            fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `undelete-${lang}-${width}-${name}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+          }
+        }
+      }
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  },
+
+  // 整块硬盘和镜像: partitions no table names, an image of a failing drive, going on with one
+  async images(out) {
+    const a = structuredClone(FINE);
+    const disk = (number, more = {}) => ({ number, id: `disk:${number}`, name: `Sample Disk ${number}`, size: 6e10, removable: true, letters: [], block: "", ...more });
+    const image = (path, more = {}) => ({ path, size: 6e10, done: 6e10, bad: 0, over: true, disk: null, ...more });
+    const drive = (id, more = {}) => ({ id: `v${id}`, letter: id, label: "", fs: "NTFS", size: 1e12, free: 6e11, removable: false, system: false, trim: true, block: "", raw: false, was: "", ...more });
+    a.undelete_drives = [drive("C:"), drive("E:"), drive("G:")];
+    a.imaging_disks = [
+      [disk(0, { block: "SAMPLE BLOCK", letters: ["C:"], removable: false }), disk(1, { letters: ["E:"] })],
+      [image("G:\\A\\disk.img"), image("G:\\B\\disk.img", { done: 2e10, over: false, disk: 1 }), image("G:\\C\\disk.img", { bad: 4096, disk: null }), image("G:\\D\\disk.img", { done: 1e10, over: false })],
+    ];
+    const part = (id, more = {}) => ({ id, base: 1 << 20, size: 3e10, fs: "NTFS", label: "OLD DATA", letter: "", lost: false, damaged: false, ...more });
+    a.undelete_partitions = { rows: [part("disk:1:1:2"), part("disk:1:3:4", { label: "", lost: true, damaged: true }), part("disk:1:5:6", { fs: "", label: "" }), part("disk:1:7:8", { fs: "BitLocker", label: "" })], whole: "disk:1:0:9", size: 6e10, stopped: false, unread: 0 };
+    a.undelete_scan = { found: 1, gone: 0, locked: 0, alive: 1, old: 0, stopped: false, notes: [] };
+    a.undelete_list = { rows: [{ id: 0, name: "One.jpg", folder: "", size: 5e6, when: null, state: "good", binned: false, nameless: false, held: false, alive: true }], all: [[0, 5e6]], by_programs: 0 };
+    a.imaging_targets = [{ letter: "C:", label: "", free: 1e9, fits: "no" }, { letter: "G:", label: "BIG", free: 5e10, fits: "maybe" }, { letter: "K:", label: "", free: 9e11, fits: "yes" }];
+    a.imaging_make = { image: image("K:\\N\\disk.img", { bad: 1024, disk: 1 }), stopped: false, why: "" };
+    a.imaging_resume = { image: image("G:\\B\\disk.img", { done: 3e10, over: false, disk: 1 }), stopped: false, why: "SAMPLE WHY" };
+    const args = (cmd) => js(`__args.filter((x) => x[0] === "${cmd}").map((x) => x[1])`);
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const has = async (where, ...all) => { const p = await text(); for (const s of all) if (!p.includes(s)) out.push(`${where} doesn't say: ${s}`); };
+    const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const does = (sel, done) => js(`(async () => { document.querySelector(${JSON.stringify("#main ")} + ${JSON.stringify(sel)}).click(); await __until(() => ${done}); await new Promise((r) => setTimeout(r, 80)); })()`);
+    const load = () => does('[data-act="img-load"]', `__calls.includes("imaging_disks") && !document.querySelector("#main .spin")`);
+    const parts = (act, n) => does(`[data-act="${act}"][data-id="disk:${n}"]`, `__calls.includes("undelete_partitions") && document.querySelector("#main .und-parts") && !document.querySelector("#main .spin")`);
+
+    await open(a);
+    await go("rescue");
+    if (await js(`__calls.some((c) => /^undelete|^imaging/.test(c))`)) out.push("disks are looked through before the user asked for it");
+    await load();
+    await has("the list", "SAMPLE BLOCK", "Sample Disk 1", "完整", "读了 33.3%，还没做完", "读不出来", "原来那块盘没接上");
+    same("images can be made of", await js(`[...document.querySelectorAll('#main [data-act="img-make"]')].map((x) => x.dataset.id).join()`), "1");
+    same("gone on with", await js(`[...document.querySelectorAll('#main [data-act="img-resume"]')].map((x) => x.dataset.id).join()`), "G:\\B\\disk.img");
+    await parts("und-parts", 1);
+    same("only the table is read", await args("undelete_partitions"), [{ what: "disk:1", all: false }]);
+    await has("the partitions", "OLD DATA", "分区表里没有它", "引导区坏了", "认不出格式", "要先在 Windows 里解锁", "整块盘，不管分区");
+    same("to be searched", await js(`[...document.querySelectorAll('#main .und-parts button')].map((x) => x.dataset.act.slice(4) + x.dataset.id.slice(6)).join()`), "scan:1:2,deep:1:2,scan:3:4,deep:3:4,deep:5:6,deep:0:9");
+    await does('[data-act="und-lost"][data-id="disk:1"]', `__args.filter((x) => x[0] === "undelete_partitions").length === 2`);
+    same("every place is read", (await args("undelete_partitions")).at(-1), { what: "disk:1", all: true });
+    await does('.und-parts [data-act="und-scan"]', `document.querySelector("#und-list") && !document.querySelector("#main .spin")`);
+    same("one partition is searched", await args("undelete_scan"), [{ id: "disk:1:1:2", deep: false }]);
+    // E: lies on the disk that was searched
+    same("targets", await js(`[...document.querySelectorAll("#und-to option")].map((x) => x.value).join()`), "C:,G:");
+
+    // an image: where to is asked, and what doesn't fit isn't offered
+    const ask = () => js(`(async () => { document.querySelector('#main [data-act="img-make"]').click(); await __until(() => document.querySelector(".modal")); await new Promise((r) => setTimeout(r, 80)); })()`);
+    const answer = (m) => js(`(async () => { document.querySelector('.modal [data-m="${m}"]').click(); await new Promise((r) => setTimeout(r, 200)); })()`);
+    await ask();
+    const dialog = await js(`document.querySelector(".modal").innerText`);
+    for (const s of ["Sample Disk 1", "G: BIG", "K:", "多半放得下", "只读取，不改动"]) if (!dialog.includes(s)) out.push(`the question doesn't say: ${s}`);
+    same("places to choose from", await js(`document.querySelectorAll('.modal input[type="radio"]').length`), 2);
+    await answer("cancel");
+    if ((await args("imaging_make")).length) out.push("cancelled, but an image is made");
+    await ask();
+    await js(`document.querySelectorAll('.modal input[type="radio"]')[1].click()`);
+    if (process.env.RIGWISE_SHOTS) fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, "images-question.png"), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    await answer("ok");
+    await js(`__until(() => /镜像做好了/.test(document.querySelector("#main").innerText))`);
+    same("the image", await args("imaging_make"), [{ number: 1, letter: "K:" }]);
+    await has("after it", "怎么也读不出来", "K:\\N\\disk.img", "那块盘可以拔下来了");
+    await does('[data-act="img-resume"]', `/SAMPLE WHY/.test(document.querySelector("#main").innerText)`);
+    same("went on", await args("imaging_resume"), [{ path: "G:\\B\\disk.img" }]);
+    if ((await text()).includes("那块盘可以拔下来了")) out.push("the drive may be pulled out although the image isn't done");
+    // an image of another program, given by its path
+    await js(`(async () => { const p = document.querySelector("#img-path"); p.value = "K:\\\\x.dd"; p.dispatchEvent(new InputEvent("input", { bubbles: true })); document.querySelector('#main [data-act="img-open"]').click(); await __until(() => __args.filter((x) => x[0] === "undelete_partitions").length === 3); await new Promise((r) => setTimeout(r, 80)); })()`);
+    same("its path", (await args("undelete_partitions")).at(-1), { what: "K:\\x.dd", all: false });
+    if ((await js(`document.querySelector("#img-path").value`)) !== "K:\\x.dd") out.push("the path that was typed is gone");
+    await change(`(x) => { __fail.add("undelete_partitions"); }`);
+    await does('[data-act="img-open"]', `/stand-in: undelete_partitions failed/.test(document.querySelector("#main").innerText)`);
+    await has("a failed look", "stand-in: undelete_partitions failed");
+    // nowhere to put it
+    await open({ ...a, imaging_targets: [a.imaging_targets[0]] });
+    await go("rescue");
+    await load();
+    await ask();
+    if (!(await js(`document.querySelector(".modal").innerText`)).includes("没有放得下的盘")) out.push("no place is large enough, and nothing says so");
+    await answer("ok");
+    if ((await args("imaging_make")).length) out.push("no place is large enough, but an image is made");
+
+    a.imaging_disks[1][0].path = `G:\\${"AFolderNameWithoutAnySpaceInIt".repeat(6)}\\disk.img`;
+    for (const lang of ["zh-CN", "de", "ru", "ja"]) {
+      await open(a, { lang });
+      for (const [width, height] of [[1240, 820], [900, 600]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await go("rescue");
+        await load();
+        await parts("und-parts", 1);
         for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}: ${x}`);
-        if (process.env.RIGWISE_SHOTS) for (const [name, sel] of [["drives", '[data-act="und-drives"]'], ["files", "#undflt"], ["moving", '[data-act="scan-moving"]']]) {
-          await js(`document.querySelector('#main ${sel}').scrollIntoView()`);
-          fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `undelete-${lang}-${width}-${name}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+        if (process.env.RIGWISE_SHOTS) {
+          await js(`document.querySelector('#main [data-act="img-load"]').scrollIntoView()`);
+          fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `images-${lang}-${width}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+        }
+      }
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  },
+
+  // U 盘版: put onto a stick from the settings; one that runs from a stick keeps to it
+  async stick(out) {
+    const a = structuredClone(FINE);
+    const stick = (letter, state, more = {}) => ({ letter, label: "", fs: "exFAT", size: 6e10, free: 5e10, state, version: state === "none" ? "" : "9.9.9", strange: [], block: "", ...more });
+    a.portable_sticks = [stick("E:", "none", { label: "TOOLS" }), stick("F:", "same"), stick("G:", "older", { version: "0.9.0" }), stick("H:", "newer", { version: "10.0.0" }), stick("I:", "changed"), stick("J:", "same", { strange: ["version.dll"] }), stick("K:", "none", { block: "SAMPLE BLOCK" })];
+    a.portable_make = stick("E:", "same", { label: "TOOLS" });
+    a.export_report = "E:\\RigWise\\Reports\\PC\\Sample report.txt";
+    const args = (cmd) => js(`__args.filter((x) => x[0] === "${cmd}").map((x) => x[1])`);
+    const text = (sel = "#main") => js(`document.querySelector("${sel}").innerText`);
+    const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const has = async (where, ...all) => { const p = await text(); for (const s of all) if (!p.includes(s)) out.push(`${where} doesn't say: ${s}`); };
+    const does = (sel, done) => js(`(async () => { document.querySelector(${JSON.stringify("#main ")} + ${JSON.stringify(sel)}).click(); await __until(() => ${done}); await new Promise((r) => setTimeout(r, 80)); })()`);
+    const look = () => does('[data-act="sticks"]', `__calls.includes("portable_sticks") && !document.querySelector("#main .spin")`);
+    await open(a);
+    await go("settings");
+    if ((await args("portable_sticks")).length) out.push("sticks are looked for before the user asked for it");
+    await look();
+    await has("the sticks", "E: TOOLS", "上面还没有机灵", "和这台电脑上的一样", "上面是 0.9.0", "比这台电脑上的 9.9.9 新", "可能被别的程序改过", "version.dll", "SAMPLE BLOCK");
+    same("written to", await js(`[...document.querySelectorAll('#main [data-act="stick-make"]')].map((x) => x.dataset.id).join("")`), "E:F:G:I:J:");
+    await does('[data-act="stick-make"][data-id="E:"]', `/放好了/.test(document.querySelector("#main").innerText)`);
+    same("made", await args("portable_make"), [{ letter: "E:", clean: false }]);
+    // programs RigWise didn't put there go only after a question that names them
+    const ask = () => js(`(async () => { document.querySelector('#main [data-act="stick-make"][data-id="J:"]').click(); await __until(() => document.querySelector(".modal")); await new Promise((r) => setTimeout(r, 80)); })()`);
+    await ask();
+    if (!(await text(".modal")).includes("version.dll")) out.push("the question doesn't name the program");
+    await js(`document.querySelector('.modal [data-m="cancel"]').click()`);
+    await sleep(100);
+    if ((await args("portable_make")).length !== 1) out.push("cancelled, but the stick is written to");
+    await ask();
+    await js(`document.querySelector('.modal [data-m="ok"]').click()`);
+    await js(`__until(() => __calls.filter((c) => c === "portable_make").length === 2)`);
+    same("cleaned", (await args("portable_make")).at(-1), { letter: "J:", clean: true });
+    for (const s of ["auto_update", "close_to_tray"]) if (!(await js(`!!document.querySelector('#main [data-setting="${s}"]')`))) out.push(`installed: the switch ${s} is missing`);
+
+    // on a stick: the looks come from there, reports go there, and what only an installed one does isn't offered
+    const b = { ...a, portable_info: { on: true, folder: "E:\\RigWise", read_only: false, strange: [] }, portable_looks: { theme: "dark", "nav-style": "simple", "home-warns": "3" } };
+    await open(b);
+    await js(`__until(() => document.documentElement.dataset.theme === "dark")`);
+    if ((await js(`document.documentElement.dataset.theme`)) !== "dark") out.push("on a stick: the theme that was chosen is gone");
+    if (await js(`localStorage.getItem("home-warns") === "3"`)) out.push("on a stick: something of another PC is taken over");
+    if (!(await js(`__until(() => document.querySelector("#side-foot").textContent.includes("U 盘版 9.9.9"))`))) out.push("on a stick: the version doesn't say so");
+    if (!(await js(`document.querySelector("#side-foot").textContent.includes("作者：kyzh99610")`))) out.push("on a stick: the window doesn't name its author");
+    await js(`document.querySelector('#side-foot [data-act="settings-at"]').click()`);
+    await sleep(200);
+    await has("on a stick", "作者：kyzh99610", "现在用的是 U 盘上的机灵", "E:\\RigWise", "下一台电脑也照着用");
+    for (const s of ["auto_update", "close_to_tray"]) if (await js(`!!document.querySelector('#main [data-setting="${s}"]')`)) out.push(`on a stick: the switch ${s} is there`);
+    if (await js(`!!document.querySelector('#main [data-act="sticks"], #main [data-act="stick-make"]')`)) out.push("on a stick: it offers to make another one");
+    await js(`document.querySelector('#main [data-act="theme"][data-id="light"]').click()`);
+    await js(`__until(() => __args.some((x) => x[0] === "portable_looks" && x[1].new))`);
+    if ((await args("portable_looks")).at(-1).new?.theme !== "light") out.push("on a stick: a new theme isn't kept");
+    if (process.env.RIGWISE_SHOTS) { await js(`document.querySelector("#set-stick").scrollIntoView()`); fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, "stick-on.png"), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64")); }
+    await js(`__until(() => __calls.includes("scan_drivers"))`);
+    await js(`(async () => { document.querySelector('#main [data-act="nav-style"][data-id="full"]').click(); await new Promise((r) => setTimeout(r, 100)); })()`);
+    await go("hardware");
+    await has("on a stick, hardware", "导出配置报告到 U 盘");
+    await does('[data-act="hw-export"]', `/已保存到 U 盘：Sample report.txt/.test(document.body.innerText)`);
+    if (!(await text("body")).includes("已保存到 U 盘：Sample report.txt")) out.push("on a stick: the report's place is wrong");
+    await open({ ...b, portable_looks: {}, portable_info: { ...b.portable_info, read_only: true, strange: ["version.dll"] } });
+    if (!/version\.dll/.test(await text("#banners"))) out.push("on a stick: a program beside it isn't mentioned");
+    await go("settings");
+    await has("a stick with write protection", "写不进去");
+    await go("hardware");
+    await has("a stick with write protection", "导出配置报告到桌面");
+
+    for (const lang of ["zh-CN", "de", "ru", "ja", "fr"]) for (const on of [false, true]) {
+      await open(on ? { ...b, portable_looks: {} } : a, { lang });
+      // its author's name takes a line more below the sidebar
+      if (on) for (const [width, height] of [[1280, 672], [1240, 740], [1240, 820]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        const by = await js(`(() => { const l = document.querySelector("#nav .nav-list"), v = document.querySelector(".side-ver").getBoundingClientRect(), n = document.querySelector(".side-by"); return { over: l.scrollHeight - l.clientHeight, bottom: Math.round(v.bottom), name: n.offsetHeight > 0 && n.scrollWidth <= document.querySelector("#side").clientWidth }; })()`);
+        if (by.over > 0 || by.bottom > height || !by.name) out.push(`${lang}@${width}x${height}, on a stick, the sidebar: ${JSON.stringify(by)}`);
+        if (process.env.RIGWISE_SHOTS && height === 820) fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `stick-on-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      }
+      for (const [width, height] of [[1240, 820], [900, 600]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await go("settings");
+        if (!on) await look();
+        for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}${on ? ", on a stick" : ""}: ${x}`);
+        if (process.env.RIGWISE_SHOTS && !on) {
+          await js(`document.querySelector("#set-stick").scrollIntoView()`);
+          fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `stick-${lang}-${width}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
         }
       }
     }
@@ -2004,7 +2202,7 @@ const CASES = {
     say("a version that still waits", !row.on && row.last && row.act === "2.0" && row.text.includes("约 30 小时后可以装"), row);
 
     // 设置 is in sight however low the window is
-    for (const [width, height] of [[900, 600], [1280, 672], [1240, 740], [1240, 790]]) {
+    for (const [width, height] of [[900, 600], [1280, 672], [1240, 740], [1240, 775], [1240, 790], [1240, 835]]) {
       await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       const pinned = await js(`(() => { const r = document.querySelector('#nav [data-page="settings"]').getBoundingClientRect(), l = document.querySelector("#nav .nav-list"); return { top: r.top, bottom: r.bottom, over: l.scrollHeight - l.clientHeight }; })()`);
       say(`the sidebar doesn't fit at ${width} x ${height}`, pinned.top > 0 && pinned.bottom <= height && pinned.over <= 0, pinned);
@@ -2402,11 +2600,11 @@ const CASES = {
       if (!(await text()).includes("系统还原点")) out.push("disk space: the restore points have no name of their own");
     }
 
-    // the disks page is long: a row with its headings; the updates page has no buttons for an empty list
+    // the settings page is long: a row with its headings; the updates page has no buttons for an empty list
     await open(FINE);
-    await go("disks");
+    await go("settings");
     const jumps = await js(`[...document.querySelectorAll("#main .jumps button")].map((x) => x.innerText.trim())`);
-    if (jumps.length !== 4 || !jumps.includes("找回误删的文件")) out.push(`disks: the row at the top has ${JSON.stringify(jumps)}`);
+    if (jumps.length < 6 || !jumps.includes("U 盘版")) out.push(`settings: the row at the top has ${JSON.stringify(jumps)}`);
     await go("apps");
     if (await js(`!!document.querySelector('#main [data-act="update-apps"], #main [data-selall="apps"]')`)) out.push("software updates: 全选 and 更新选中的 with nothing to update");
     for (const x of await js(LOOK)) out.push(x);

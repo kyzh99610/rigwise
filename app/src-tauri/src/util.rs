@@ -24,9 +24,14 @@ pub fn local_base() -> PathBuf {
     std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())
 }
 
-/// %LOCALAPPDATA%\RigWise — everything the app writes lives here.
+/// Who made RigWise and where the genuine one comes from: named in every report and on every stick, because copies
+/// of it are sold (CLAUDE.md, "Keep in every build").
+pub const AUTHOR: &str = "kyzh99610";
+pub const HOME: &str = "github.com/kyzh99610/rigwise";
+
+/// %LOCALAPPDATA%\RigWise — everything the app writes lives here; on a USB stick this PC's folder on it.
 pub fn data_dir() -> PathBuf {
-    let d = local_base().join("RigWise");
+    let d = crate::portable::data_dir().unwrap_or_else(|| local_base().join("RigWise"));
     let _ = fs::create_dir_all(&d);
     d
 }
@@ -35,6 +40,9 @@ pub fn data_dir() -> PathBuf {
 /// crash-guard markers from the old data folder. The old folder is left as it is (the old app's
 /// uninstaller may still need it); nothing already in the new folder is overwritten.
 pub fn migrate_old_data() {
+    if crate::portable::on() {
+        return;
+    }
     let old = local_base().join(OLD_NAME);
     let new = data_dir();
     let mark = new.join("migrated-from-old-name.txt");

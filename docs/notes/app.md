@@ -1,6 +1,6 @@
 # The app itself: start, updates, installer, restarts, crashes
 
-Files: `lib.rs`, `elevation.rs`, `instance.rs`, `updater.rs`, `util.rs`, `system.rs`, `settings.rs`, `crashlog.rs`, `crashfiles.rs`, `nsis/hooks.nsh`.
+Files: `lib.rs`, `elevation.rs`, `instance.rs`, `updater.rs`, `util.rs`, `system.rs`, `settings.rs`, `crashlog.rs`, `crashfiles.rs`, `portable.rs`, `nsis/hooks.nsh`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -220,3 +220,26 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - When the window can't be made (WebView2 missing or damaged), Tauri panics on the main thread inside `App::run`; RigWise then shows a message box with the cause and the way out (`cannot_start`). Before, it just went away. The setup's helper (`--install-pawnio`) has no window and shows no box: a silent setup would wait for the click.
   Tried with a WebView2 folder that is a file (13900KS, 2026-12-23): the log line and the text are right. WebView2 shows a dialog of its own there, also when RigWise's window is hidden, so don't repeat that on a PC somebody is using.
 - Not checked: a PC that really has no WebView2.
+
+## U 盘版: running from a USB stick (portable.rs, since 2026-12-31)
+
+- 设置 → U 盘版 writes the running RigWise onto a stick, into the folder `RigWise`; on another PC it is opened there by a double click, without installing (the maintainer's wish: one tool to check other people's PCs with).
+- RigWise is “on a stick” when `RigWise-USB.txt` lies beside the exe, or when the exe lies on a removable drive and isn't the installed one.
+- Settings, logs and reports go onto the stick, one folder per PC (`Data\<name>-<6 digits>`, `Reports\…`); the digits come from a hash of the PC's MachineGuid and tell two PCs of one name apart.
+  A PC seen for the first time gets the stick's settings, without what was hidden on another PC; theme, zoom and the like come from `Data\window.json`.
+- Low-level reading, the tray, background downloads and the shared memory start switched off there: on somebody else's PC nothing goes on by itself.
+- What stays on the PC: the backups that undo a change (`%ProgramData%\RigWise`), and what Windows notes about every program that ran.
+  WebView2's files lie in `%TEMP%\RigWise-USB-<pid>` and go when the window closes; after a crash or a pulled stick the next start from a stick takes them away.
+  Caches and downloads in `%ProgramData%\RigWise` go too, but only on a PC without an installed RigWise (`PASSING`).
+- A stick that can't be written to still works: settings live in the temp folder and reports go to the desktop, and the settings page says so.
+- A stick has no permissions, so any program on a PC it was in can change it, and UAC then starts what lies there.
+  Against that: the copy is read back and compared after writing; 设置 → U 盘版 on the installed RigWise compares it again (“可能被别的程序改过”); programs that lie beside it are named and removed only after a question; and the exe is linked with `/DEPENDENTLOADFLAG:0x800`, so its libraries come from System32 (`build.rs`).
+  `/SWAPRUN:CD` makes Windows read the exe into memory first, so pulling the stick doesn't take the program's code away.
+- It doesn't update itself: the installed one is updated, then the stick is written anew.
+- The stick names its author as well (the maintainer, 2026-12-31): `RigWise-USB.txt`, the line below the sidebar, 设置 → U 盘版, and as everywhere the report, 关于和更新 and the exe's properties.
+- Without WebView2 the window can't open; from a stick RigWise then offers to write the text report instead (`without_window`, not tried on such a PC).
+- It needs a running Windows.
+  Windows' recovery environment (WinRE) has neither WebView2 nor `pdh.dll`, `msi.dll` and `comctl32.dll`, which RigWise.exe is linked to, so it can't start there (seen on the 13900KS, 2026-12-31).
+  For a PC that doesn't start, its drive goes into another PC and is read on the page 数据恢复; a boot stick would need a separate small program.
+- Tried on the 13900KS (2026-12-31) from a folder with the marker file, elevated, window hidden: settings, looks, log and report landed in the folder, the theme was there again at the next start, a window that was killed left its temp folder and the next start removed it, closing the window ended the process within 1 s and removed the temp folder, and neither the installed RigWise's settings nor its data folder changed.
+  Never tried: a real stick, another PC, UAC from a stick, a stick pulled out while it runs.

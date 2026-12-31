@@ -1,6 +1,7 @@
 //! What NTFS still knows about deleted files (undelete.rs): their records in the file table (MFT) stay until
-//! another file gets them. Layout: "NTFS documentation" of the Linux-NTFS project, Microsoft's
-//! NTFS_FILE_RECORD_HEADER and ATTRIBUTE_RECORD_HEADER.
+//! another file gets them, and those of a volume that was formatted lie about in the free space (`Collect`).
+//! Layout: "NTFS documentation" of the Linux-NTFS project, Microsoft's NTFS_FILE_RECORD_HEADER and
+//! ATTRIBUTE_RECORD_HEADER.
 
 use std::collections::HashMap;
 
@@ -13,6 +14,8 @@ pub struct Geometry {
     pub cluster: u64,
     record: u64,
     mft: u64,
+    /// where the copy of the table's first records lies
+    mirror: Option<u64>,
     /// the size of the volume
     room: u64,
 }
@@ -34,7 +37,7 @@ pub fn geometry(src: &dyn Source) -> Option<Geometry> {
         n => n as u64 * cluster,
     };
     let sane = sector.is_power_of_two() && cluster.is_power_of_two() && (512..=2 << 20).contains(&cluster) && record.is_power_of_two() && (512..=65536).contains(&record);
-    sane.then_some(Geometry { cluster, record, mft: u64_at(&b, 0x30)?.checked_mul(cluster)?, room: src.size() })
+    sane.then_some(Geometry { cluster, record, mft: u64_at(&b, 0x30)?.checked_mul(cluster)?, mirror: u64_at(&b, 0x38)?.checked_mul(cluster), room: src.size() })
 }
 
 /// Puts back the last two bytes of every 512, which NTFS swaps for a check number. False: a torn or foreign record.
@@ -194,8 +197,13 @@ impl Table<'_> {
 /// Finds the file table. In a long used volume it lies in many pieces, and the list of them is itself spread
 /// over several records.
 fn table(src: &dyn Source, g: Geometry) -> Option<Table<'_>> {
+    let mirror = g.mirror;
     let mut t = Table { src, pieces: vec![(Some(g.mft), 16 * g.record)], g };
-    let first = t.read(0)?;
+    // a copy of the first four records lies elsewhere on the volume
+    let first = t.read(0).or_else(|| {
+        t.pieces = vec![(Some(mirror?), 4 * t.g.record)];
+        t.read(0)
+    })?;
     let all = attributes(&first);
     let mut parts = vec![all.iter().find(|a| a.kind == DATA && !a.named)?.outside(&t.g)?];
     t.pieces = parts[0].1.clone();
@@ -263,17 +271,160 @@ pub fn bits(src: &dyn Source) -> Option<Bits> {
     Some(Bits { bits: read_all(src, &pieces, size)?, base: 0, cluster: t.g.cluster })
 }
 
-/// Every deleted file whose record is still there. `step(done, all)` answers false to stop.
-pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Option<Vec<Lost>> {
-    let t = table(src, geometry(src)?)?;
-    let cluster = t.g.cluster;
-    let rec = t.g.record as usize;
-    let mut folders: HashMap<u64, Folder> = HashMap::new();
-    let mut bin: HashMap<(u64, String), (String, i64)> = HashMap::new();
-    let mut files: Vec<(u64, Lost)> = vec![];
+/// Goes through records one after the other, and at the end gives the files with their folders.
+pub struct Collect {
+    g: Geometry,
+    /// files that are still there as well: for a volume Windows doesn't open any more
+    living: bool,
+    /// records of a volume that was formatted: whatever was there then is gone now
+    old: bool,
+    folders: HashMap<u64, Folder>,
+    bin: HashMap<(u64, String), (String, i64)>,
+    files: Vec<(u64, Lost)>,
     // the content of a file in many pieces goes on in other records, which name the first one
-    let mut more: HashMap<u64, Vec<(u64, Vec<Run>)>> = HashMap::new();
-    let mut long: Vec<(usize, u64)> = vec![];
+    more: HashMap<u64, Vec<(u64, Vec<Run>)>>,
+    long: Vec<(usize, u64)>,
+}
+
+/// Compressed by NTFS: how many bytes are packed together, 0 = the file isn't.
+fn unit_of(a: &Attr, g: &Geometry) -> u64 {
+    let per = if a.flags & 1 != 0 { u16_at(a.b, 34).unwrap_or(0) } else { 0 };
+    if (1..=8).contains(&per) { g.cluster << per } else { 0 }
+}
+
+impl Collect {
+    fn new(g: Geometry, living: bool, old: bool) -> Self {
+        Collect { g, living, old, folders: HashMap::new(), bin: HashMap::new(), files: vec![], more: HashMap::new(), long: vec![] }
+    }
+
+    /// For the records of a volume that is gone: they lie about in the free space, and each knows its number.
+    pub fn after_a_format(cluster: u64, room: u64) -> Self {
+        Collect::new(Geometry { cluster, record: 1024, mft: 0, mirror: None, room }, false, true)
+    }
+
+    /// A piece of free space: takes a record that lies there. True: it was one.
+    pub fn old_record(&mut self, b: &[u8]) -> bool {
+        if !b.starts_with(b"FILE") || b.len() < 1024 {
+            return false;
+        }
+        let mut r = b[..1024].to_vec();
+        // Windows writes a record's own number into it since XP; without it the folders can't be told
+        if !fixup(&mut r) || u16_at(&r, 4).is_none_or(|n| n < 0x30) {
+            return false;
+        }
+        let me = u32_at(&r, 44).unwrap_or(0) as u64;
+        if me == 0 {
+            self.learn(&r);
+        }
+        self.add(me, &r);
+        true
+    }
+
+    /// The table's own record tells how large the clusters were.
+    fn learn(&mut self, r: &[u8]) {
+        let all = attributes(r);
+        let Some(a) = all.iter().find(|a| a.kind == DATA && !a.named) else { return };
+        let (Some(last), Some(room)) = (u64_at(a.b, 24), u64_at(a.b, 40)) else { return };
+        let cluster = room / last.saturating_add(1).max(1);
+        if cluster.is_power_of_two() && (512..=2 << 20).contains(&cluster) {
+            self.g.cluster = cluster;
+        }
+    }
+
+    fn add(&mut self, me: u64, r: &[u8]) {
+        let (Some(seq), Some(flags), Some(base)) = (u16_at(r, 16), u16_at(r, 22), u64_at(r, 32)) else { return };
+        let base = base & NUMBER;
+        let there = flags & 1 != 0;
+        let alive = there && !self.old;
+        let all = attributes(r);
+        if base != 0 {
+            if !alive || self.living {
+                self.more.entry(base).or_default().extend(all.iter().filter(|a| a.kind == DATA && !a.named).filter_map(|a| a.outside(&self.g)).map(|p| (p.0, p.1)));
+            }
+            return;
+        }
+        let Some(name) = name_of(&all) else { return };
+        if flags & 2 != 0 {
+            self.folders.insert(me, Folder { parent: name.parent, seq, alive: there, name: name.text });
+            return;
+        }
+        // the file system's own files: the table, its log, the list of used places
+        if me < 24 && name.text.starts_with('$') {
+            return;
+        }
+        let data = all.iter().find(|a| a.kind == DATA && !a.named);
+        if let Some(rest) = name.text.strip_prefix("$I")
+            && let Some(x) = data.and_then(|d| d.resident()).and_then(thrown_away)
+        {
+            self.bin.insert((name.parent & NUMBER, rest.to_uppercase()), x);
+            return;
+        }
+        // a reparse point: the content was in the cloud, or packed in another stream, or it is a link
+        if alive && !self.living || all.iter().any(|a| a.kind == 0xC0) {
+            return;
+        }
+        let when = all.iter().find(|a| a.kind == 0x10).and_then(|a| a.resident()).and_then(|b| filetime(u64_at(b, 8)?));
+        let mut lost = Lost { name: name.text, when, place: name.parent, alive, ..Default::default() };
+        match data {
+            Some(d) if d.flags & 0x4000 != 0 => lost.locked = true,
+            Some(d) => {
+                if let Some(b) = d.resident() {
+                    (lost.size, lost.written, lost.body) = (b.len() as u64, b.len() as u64, Body::Inline(b.to_vec()));
+                } else if let Some((0, pieces, size, written)) = d.outside(&self.g) {
+                    (lost.size, lost.written, lost.body) = (size, written, Body::Runs(pieces));
+                    lost.unit = unit_of(d, &self.g);
+                } else {
+                    return;
+                }
+            }
+            None => {}
+        }
+        if all.iter().any(|a| a.kind == 0x20) {
+            self.long.push((self.files.len(), me));
+        } else if data.is_none() || lost.size == 0 && !lost.locked {
+            return;
+        }
+        self.files.push((me, lost));
+    }
+
+    pub fn finish(mut self) -> Vec<Lost> {
+        for (i, me) in std::mem::take(&mut self.long) {
+            let mut parts = self.more.remove(&me).unwrap_or_default();
+            parts.sort_by_key(|p| p.0);
+            if let Body::Runs(have) = &mut self.files[i].1.body {
+                for (start, pieces) in parts {
+                    // a gap: a record in between belongs to another file by now
+                    let known = have.iter().map(|p| p.1).sum::<u64>();
+                    if known == start * self.g.cluster && known <= MOST {
+                        have.extend(pieces);
+                    }
+                }
+            }
+        }
+        let mut out = vec![];
+        for (_, mut f) in self.files {
+            let known: u64 = match &f.body {
+                Body::Runs(p) => p.iter().map(|p| p.1).sum(),
+                Body::Inline(b) => b.len() as u64,
+            };
+            if !f.locked && (f.size == 0 || known == 0) {
+                continue;
+            }
+            f.cut = !f.locked && known < f.size;
+            let place = std::mem::take(&mut f.place);
+            resolve(&mut f, place, &self.folders, &self.bin);
+            out.push(f);
+        }
+        out
+    }
+}
+
+/// Every deleted file whose record is still there, and with `living` those that aren't deleted too.
+/// `step(done, all)` answers false to stop.
+pub fn files(src: &dyn Source, living: bool, step: &mut dyn FnMut(u64, u64) -> bool) -> Option<Vec<Lost>> {
+    let t = table(src, geometry(src)?)?;
+    let rec = t.g.record as usize;
+    let mut found = Collect::new(t.g, living, false);
     let all: u64 = t.pieces.iter().map(|p| p.1).sum();
     let (mut done, mut number) = (0u64, 0u64);
     let mut buf = vec![0u8; 1 << 20];
@@ -288,56 +439,9 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
             let read = at.is_some_and(|a| read_most(src, a + off, &mut buf[..n], 4096) < n as u64);
             for r in buf[..n].chunks_exact_mut(rec) {
                 number += 1;
-                if !read || !fixup(r) {
-                    continue;
+                if read && fixup(r) {
+                    found.add(number - 1, r);
                 }
-                let me = number - 1;
-                let (seq, flags, base) = (u16_at(r, 16)?, u16_at(r, 22)?, u64_at(r, 32)? & NUMBER);
-                let alive = flags & 1 != 0;
-                let all = attributes(r);
-                if base != 0 {
-                    if !alive {
-                        more.entry(base).or_default().extend(all.iter().filter(|a| a.kind == DATA && !a.named).filter_map(|a| a.outside(&t.g)).map(|p| (p.0, p.1)));
-                    }
-                    continue;
-                }
-                let Some(name) = name_of(&all) else { continue };
-                if flags & 2 != 0 {
-                    folders.insert(me, Folder { parent: name.parent, seq, alive, name: name.text });
-                    continue;
-                }
-                let data = all.iter().find(|a| a.kind == DATA && !a.named);
-                if let Some(rest) = name.text.strip_prefix("$I")
-                    && let Some(x) = data.and_then(|d| d.resident()).and_then(thrown_away)
-                {
-                    bin.insert((name.parent & NUMBER, rest.to_uppercase()), x);
-                    continue;
-                }
-                // a reparse point: the content was in the cloud, or packed in another stream, or it is a link
-                if alive || all.iter().any(|a| a.kind == 0xC0) {
-                    continue;
-                }
-                let when = all.iter().find(|a| a.kind == 0x10).and_then(|a| a.resident()).and_then(|b| filetime(u64_at(b, 8)?));
-                let mut lost = Lost { name: name.text, when, place: name.parent, ..Default::default() };
-                match data {
-                    Some(d) if d.flags & 0x4001 != 0 => lost.packed = true,
-                    Some(d) => {
-                        if let Some(b) = d.resident() {
-                            (lost.size, lost.written, lost.body) = (b.len() as u64, b.len() as u64, Body::Inline(b.to_vec()));
-                        } else if let Some((0, pieces, size, written)) = d.outside(&t.g) {
-                            (lost.size, lost.written, lost.body) = (size, written, Body::Runs(pieces));
-                        } else {
-                            continue;
-                        }
-                    }
-                    None => {}
-                }
-                if all.iter().any(|a| a.kind == 0x20) {
-                    long.push((files.len(), me));
-                } else if data.is_none() || lost.size == 0 && !lost.packed {
-                    continue;
-                }
-                files.push((me, lost));
             }
             off += n as u64;
             done += n as u64;
@@ -346,33 +450,109 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
             }
         }
     }
-    for (i, me) in long {
-        let mut parts = more.remove(&me).unwrap_or_default();
-        parts.sort_by_key(|p| p.0);
-        if let Body::Runs(have) = &mut files[i].1.body {
-            for (start, pieces) in parts {
-                // a gap: a record in between belongs to another file by now
-                let known = have.iter().map(|p| p.1).sum::<u64>();
-                if known == start * cluster && known <= MOST {
-                    have.extend(pieces);
+    Some(found.finish())
+}
+
+/// The volume's name; None when its file table can't be read.
+pub fn label(src: &dyn Source) -> Option<String> {
+    let t = table(src, geometry(src)?)?;
+    let Some(r) = t.read(3) else { return Some(String::new()) };
+    Some(attributes(&r).iter().find(|a| a.kind == 0x60).and_then(|a| a.resident()).map(utf16).unwrap_or_default())
+}
+
+/// A volume whose boot sector and the copy are gone. `at`: where the first record of its file table lies on the
+/// disk. The answer is how far behind the volume's start that is, how long the volume is at most, and a boot
+/// sector that says so.
+pub fn boot_of_table(src: &dyn Source, at: u64) -> Option<(u64, u64, [u8; 512])> {
+    let mut head = [0u8; 1024];
+    src.read(at, &mut head).ok()?;
+    let size = u32_at(&head, 28).filter(|n| matches!(n, 1024 | 4096))? as usize;
+    let record = |n: u64| {
+        let mut r = vec![0u8; size];
+        src.read(at + n * size as u64, &mut r).ok()?;
+        fixup(&mut r).then_some(r)
+    };
+    let called = |r: &[u8]| name_of(&attributes(r)).map(|n| n.text);
+    let first = record(0)?;
+    // the copy of the first four records elsewhere on the volume has no top folder behind them
+    if called(&first)? != "$MFT" || called(&record(ROOT)?)? != "." {
+        return None;
+    }
+    let all = attributes(&first);
+    let data = all.iter().find(|a| a.kind == DATA && !a.named)?;
+    let cluster = u64_at(data.b, 40)? / u64_at(data.b, 24)?.checked_add(1)?;
+    if !cluster.is_power_of_two() || !(512..=2 << 20).contains(&cluster) {
+        return None;
+    }
+    // counted in clusters, wherever they may lead
+    let place = runs(data.b.get(u16_at(data.b, 32)? as usize..)?, 1, 1 << 40)?.first()?.0?;
+    let mut b = [0u8; 512];
+    b[..11].copy_from_slice(b"\xEB\x52\x90NTFS    ");
+    b[11..13].copy_from_slice(&512u16.to_le_bytes());
+    let per = cluster / 512;
+    b[13] = if per <= 128 { per as u8 } else { (256 - per.trailing_zeros()) as u8 };
+    b[0x30..0x38].copy_from_slice(&place.to_le_bytes());
+    b[0x38..0x40].copy_from_slice(&place.to_le_bytes());
+    b[0x40] = (size.trailing_zeros() as u8).wrapping_neg();
+    // one bit for each cluster
+    let marks = record(6).and_then(|r| u64_at(attributes(&r).iter().find(|a| a.kind == DATA && !a.named)?.b, 48));
+    let long = marks.and_then(|n| n.checked_mul(8)?.checked_mul(cluster)?.checked_add(4096)).filter(|n| *n > 1 << 15).unwrap_or(u64::MAX);
+    Some((place.checked_mul(cluster)?, long, b))
+}
+
+/// Unpacks what NTFS compressed (LZNT1, [MS-XCA] 2.5): chunks of 4096 bytes, each with its length before it.
+/// None: that is no packed data.
+pub fn unpack(mut b: &[u8], most: usize) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = vec![];
+    while out.len() < most {
+        let head = match u16_at(b, 0) {
+            Some(0) | None => break,
+            Some(h) => h,
+        };
+        let len = (head & 0xFFF) as usize + 1;
+        if head >> 12 & 7 != 3 {
+            return None;
+        }
+        let chunk = b.get(2..2 + len)?;
+        b = &b[2 + len..];
+        let start = out.len();
+        if head & 0x8000 == 0 {
+            out.extend(chunk);
+            continue;
+        }
+        let mut i = 0;
+        while i < chunk.len() {
+            let marks = chunk[i];
+            i += 1;
+            for bit in 0..8 {
+                if i >= chunk.len() {
+                    break;
+                }
+                if marks >> bit & 1 == 0 {
+                    out.push(chunk[i]);
+                    i += 1;
+                    continue;
+                }
+                let pair = u16_at(chunk, i)? as usize;
+                i += 2;
+                // the further into the chunk, the more bits say how far back, and the fewer how much
+                let have = out.len() - start;
+                let back = (0..12).find(|n| 16usize << n >= have.max(1))? + 4;
+                let (off, many) = ((pair >> (16 - back)) + 1, (pair & ((1 << (16 - back)) - 1)) + 3);
+                if off > have || have + many > 4096 {
+                    return None;
+                }
+                for _ in 0..many {
+                    out.push(out[out.len() - off]);
                 }
             }
         }
-    }
-    let mut out = vec![];
-    for (_, mut f) in files {
-        let known: u64 = match &f.body {
-            Body::Runs(p) => p.iter().map(|p| p.1).sum(),
-            Body::Inline(b) => b.len() as u64,
-        };
-        if !f.packed && (f.size == 0 || known == 0) {
-            continue;
+        // a chunk that isn't the last one always stands for 4096 bytes
+        if out.len() - start < 4096 && u16_at(b, 0).is_some_and(|h| h != 0) && out.len() < most {
+            out.resize(start + 4096, 0);
         }
-        f.cut = !f.packed && known < f.size;
-        let place = std::mem::take(&mut f.place);
-        resolve(&mut f, place, &folders, &bin);
-        out.push(f);
     }
+    out.truncate(most);
     Some(out)
 }
 
@@ -437,6 +617,7 @@ pub mod tests {
         let mut r = vec![0u8; 0x38];
         r[..4].copy_from_slice(b"FILE");
         (r[4], r[6], r[0x30]) = (0x30, 3, 7); // the check number is 7, the bytes it stands for are 0
+        r[28..32].copy_from_slice(&1024u32.to_le_bytes());
         r[16..18].copy_from_slice(&seq.to_le_bytes());
         r[20] = 0x38;
         r[22..24].copy_from_slice(&flags.to_le_bytes());
@@ -461,7 +642,8 @@ pub mod tests {
 
     /// `first`: the number of its first cluster within the file
     fn outside(first: u64, size: u64, runs: &[u8]) -> Vec<u8> {
-        let head = [first, 0, 64, size, size, size].map(|n: u64| n.to_le_bytes()).concat();
+        let room = size.next_multiple_of(C as u64);
+        let head = [first, (first + room / C as u64).saturating_sub(1), 64, room, size, size].map(|n: u64| n.to_le_bytes()).concat();
         attr(DATA, true, &head, runs)
     }
 
@@ -478,7 +660,8 @@ pub mod tests {
         let mut d = vec![0u8; 64 * C];
         d[..13].copy_from_slice(b"\xEB\x52\x90NTFS    \0\x02");
         (d[13], d[0x30], d[0x40]) = (2, 4, (-10i8) as u8);
-        let mut put = |n: usize, r: Vec<u8>| {
+        let mut put = |n: usize, mut r: Vec<u8>| {
+            r[44] = n as u8;
             let at = if n < 16 { 4 + n } else { 24 + n - 16 };
             d[at * C..][..C].copy_from_slice(&r);
         };
@@ -509,7 +692,7 @@ pub mod tests {
     #[test]
     fn a_whole_volume() {
         let d = volume();
-        let got = deleted(&d, &mut |_, _| true).unwrap();
+        let got = files(&d, false, &mut |_, _| true).unwrap();
         let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.folder.as_str(), f.size, f.cut, f.body.clone())).collect();
         let at = |c: usize, n: usize| (Some((c * C) as u64), (n * C) as u64);
         assert_eq!(
@@ -524,6 +707,33 @@ pub mod tests {
         );
         let used = bits(&d).unwrap();
         assert_eq!([19, 20, 27, 30, 40].map(|c| used.free((c * C) as u64)), [false, true, false, false, true]);
+    }
+
+    #[test]
+    fn records_of_a_volume_that_was_formatted() {
+        let d = volume();
+        let mut c = Collect::after_a_format(4096, d.len() as u64);
+        // the first record tells the size of the clusters, whatever was taken before
+        let n = d.chunks_exact(C).filter(|r| c.old_record(r)).count();
+        let got = c.finish();
+        let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.folder.as_str(), f.size)).collect();
+        assert_eq!(n, 13);
+        assert_eq!(see.iter().filter(|f| ["sea.jpg", "alive.txt", "NOTE.TXT"].contains(&f.0)).collect::<Vec<_>>(), [&("sea.jpg", "Trip", 2500), &("NOTE.TXT", "", 5), &("alive.txt", "", 5)]);
+        assert!(got.iter().all(|f| !f.alive));
+    }
+
+    #[test]
+    fn packed_content() {
+        // "abcdefgh" and then 24 more bytes from 8 back, as Windows writes it: a chunk with one pair
+        let chunk = [&[0u8][..], b"abcdefgh", &[1], &((7u16) << 12 | 21).to_le_bytes()].concat();
+        let b = [&(0xB000u16 | (chunk.len() as u16 - 1)).to_le_bytes()[..], &chunk, &[0, 0]].concat();
+        assert_eq!(unpack(&b, 4096).unwrap(), b"abcdefgh".repeat(4));
+        assert_eq!(unpack(&b, 20).unwrap(), &b"abcdefgh".repeat(4)[..20]);
+        // a chunk that is stored as it is
+        let b = [&(0x3000u16 | 4095).to_le_bytes()[..], &[7; 4096], &[0, 0]].concat();
+        assert_eq!(unpack(&b, 65536), Some(vec![7; 4096]));
+        assert_eq!(unpack(&[1, 0xB0, 1, 0, 0], 4096), None, "leads to before the start");
+        assert_eq!(unpack(&[9, 9, 9], 4096), None);
     }
 
     #[test]

@@ -8,7 +8,8 @@
 //! - Names of files stay in memory: the log gets numbers only.
 //!
 //! undel_ntfs.rs and undel_fat.rs read what the file system remembers, undel_raw.rs looks for photos, videos and
-//! documents by what is in them.
+//! documents by what is in them, undel_parts.rs finds volumes that Windows doesn't open any more, and imaging.rs
+//! copies a failing drive, so that the search reads the copy.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -20,9 +21,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 
 use crate::progress::Reporter;
 use crate::util::{self, fmt_size, log};
+use crate::undel_parts::{self, Boot, Window};
 use crate::{undel_fat, undel_ntfs, undel_raw};
 
 const TASK_ITEM: &str = "undelete";
@@ -43,6 +46,13 @@ pub trait Source {
 /// Reads around the places that can't be read, down to pieces of `least` bytes; those stay zeros. The answer is
 /// how many bytes that were.
 pub fn read_most(src: &dyn Source, at: u64, buf: &mut [u8], least: usize) -> u64 {
+    // behind the end there is nothing that could be lost: an old list may name places a smaller volume no longer has
+    let room = src.size().saturating_sub(at).min(buf.len() as u64) as usize;
+    let (buf, beyond) = buf.split_at_mut(room);
+    beyond.fill(0);
+    if room == 0 {
+        return 0;
+    }
     if src.read(at, buf).is_ok() {
         return 0;
     }
@@ -88,8 +98,8 @@ impl Source for Vec<u8> {
     }
 }
 
-/// A volume opened for reading. Windows reads whole sectors only.
-struct Volume {
+/// A volume, a disk or an image of one, opened for reading. Windows reads whole sectors only.
+pub struct Volume {
     file: File,
     size: u64,
 }
@@ -97,9 +107,16 @@ struct Volume {
 const SECTOR: u64 = 4096;
 
 impl Volume {
-    fn open(id: &str) -> std::io::Result<Volume> {
+    pub fn open(id: &str) -> std::io::Result<Volume> {
         const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
+        const FSCTL_ALLOW_EXTENDED_DASD_IO: u32 = 0x0009_0083;
         let file = crate::wipe::open(id.trim_end_matches('\\'), false)?;
+        if !id.starts_with(r"\\") {
+            let size = file.metadata()?.len();
+            return Ok(Volume { file, size });
+        }
+        // NTFS keeps the copy of its boot sector behind the end of what a volume lets others read
+        let _ = crate::wipe::control(&file, FSCTL_ALLOW_EXTENDED_DASD_IO, &[], 0);
         let b = crate::wipe::control(&file, IOCTL_DISK_GET_LENGTH_INFO, &[], 8)?;
         Ok(Volume { size: u64_at(&b, 0).unwrap_or(0), file })
     }
@@ -204,10 +221,16 @@ pub struct Lost {
     pub body: Body,
     /// it went through the recycle bin
     pub binned: bool,
-    /// compressed or encrypted by NTFS
-    pub packed: bool,
+    /// encrypted by NTFS
+    pub locked: bool,
+    /// compressed by NTFS: so many bytes together, 0 = it isn't
+    pub unit: u64,
+    /// not deleted: a file of a volume that Windows doesn't open any more
+    pub alive: bool,
     /// the list of its pieces has an end missing
     pub cut: bool,
+    /// only its beginning is known: that the rest lies behind it is an assumption
+    pub guessed: bool,
     /// found by its content, or `held`
     pub nameless: bool,
     /// NTFS: another program had it open when it was deleted, so Windows took its name and folder away first
@@ -274,10 +297,13 @@ fn begins_right(name: &str, b: &[u8]) -> Option<bool> {
         "7z" => any(&[b"7z\xBC\xAF\x27\x1C"]),
         "rar" => any(&[b"Rar!"]),
         "flac" => any(&[b"fLaC", b"ID3"]),
-        "ogg" => any(&[b"OggS"]),
+        "ogg" | "opus" | "ogv" => any(&[b"OggS"]),
         "exe" | "dll" => any(&[b"MZ"]),
-        "psd" => any(&[b"8BPS"]),
-        "nef" | "arw" | "dng" | "cr2" | "tif" | "tiff" => any(&[b"II*\0", b"MM\0*"]),
+        "psd" | "psb" => any(&[b"8BPS"]),
+        "bmp" => any(&[b"BM"]),
+        "wmv" | "wma" => any(&[&[0x30, 0x26, 0xB2, 0x75]]),
+        "pst" | "ost" => any(&[b"!BDN"]),
+        "nef" | "arw" | "dng" | "cr2" | "pef" | "tif" | "tiff" => any(&[b"II*\0", b"MM\0*"]),
         _ => None,
     }
 }
@@ -298,12 +324,12 @@ fn taken(f: &Lost, used: &Bits) -> (u64, u64) {
 
 /// First look, without reading any content. True: the content decides.
 fn judge(f: &mut Lost, used: &Bits) -> bool {
-    if f.packed {
+    if f.locked {
         f.state = State::Gone;
         return false;
     }
-    if matches!(f.body, Body::Inline(_)) {
-        f.state = State::Good;
+    if f.alive || matches!(f.body, Body::Inline(_)) {
+        f.state = if f.cut { State::Part } else { State::Good };
         return false;
     }
     let (gone, all) = taken(f, used);
@@ -319,6 +345,14 @@ fn head_at(src: &dyn Source, at: u64, size: u64) -> Option<Vec<u8>> {
     let mut b = vec![0u8; size.min(SECTOR) as usize];
     src.read(at, &mut b).ok()?;
     Some(b)
+}
+
+/// The first bytes of a file that NTFS compressed.
+fn unpacked_head(f: &Lost, src: &dyn Source) -> Option<Vec<u8>> {
+    let mut out = vec![];
+    let _ = copy(&Lost { size: f.size.min(f.unit), written: f.written.min(f.unit), ..f.clone() }, src, &mut out, &mut |_| true);
+    out.truncate(SECTOR as usize);
+    Some(out)
 }
 
 /// Second look: what lies at its beginning, in its middle and at its end.
@@ -342,7 +376,7 @@ fn look(f: &mut Lost, src: &dyn Source) {
     let Body::Runs(p) = &f.body else { return };
     let places: Vec<u64> = p.iter().flat_map(|(at, len)| at.map(|a| [a, a + len / 2 / SECTOR * SECTOR, a + (len - 1) / SECTOR * SECTOR]).into_iter().flatten()).collect();
     let Some(first) = places.first() else { return };
-    let head = head_at(src, *first, f.size.min(p[0].1));
+    let head = if f.unit > 0 { unpacked_head(f, src) } else { head_at(src, *first, f.size.min(p[0].1)) };
     let empty = |b: &Option<Vec<u8>>| b.as_ref().is_none_or(|b| b.iter().all(|x| *x == 0));
     let begins = p[0].0.is_some();
     if empty(&head) {
@@ -378,7 +412,8 @@ fn give_names(files: &mut [Lost], src: &dyn Source) {
 }
 
 /// Two deleted files that lay in the same place: only the one deleted later can still be there. By the times the
-/// entries give, which is the best there is to go by.
+/// entries give, which is the best there is to go by. When FAT's table is gone, another file in the middle of one
+/// can also mean that this one never lay in one piece.
 fn doubt_the_older(files: &mut [Lost]) {
     let mut pieces: Vec<(u64, u64, usize)> = vec![];
     for (i, f) in files.iter().enumerate().filter(|(_, f)| matches!(f.state, State::Good | State::Part)) {
@@ -394,6 +429,11 @@ fn doubt_the_older(files: &mut [Lost]) {
             if *k != i {
                 let older = if files[*k].when < files[i].when { *k } else { i };
                 files[older].state = State::Unsure;
+                for x in [*k, i] {
+                    if files[x].guessed && files[x].size > 4096 {
+                        files[x].state = State::Unsure;
+                    }
+                }
             }
         }
         // a place that hundreds of files had: the first ones have been compared by then
@@ -421,8 +461,11 @@ pub struct Drive {
     pub trim: Option<bool>,
     /// why it can't be searched, "" = it can
     pub block: String,
-    /// Windows doesn't know its format: only the search by content is left
+    /// Windows doesn't know its format
     pub raw: bool,
+    /// Windows doesn't, but its list of files can still be read: the format it had. "" = only the search by
+    /// content is left
+    pub was: String,
 }
 
 /// Whether the drive of a volume is told what was deleted, and empties it. A drive on Intel's storage driver
@@ -440,7 +483,7 @@ fn trims(id: &str) -> Option<bool> {
     crate::wipe::control(&f, IOCTL_STORAGE_QUERY_PROPERTY, &ask, 12).ok()?.get(8).map(|b| *b != 0)
 }
 
-fn volume_ids() -> Vec<String> {
+pub fn volume_ids() -> Vec<String> {
     use windows::Win32::Storage::FileSystem::{FindFirstVolumeW, FindNextVolumeW, FindVolumeClose};
     let mut b = [0u16; 64];
     let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]);
@@ -490,6 +533,8 @@ pub fn drives() -> Vec<Drive> {
                 let r = Volume::open(&id).and_then(|v| v.read(0, &mut b));
                 if &b[3..11] == b"-FVE-FS-" || r.is_err_and(|e| e.raw_os_error() == Some(LOCKED)) {
                     d.block = tr!("它被 BitLocker 锁着。先在“此电脑”里双击它，输入密码解锁，再回来重新查看。");
+                } else if let Some(k) = Volume::open(&id).ok().and_then(|v| undel_parts::known(&v)) {
+                    (d.was, d.label) = (k.fs.into(), k.label);
                 }
             }
             other => d.block = tr!("它的格式是 {fs}，机灵还不会在这种格式里找。", fs = other),
@@ -502,9 +547,154 @@ pub fn drives() -> Vec<Drive> {
     out
 }
 
+/// Where a search reads: a volume, or a part of a disk or of an image.
+#[derive(Clone, Debug, Default)]
+struct Place {
+    /// what is opened: `\\?\Volume{…}`, `\\.\PhysicalDrive1`, or a file
+    path: String,
+    base: u64,
+    /// 0 = all of it
+    size: u64,
+    boot: Option<Boot>,
+    /// Windows has it open: what isn't deleted there needs no rescue
+    mounted: bool,
+    /// the disk itself: nothing may be saved onto any part of it that is searched
+    disk: Option<u32>,
+}
+
+impl Place {
+    fn window<'a>(&self, v: &'a Volume) -> Window<'a> {
+        let boot = self.boot.or_else(|| if self.mounted || self.disk.is_some() { None } else { undel_parts::known(&Window::new(v, self.base, self.end(v), None)).and_then(|k| k.boot) });
+        Window::new(v, self.base, self.end(v), boot)
+    }
+
+    fn end(&self, v: &Volume) -> u64 {
+        if self.size == 0 { v.size } else { self.size }
+    }
+
+    /// What tells it from another drive in the same slot.
+    fn made(&self, v: &Volume) -> String {
+        if self.mounted {
+            return crate::wipe::made_as(&format!("{}\\", self.path.trim_end_matches('\\')));
+        }
+        // a reader shows the same name for every card in it, so what stands at the beginning counts too
+        let number = self.disk.or_else(|| crate::wipe::disks_of_volume(self.path.trim_end_matches('\\')).and_then(|d| d.first().copied()));
+        let mut b = [0u8; 4096];
+        let first = v.read(self.base, &mut b).is_ok().then(|| sha2::Sha256::digest(b).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
+        format!("{} {} {}", number.map(crate::imaging::identity).unwrap_or_default(), v.size, first.unwrap_or_default())
+    }
+}
+
+/// The disks, images and partitions `disks` and `partitions` listed: the page names them by these ids only.
+static PLACES: Mutex<Option<HashMap<String, Place>>> = Mutex::new(None);
+
+fn remember(id: &str, p: Place) {
+    PLACES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(id.into(), p);
+}
+
+fn place(id: &str) -> Result<Place, String> {
+    if let Some(p) = PLACES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id)) {
+        return Ok(p.clone());
+    }
+    let d = drives().into_iter().find(|d| d.id == id).ok_or_else(|| tr!("找不到这个分区了，它可能被拔掉了。请重新查看。"))?;
+    if !d.block.is_empty() {
+        return Err(d.block);
+    }
+    Ok(Place { path: d.id, mounted: !d.raw, ..Default::default() })
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Partition {
+    pub id: String,
+    /// where it begins
+    pub base: u64,
+    pub size: u64,
+    /// "" = nothing that can be read by names; "BitLocker"
+    pub fs: String,
+    pub label: String,
+    /// "" = Windows shows none
+    pub letter: String,
+    /// no partition table names it
+    pub lost: bool,
+    /// its boot sector is damaged, and the copy of it is used
+    pub damaged: bool,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Partitions {
+    pub rows: Vec<Partition>,
+    /// the whole disk or image, for a search by content alone
+    pub whole: String,
+    pub size: u64,
+    pub stopped: bool,
+    /// an image: so much of the drive couldn't be read
+    pub unread: u64,
+}
+
+/// (where it begins on the disk, its letter) of every volume of a disk.
+fn letters_on(disk: u32) -> Vec<(u64, String)> {
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+    let one = |id: &String| {
+        let f = crate::wipe::open_unread(id.trim_end_matches('\\'))?;
+        let b = crate::wipe::control(&f, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 24 * 64).ok()?;
+        (u32_at(&b, 0)? == 1 && u32_at(&b, 8)? == disk).then_some((u64_at(&b, 16)?, crate::wipe::letter_of(id)?))
+    };
+    volume_ids().iter().filter_map(one).collect()
+}
+
+/// The partitions of a disk (`disk:1`) or of an image (a path), and with `all` those no table names any more.
+/// Reads only.
+pub fn partitions(what: &str, all: bool, rep: &Reporter) -> Result<Partitions, String> {
+    begin();
+    let disk = match what.strip_prefix("disk:") {
+        Some(n) => Some(n.parse::<u32>().ok().filter(|n| crate::imaging::disks().iter().any(|d| d.number == *n)).ok_or_else(|| tr!("找不到这块盘了，它可能断开了。重新插好再试。"))?),
+        None => None,
+    };
+    let path = match disk {
+        Some(n) => format!(r"\\.\PhysicalDrive{n}"),
+        None => {
+            // as Explorer copies it: in quotes
+            let p = what.trim().trim_matches('"').to_string();
+            let local = p.as_bytes().get(1..3) == Some(b":\\") && !p[2..].contains(':');
+            if !local || !Path::new(&p).is_file() {
+                return Err(tr!("找不到这个镜像文件。请填完整的位置，比如 E:\\disk.img。"));
+            }
+            p
+        }
+    };
+    let id = if disk.is_some() { what.to_string() } else { format!("image:{path}") };
+    let _breaker = Breaker::new();
+    let v = Volume::open(&path).map_err(|e| tr!("打不开它：{e}", e))?;
+    if v.size < 1 << 20 {
+        return Err(tr!("它太小了，不像是一块盘的镜像。"));
+    }
+    log(&format!("Partitions of {}, everything read: {all}", if let Some(n) = disk { format!("disk {n}") } else { format!("an image of {}", fmt_size(v.size)) }));
+    let (start, mut last) = (Instant::now(), Instant::now());
+    let found = undel_parts::find(&v, all, &mut |done, sum| {
+        if last.elapsed() > Duration::from_millis(400) {
+            last = Instant::now();
+            let left = start.elapsed().as_secs_f64() * (sum - done.min(sum)) as f64 / done.max(1) as f64;
+            let text = tr!("正在找丢失的分区（{done} / {all}），大约还要 {m} 分钟…", done = fmt_size(done), all = fmt_size(sum), m = (left / 60.0).ceil() as u64);
+            rep.progress(TASK_ITEM, "run", &text, Some(done as f64 * 100.0 / sum.max(1) as f64));
+        }
+        !stopped()
+    });
+    log(&format!("  {} partitions, {} of them in no table, {} s", found.len(), found.iter().filter(|p| p.lost).count(), start.elapsed().as_secs()));
+    let letters = disk.map(letters_on).unwrap_or_default();
+    let mut out = Partitions { whole: id.clone(), size: v.size, stopped: stopped(), unread: if disk.is_none() { crate::imaging::unread(&path) } else { 0 }, ..Default::default() };
+    remember(&id, Place { path: path.clone(), disk, ..Default::default() });
+    for p in found {
+        let one = format!("{id}:{:x}", p.base);
+        remember(&one, Place { path: path.clone(), base: p.base, size: p.size, boot: p.boot, disk, mounted: false });
+        let letter = letters.iter().find(|l| l.0 == p.base).map(|l| l.1.clone()).unwrap_or_default();
+        out.rows.push(Partition { id: one, base: p.base, size: p.size, fs: p.fs, label: p.label, letter, lost: p.lost, damaged: p.boot.is_some() });
+    }
+    Ok(out)
+}
+
 struct Results {
-    /// the volume, and the number its file system got when it was made
     id: String,
+    place: Place,
     made: String,
     files: Vec<Lost>,
 }
@@ -525,6 +715,11 @@ pub fn show() -> Result<String, String> {
     crate::space::show_in_explorer(&f)
 }
 
+/// Before a job on this thread: a click on 停止 from an earlier one doesn't count.
+pub fn begin() {
+    CANCEL.store(false, Ordering::Relaxed);
+}
+
 pub fn cancel() {
     CANCEL.store(true, Ordering::Relaxed);
 }
@@ -535,16 +730,87 @@ pub struct Summary {
     pub found: usize,
     /// known by name, but their content is overwritten or emptied
     pub gone: usize,
-    /// compressed or encrypted by NTFS
-    pub packed: usize,
+    /// encrypted by NTFS
+    pub locked: usize,
+    /// of those found, how many aren't deleted: Windows only couldn't open the volume
+    pub alive: usize,
+    /// of those found, how many are from before a format, with their names
+    pub old: usize,
     /// stopped by the user before the end: there may be more
     pub stopped: bool,
     /// what couldn't be read, in whole sentences
     pub notes: Vec<String>,
 }
 
-/// Everything the file system still knows, and with `deep` what lies in free space besides.
-fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -> Result<(Vec<Lost>, Summary), String> {
+/// What a search by content comes across on its way: pieces of the file system from before a format.
+struct Old {
+    records: undel_ntfs::Collect,
+    folders: Vec<(u64, Option<u32>)>,
+}
+
+impl Old {
+    /// True: such a piece lies here.
+    fn see(&mut self, at: u64, b: &[u8]) -> bool {
+        const MOST: usize = 4_000_000;
+        let mut any = false;
+        for r in b.chunks_exact(1024) {
+            any |= self.records.old_record(r);
+        }
+        if any {
+            return true;
+        }
+        if let Some(own) = undel_fat::old_folder(b)
+            && self.folders.len() < MOST
+        {
+            self.folders.push((at, own));
+            return true;
+        }
+        false
+    }
+
+    /// The files they tell of, when what lies in the places they name fits. A volume that began somewhere else
+    /// on the disk, or had clusters of another size, gives places where something else lies.
+    fn files(self, src: &dyn Source, used: &Bits) -> Vec<Lost> {
+        let now = undel_fat::open(src);
+        let mut out = vec![];
+        for mut some in [self.records.finish(), undel_fat::old_files(src, now, &self.folders)] {
+            some.retain_mut(|f| judge(f, used) || f.state == State::Good);
+            some.sort_by_key(start_of);
+            let (mut right, mut wrong) = (0, 0);
+            for f in some.iter_mut().filter(|f| !matches!(f.body, Body::Inline(_))) {
+                if stopped() {
+                    break;
+                }
+                look(f, src);
+                if begins_right(&f.name, &[]).is_some() && f.unit == 0 {
+                    match f.state {
+                        State::Good | State::Part => right += 1,
+                        State::Unsure => wrong += 1,
+                        State::Gone => {}
+                    }
+                }
+            }
+            if right * 3 < wrong {
+                some.retain(|f| matches!(f.body, Body::Inline(_)));
+            }
+            some.retain(|f| f.state != State::Gone);
+            out.append(&mut some);
+        }
+        out
+    }
+}
+
+fn start_of(f: &Lost) -> u64 {
+    match &f.body {
+        Body::Runs(p) => p.iter().find_map(|p| p.0).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Everything the file system still knows, and with `deep` what lies in free space besides. `closed`: Windows
+/// doesn't open this volume, so the files that aren't deleted are wanted as well, and when there is no file
+/// system at all, everything is searched by content.
+fn search(src: &dyn Source, closed: bool, deep: bool, rep: &Reporter) -> Result<(Vec<Lost>, Summary), String> {
     CANCEL.store(false, Ordering::Relaxed);
     let src = &Counted { src, missed: Default::default() };
     let mut sum = Summary::default();
@@ -556,28 +822,38 @@ fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -
         }
         !CANCEL.load(Ordering::Relaxed)
     };
-    let (mut files, used) = if let Some(size) = raw_size {
-        const CLUSTER: u64 = 4096;
-        (vec![], Bits { bits: vec![0; (size / CLUSTER / 8) as usize], base: 0, cluster: CLUSTER })
-    } else if undel_ntfs::geometry(src).is_some() {
-        let unread = || tr!("没能读懂这个分区的文件表，它可能坏了。");
-        let files = undel_ntfs::deleted(src, &mut |done, all| show(tr!("正在读文件表…"), done, all)).ok_or_else(unread)?;
-        (files, undel_ntfs::bits(src).ok_or_else(unread)?)
-    } else {
-        let v = undel_fat::open(src).ok_or_else(|| tr!("没能读懂这个分区的格式，它可能坏了。"))?;
-        if !v.ex {
-            sum.notes.push(tr!("这个盘是 FAT 格式，文件一删，它就忘了大文件分成了哪几块。找回来的大文件请打开看看是不是完整。"));
+    // nothing says which places are in use: all of them may be free
+    let all_free = |cluster: u64| Bits { bits: vec![0; (src.size() / cluster / 8) as usize], base: 0, cluster };
+    let mut nothing = false;
+    let mut fat = false;
+    let mut known: Option<(Vec<Lost>, Option<Bits>)> = None;
+    if undel_ntfs::geometry(src).is_some() {
+        known = undel_ntfs::files(src, closed, &mut |done, all| show(tr!("正在读文件表…"), done, all)).map(|f| (f, undel_ntfs::bits(src)));
+        if known.is_none() && !closed {
+            return Err(tr!("没能读懂这个分区的文件表，它可能坏了。"));
         }
-        let files = undel_fat::deleted(&v, &mut |n, _| show(tr!("正在读文件夹（{n} 个）…", n), 0, 0));
-        (files, v.bits().ok_or_else(|| tr!("没能读懂这个分区的格式，它可能坏了。"))?)
+    } else if let Some(v) = undel_fat::open(src) {
+        fat = !v.ex;
+        let files = undel_fat::files(&v, closed, &mut |n, _| show(tr!("正在读文件夹（{n} 个）…", n), 0, 0));
+        known = Some((files, v.bits()));
+    } else if !closed {
+        return Err(tr!("没能读懂这个分区的格式，它可能坏了。"));
+    }
+    let (mut files, used) = match known {
+        Some((files, Some(used))) => (files, used),
+        Some((files, None)) if closed => {
+            sum.notes.push(tr!("没读到这个分区哪些地方还在用，所以已删除的文件是不是完整，只能大概判断。"));
+            (files, all_free(4096))
+        }
+        Some(_) => return Err(tr!("没能读懂这个分区的格式，它可能坏了。")),
+        None => {
+            nothing = true;
+            (vec![], all_free(4096))
+        }
     };
     let mut open: Vec<usize> = (0..files.len()).filter(|i| !stopped() && judge(&mut files[*i], &used)).collect();
-    let begin = |f: &Lost| match &f.body {
-        Body::Runs(p) => p.iter().find_map(|p| p.0).unwrap_or(0),
-        _ => 0,
-    };
     // in the order they lie on the drive: a hard disk would seek for hours otherwise
-    open.sort_by_key(|i| begin(&files[*i]));
+    open.sort_by_key(|i| start_of(&files[*i]));
     let (all, until) = (open.len() as u64, Instant::now() + Duration::from_secs(180));
     let mut unread = 0;
     for (n, i) in open.iter().enumerate() {
@@ -593,11 +869,11 @@ fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -
     if unread > 0 {
         sum.notes.push(tr!("文件太多，有 {n} 个没来得及核对内容，它们标成了“可能不完整”。", n = unread));
     }
-    doubt_the_older(&mut files);
-    if (deep || raw_size.is_some()) && !CANCEL.load(Ordering::Relaxed) {
-        let known: HashSet<u64> = files.iter().filter(|f| f.state == State::Good).map(begin).collect();
+    if (deep || nothing) && !CANCEL.load(Ordering::Relaxed) {
+        let known: HashSet<u64> = files.iter().filter(|f| f.state == State::Good).map(start_of).collect();
         let start = Instant::now();
-        let mut more = undel_raw::find(src, &used, &known, &mut |done, all| {
+        let mut old = Old { records: undel_ntfs::Collect::after_a_format(if nothing { 4096 } else { used.cluster }, src.size()), folders: vec![] };
+        let mut more = undel_raw::find(src, &used, &known, &mut |at, b| old.see(at, b), &mut |done, all| {
             let left = if done > 0 { start.elapsed().as_secs_f64() * (all - done.min(all)) as f64 / done as f64 } else { 0.0 };
             let text = match (left / 60.0).ceil() as u64 {
                 _ if start.elapsed().as_secs() < 5 => tr!("正在按内容找（{done} / {all}）…", done = fmt_size(done), all = fmt_size(all)),
@@ -607,42 +883,94 @@ fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -
         });
         // it is whole by its own account
         more.iter_mut().for_each(|f| f.state = State::Good);
+        let mut named = old.files(src, &used);
+        // one that is still known as deleted, or was found by its content, isn't listed twice
+        named.retain(|f| matches!(f.body, Body::Inline(_)) || !known.contains(&start_of(f)));
+        let places: HashSet<u64> = named.iter().filter(|f| f.state == State::Good && !matches!(f.body, Body::Inline(_))).map(start_of).collect();
+        more.retain(|f| !places.contains(&start_of(f)));
+        sum.old = named.len();
+        files.extend(named);
         files.extend(more);
     }
+    doubt_the_older(&mut files);
     sum.stopped = stopped();
     let missed = src.missed.get();
     if missed > 0 && !sum.stopped {
-        if raw_size.is_some_and(|size| missed >= size / 100 * 99) {
+        if nothing && missed >= src.size() / 100 * 99 {
             return Err(tr!("这个盘一点也读不出来。它可能坏了，也可能刚被拔掉。"));
         }
-        sum.notes.push(tr!("有 {size} 的地方读不出来，那里的文件没法找。这个盘可能快坏了，先把还在的重要文件拷到别的盘。", size = fmt_size(missed)));
+        sum.notes.push(tr!("有 {size} 的地方读不出来，那里的文件没法找。这个盘可能快坏了：先别继续用它，用下面的“做镜像”把它整块读出来，再在镜像里找。", size = fmt_size(missed)));
     }
     give_names(&mut files, src);
-    sum.packed = files.iter().filter(|f| f.packed).count();
-    sum.gone = files.iter().filter(|f| f.state == State::Gone && !f.packed).count();
+    sum.locked = files.iter().filter(|f| f.locked).count();
+    sum.gone = files.iter().filter(|f| f.state == State::Gone && !f.locked).count();
     files.retain(|f| f.state != State::Gone);
+    sum.alive = files.iter().filter(|f| f.alive).count();
     sum.found = files.len();
+    if fat && sum.gone + sum.found > sum.alive {
+        sum.notes.insert(0, tr!("这个盘是 FAT 格式，文件一删，它就忘了大文件分成了哪几块。找回来的大文件请打开看看是不是完整。"));
+    }
     Ok((files, sum))
 }
 
-/// Looks for deleted files on one volume. Reads only.
+/// A read of a failing drive can hang for a minute. While this is there, 停止 ends the read that hangs.
+pub struct Breaker {
+    over: Arc<AtomicBool>,
+    watch: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Breaker {
+    /// For reads on this thread.
+    pub fn new() -> Breaker {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_TERMINATE};
+        let over = Arc::new(AtomicBool::new(false));
+        // CancelSynchronousIo asks for this right; nothing here ends a thread
+        let me = unsafe { OpenThread(THREAD_TERMINATE, false, GetCurrentThreadId()) }.map(|h| h.0 as usize);
+        let end = over.clone();
+        let watch = me.ok().map(|h| {
+            std::thread::spawn(move || {
+                let h = HANDLE(h as *mut _);
+                while !end.load(Ordering::Relaxed) {
+                    if stopped() {
+                        let _ = unsafe { windows::Win32::System::IO::CancelSynchronousIo(h) };
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                let _ = unsafe { CloseHandle(h) };
+            })
+        });
+        Breaker { over, watch }
+    }
+}
+
+impl Drop for Breaker {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        if let Some(w) = self.watch.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+/// Looks for files on one volume, or on a part of a disk or an image. Reads only.
 pub fn scan(id: &str, deep: bool, rep: &Reporter) -> Result<Summary, String> {
     *RESULTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let d = drives().into_iter().find(|d| d.id == id).ok_or_else(|| tr!("找不到这个分区了，它可能被拔掉了。请重新查看。"))?;
-    if !d.block.is_empty() {
-        return Err(d.block);
-    }
-    let name = format!("{} {} {}", if d.letter.is_empty() { "(no letter)" } else { &d.letter }, d.fs, fmt_size(d.size));
-    log(&format!("Looking for deleted files on {name}, by content too: {deep}"));
-    let v = Volume::open(id).map_err(|e| tr!("打不开这个分区：{e}", e))?;
+    begin();
+    let p = place(id)?;
+    let _breaker = Breaker::new();
+    let v = Volume::open(&p.path).map_err(|e| tr!("打不开这个分区：{e}", e))?;
+    let src = p.window(&v);
+    log(&format!("Looking for deleted files on {}, by content too: {deep}", if p.mounted { format!("a volume of {}", fmt_size(src.size)) } else { format!("{} that Windows doesn't open, a copy of the boot sector {}", fmt_size(src.size), src.boot.is_some()) }));
     let start = Instant::now();
-    let r = search(&v, d.raw.then_some(v.size), deep, rep);
+    let r = search(&src, !p.mounted, deep, rep);
     match &r {
-        Ok((_, s)) => log(&format!("  {} found, {} gone, {} packed, stopped {}, {} s", s.found, s.gone, s.packed, s.stopped, start.elapsed().as_secs())),
+        Ok((_, s)) => log(&format!("  {} found ({} not deleted, {} from before a format), {} gone, {} encrypted, stopped {}, {} s", s.found, s.alive, s.old, s.gone, s.locked, s.stopped, start.elapsed().as_secs())),
         Err(e) => log(&format!("  {e}")),
     }
     let (files, sum) = r?;
-    *RESULTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Results { id: id.into(), made: crate::wipe::made_as(id), files }));
+    let made = p.made(&v);
+    *RESULTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Results { id: id.into(), place: p, made, files }));
     Ok(sum)
 }
 
@@ -652,10 +980,10 @@ pub fn scan(id: &str, deep: bool, rep: &Reporter) -> Result<Summary, String> {
 fn kind_of(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "heic" | "heif" | "webp" | "avif" | "tif" | "tiff" | "psd" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" => "photo",
-        "mp4" | "mov" | "avi" | "mkv" | "wmv" | "m4v" | "mts" | "m2ts" | "3gp" | "webm" | "flv" | "mpg" | "mpeg" => "video",
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "heic" | "heif" | "webp" | "avif" | "tif" | "tiff" | "psd" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" | "pef" | "psb" => "photo",
+        "mp4" | "mov" | "avi" | "mkv" | "wmv" | "m4v" | "mts" | "m2ts" | "3gp" | "webm" | "flv" | "mpg" | "mpeg" | "ogv" => "video",
         "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "wma" | "ape" | "opus" => "audio",
-        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "pdf" | "txt" | "md" | "csv" | "rtf" | "odt" | "ods" | "odp" | "wps" | "et" | "dps" | "epub" => "doc",
+        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "pdf" | "txt" | "md" | "csv" | "rtf" | "odt" | "ods" | "odp" | "wps" | "et" | "dps" | "epub" | "vsd" | "msg" | "eml" | "pst" | "ost" => "doc",
         "zip" | "rar" | "7z" | "gz" | "tar" | "iso" => "archive",
         _ => "other",
     }
@@ -674,6 +1002,9 @@ pub struct Filter {
     pub kind: String,
     /// what Windows and programs threw away too
     pub programs: bool,
+    /// "" = all, "alive" = those that aren't deleted, "deleted"
+    #[serde(default)]
+    pub which: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -687,6 +1018,7 @@ pub struct Row {
     pub binned: bool,
     pub nameless: bool,
     pub held: bool,
+    pub alive: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -706,7 +1038,7 @@ fn pick(files: &[Lost], f: &Filter) -> Listed {
     let mut ids: Vec<usize> = (0..files.len())
         .filter(|i| {
             let x = &files[*i];
-            (f.kind.is_empty() || kind_of(&x.name) == f.kind) && (text.is_empty() || x.name.to_lowercase().contains(&text) || x.folder.to_lowercase().contains(&text))
+            (f.kind.is_empty() || kind_of(&x.name) == f.kind) && (f.which.is_empty() || x.alive == (f.which == "alive")) && (text.is_empty() || x.name.to_lowercase().contains(&text) || x.folder.to_lowercase().contains(&text))
         })
         .collect();
     let theirs = |i: &usize| by_programs(&files[*i].folder);
@@ -717,7 +1049,7 @@ fn pick(files: &[Lost], f: &Filter) -> Listed {
     ids.sort_by_key(|i| (std::cmp::Reverse(files[*i].when), *i));
     let row = |id: usize| {
         let x = &files[id];
-        Row { id, name: x.name.clone(), folder: x.folder.clone(), size: x.size, when: x.when, state: x.state, binned: x.binned, nameless: x.nameless, held: x.held }
+        Row { id, name: x.name.clone(), folder: x.folder.clone(), size: x.size, when: x.when, state: x.state, binned: x.binned, nameless: x.nameless, held: x.held, alive: x.alive }
     };
     Listed { rows: ids.iter().take(ROWS).map(|i| row(*i)).collect(), all: ids.iter().map(|i| (*i, files[*i].size)).collect(), by_programs }
 }
@@ -788,6 +1120,9 @@ fn copy(f: &Lost, src: &dyn Source, to: &mut dyn Write, tick: &mut dyn FnMut(u64
         }
         Body::Runs(p) => p,
     };
+    if f.unit > 0 {
+        return copy_packed(f, pieces, src, to, tick);
+    }
     let (mut done, mut whole) = (0u64, true);
     let mut buf = vec![0u8; 1 << 20];
     for (at, len) in pieces {
@@ -814,6 +1149,79 @@ fn copy(f: &Lost, src: &dyn Source, to: &mut dyn Write, tick: &mut dyn FnMut(u64
     Ok(whole && done == f.size)
 }
 
+/// NTFS packs so many clusters together: a unit without a hole is stored as it is, one that ends in a hole is
+/// packed, and one that is all hole is zeros.
+fn copy_packed(f: &Lost, pieces: &[Run], src: &dyn Source, to: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> std::io::Result<bool> {
+    let (mut done, mut whole) = (0u64, true);
+    let mut left = pieces.iter().copied();
+    let mut now: Option<Run> = left.next();
+    while done < f.size {
+        let mut b: Vec<u8> = vec![];
+        let (mut have, mut hole) = (0, false);
+        while have < f.unit {
+            let Some((at, len)) = now else { break };
+            let n = len.min(f.unit - have);
+            match at {
+                Some(at) => {
+                    let start = b.len();
+                    b.resize(start + n as usize, 0);
+                    whole &= read_most(src, at, &mut b[start..], SECTOR as usize) == 0;
+                }
+                None => hole = true,
+            }
+            have += n;
+            now = if n == len { left.next() } else { Some((at.map(|a| a + n), len - n)) };
+        }
+        if have == 0 {
+            return Ok(false); // its list of pieces ends here
+        }
+        let want = f.unit.min(f.size - done) as usize;
+        if hole && !b.is_empty() {
+            match undel_ntfs::unpack(&b, want) {
+                Some(x) => b = x,
+                None => {
+                    whole = false;
+                    b.clear();
+                }
+            }
+        }
+        whole &= hole || b.len() >= want || have == f.unit;
+        b.resize(want, 0);
+        let real = f.written.saturating_sub(done).min(want as u64) as usize;
+        b[real..].fill(0);
+        to.write_all(&b)?;
+        done += want as u64;
+        if !tick(want as u64) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+    }
+    Ok(whole)
+}
+
+/// Passes on what is written, and adds it up to a SHA-256.
+struct Summed<'a> {
+    to: &'a mut dyn Write,
+    sum: sha2::Sha256,
+}
+
+impl Write for Summed<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.to.write(b)?;
+        self.sum.update(&b[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// A cell of the list. A name that begins like a formula would be one for Excel.
+fn cell(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+}
+
 fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &mut dyn FnMut(usize, u64) -> bool) -> std::io::Result<Saved> {
     let mut out = Saved { folder: root.to_string_lossy().into_owned(), ..Default::default() };
     // \\?\ : folders of a deleted file can lie deeper than 260 characters
@@ -822,12 +1230,13 @@ fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &
     dirs.make(&long)?;
     // every name that is taken, and the number the next file of that name gets
     let mut names: HashMap<String, usize> = HashMap::new();
+    let mut list = vec![[tr!("文件"), tr!("原来的文件夹"), tr!("大小（字节）"), tr!("修改时间"), tr!("状态"), "SHA-256".to_string()].iter().map(|c| cell(c)).collect::<Vec<_>>().join(",")];
     for (i, f) in files.iter().enumerate() {
         if !tick(i, 0) {
             out.stopped = true;
             break;
         }
-        let mut one = || -> std::io::Result<bool> {
+        let mut one = || -> std::io::Result<(bool, String, String)> {
             const MOST_FAT32: u64 = u32::MAX as u64;
             if small && f.size > MOST_FAT32 {
                 return Err(std::io::Error::other(tr!("那个盘是 FAT32 格式，存不下 4 GB 以上的文件")));
@@ -851,7 +1260,9 @@ fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &
             names.insert(key(&path), 2);
             // never over something that is there already
             let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-            let r = copy(f, src, &mut to, &mut |n| tick(i, n));
+            let mut sum = Summed { to: &mut to, sum: Default::default() };
+            let r = copy(f, src, &mut sum, &mut |n| tick(i, n));
+            let sum: String = sum.sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
             let whole = match r {
                 Ok(w) => w,
                 Err(e) => {
@@ -863,12 +1274,15 @@ fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &
             if let Some(t) = f.when.and_then(wall_to_system) {
                 let _ = to.set_times(std::fs::FileTimes::new().set_modified(t));
             }
-            Ok(whole)
+            Ok((whole, path.strip_prefix(&long).unwrap_or(&path).to_string_lossy().into_owned(), sum))
         };
         match one() {
-            Ok(whole) => {
+            Ok((whole, path, sum)) => {
+                let good = whole && f.state == State::Good;
                 out.saved += 1;
-                out.doubtful += (!whole || f.state != State::Good) as usize;
+                out.doubtful += !good as usize;
+                let when = f.when.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+                list.push([path, f.folder.clone(), f.size.to_string(), when, if good { tr!("应该完整") } else { tr!("可能不完整") }, sum].iter().map(|c| cell(c)).collect::<Vec<_>>().join(","));
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
                 out.stopped = true;
@@ -879,8 +1293,15 @@ fn save_all(files: &[&Lost], src: &dyn Source, root: &Path, small: bool, tick: &
                 if out.errors.len() < 3 {
                     out.errors.push(format!("{}: {e}", f.name));
                 }
+                list.push([f.name.clone(), f.folder.clone(), f.size.to_string(), String::new(), tr!("没能保存：{e}", e), String::new()].iter().map(|c| cell(c)).collect::<Vec<_>>().join(","));
             }
         }
+    }
+    // Excel needs the mark in front to read the names right
+    let name = long.join(format!("{}.csv", plain(&tr!("机灵的文件清单"))));
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(name).and_then(|mut f| f.write_all(format!("\u{FEFF}{}\r\n", list.join("\r\n")).as_bytes()));
+    if let Err(e) = written {
+        out.errors.push(tr!("没能写下文件清单：{e}", e));
     }
     Ok(out)
 }
@@ -897,18 +1318,25 @@ pub fn save(ids: &[usize], letter: &str, rep: &Reporter) -> Result<Saved, String
     let again = || tr!("上次找到的列表已经不能用了，请重新查找一遍。");
     let r = held.ok_or_else(again)?;
     let files: Vec<&Lost> = ids.iter().filter_map(|i| r.files.get(*i)).collect();
-    if files.is_empty() || files.len() != ids.len() || crate::wipe::made_as(&r.id) != r.made {
+    if files.is_empty() || files.len() != ids.len() {
+        return Err(again());
+    }
+    let _breaker = Breaker::new();
+    let v = Volume::open(&r.place.path).map_err(|e| tr!("打不开这个分区：{e}", e))?;
+    if r.place.made(&v) != r.made {
         return Err(again());
     }
     let to = drives().into_iter().find(|d| !d.letter.is_empty() && d.letter.eq_ignore_ascii_case(letter)).ok_or_else(|| tr!("找不到要存到的那个盘了，请重新选一个。"))?;
-    if to.id == r.id {
+    // a partition no table names may lie under a volume of the same disk
+    let same = r.place.disk.is_some_and(|d| crate::wipe::disks_of_volume(to.id.trim_end_matches('\\')).is_none_or(|all| all.contains(&d)));
+    if to.id == r.id || same {
         return Err(tr!("不能存回同一个盘：那样可能正好盖掉还没找回的文件。请选别的盘。"));
     }
     let need = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
     if need.saturating_add(64 << 20) > to.free {
         return Err(tr!("{letter} 只剩 {free}，选中的文件有 {need}，放不下。", letter = to.letter, free = fmt_size(to.free), need = fmt_size(need)));
     }
-    let src = Volume::open(&r.id).map_err(|e| tr!("打不开这个分区：{e}", e))?;
+    let src = r.place.window(&v);
     let root = PathBuf::from(format!("{}\\", to.letter)).join(format!("{} {}", tr!("机灵找回的文件"), chrono::Local::now().format("%Y-%m-%d %H%M%S")));
     CANCEL.store(false, Ordering::Relaxed);
     log(&format!("Saving {} deleted files ({}) to {}", files.len(), fmt_size(need), to.letter));
@@ -965,7 +1393,7 @@ mod tests {
             (seed % n as u64) as usize
         };
         for whole in [&card, &ntfs] {
-            assert!(search(whole, None, true, &rep).unwrap().1.found > 0);
+            assert!(search(whole, false, true, &rep).unwrap().1.found > 0);
             // where something stands at all: a change among zeros mostly tells nothing
             let places: Vec<usize> = (0..whole.len()).filter(|i| whole[*i] != 0).collect();
             let mut read = 0;
@@ -978,7 +1406,7 @@ mod tests {
                 if next(8) == 0 {
                     d.truncate(next(whole.len()));
                 }
-                let Ok((files, _)) = search(&d, None, next(4) == 0, &rep) else { continue };
+                let Ok((files, _)) = search(&d, next(3) == 0, next(4) == 0, &rep) else { continue };
                 read += 1;
                 for f in files {
                     if let Body::Runs(p) = &f.body {
@@ -1011,20 +1439,20 @@ mod tests {
         let rep = Reporter::silent("test");
         let names = |r: &(Vec<Lost>, Summary)| r.0.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         let ntfs = crate::undel_ntfs::tests::volume();
-        let r = search(&ntfs, None, false, &rep).unwrap();
+        let r = search(&ntfs, false, false, &rep).unwrap();
         assert_eq!((names(&r), r.1.notes.len()), (["sea.jpg", "NOTE.TXT", "long.bin", "000001", "000002.png"].map(String::from).to_vec(), 0));
         assert!(r.0.iter().all(|f| f.held == f.nameless && (!f.held || f.folder.is_empty())), "{:?}", r.0);
         // the second half of the table: the rest of long.bin is described there
-        let r = search(&Worn(ntfs, 24 * 1024..28 * 1024), None, false, &rep).unwrap();
+        let r = search(&Worn(ntfs, 24 * 1024..28 * 1024), false, false, &rep).unwrap();
         assert_eq!((names(&r).len(), r.1.notes.len()), (3, 1));
         assert!(r.0.iter().any(|f| f.name == "long.bin" && f.state == State::Part));
         // a drive without a format: a photo beside a bad place, and one that can't be read at all
         let mut d = vec![0u8; 1 << 20];
         let photo = crate::undel_raw::tests::samples().remove(0);
         d[8192..][..photo.len()].copy_from_slice(&photo);
-        let r = search(&Worn(d.clone(), 300_000..310_000), Some(d.len() as u64), false, &rep).unwrap();
+        let r = search(&Worn(d.clone(), 300_000..310_000), true, false, &rep).unwrap();
         assert_eq!((names(&r), r.1.notes.len()), (vec!["000001.jpg".to_string()], 1));
-        assert!(search(&Worn(d.clone(), 0..d.len() as u64), Some(d.len() as u64), false, &rep).is_err());
+        assert!(search(&Worn(d.clone(), 0..d.len() as u64), true, false, &rep).is_err());
         // a copy loses only the bad place
         let mut out = vec![];
         let f = Lost { size: 1 << 20, written: 1 << 20, body: Body::Runs(vec![(Some(0), 1 << 20)]), ..Default::default() };
@@ -1062,7 +1490,7 @@ mod tests {
         assert_eq!(see(lost("f.txt", &[(20, 1), (41, 1)], 8000)), State::Part);
         assert_eq!(see(lost("g.txt", &[(50, 2)], 8000)), State::Gone, "all of it belongs to another file");
         assert_eq!(see(Lost { cut: true, ..lost("h.txt", &[(20, 1)], 90000) }), State::Part);
-        assert_eq!(see(Lost { packed: true, ..lost("i.txt", &[(20, 1)], 4) }), State::Gone);
+        assert_eq!(see(Lost { locked: true, ..lost("i.txt", &[(20, 1)], 4) }), State::Gone);
         assert_eq!(see(Lost { body: Body::Inline(b"x".to_vec()), ..lost("j.txt", &[], 1) }), State::Good);
         assert_eq!(see(Lost { body: Body::Runs(vec![(None, C)]), ..lost("k.txt", &[], 9) }), State::Gone, "nothing but a hole");
     }
@@ -1131,7 +1559,7 @@ mod tests {
         let f = |name: &str, folder: &str, when| Lost { folder: folder.into(), when, ..lost(name, &[(1, 1)], 10) };
         let all = [f("old.jpg", "Photos", Some(5)), f("new.jpg", "Photos", Some(9)), f("x.jpg", r"Users\me\AppData\Local\Cache", Some(99)), f("notes.txt", "", None)];
         let see = |text: &str, kind: &str, programs| {
-            let l = pick(&all, &Filter { text: text.into(), kind: kind.into(), programs });
+            let l = pick(&all, &Filter { text: text.into(), kind: kind.into(), programs, ..Default::default() });
             (l.rows.iter().map(|r| r.id).collect::<Vec<_>>(), l.by_programs)
         };
         assert_eq!(see("", "", false), (vec![1, 0, 3], 1));
@@ -1150,12 +1578,24 @@ mod tests {
         for d in &all {
             println!("{:3} {:6} {:>10} free {:>10} removable {} trim {:?} raw {} {}", d.letter, d.fs, fmt_size(d.size), fmt_size(d.free), d.removable, d.trim, d.raw, d.block);
         }
-        let Ok(want) = std::env::var("RIGWISE_UNDELETE") else { return };
         let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
-        let d = all.iter().find(|d| d.letter == want || d.id == want).expect("no such volume");
         let rep = Reporter::silent("test");
         let start = Instant::now();
-        println!("{:?} in {} ms", scan(&d.id, on("RIGWISE_UNDELETE_DEEP"), &rep), start.elapsed().as_millis());
+        // RIGWISE_PARTS="disk:3" or an image: its partitions, with RIGWISE_PARTS_ALL=1 the lost ones too
+        let mut found = vec![];
+        if let Ok(what) = std::env::var("RIGWISE_PARTS") {
+            let l = partitions(&what, on("RIGWISE_PARTS_ALL"), &rep).unwrap();
+            println!("{l:#?} in {} ms", start.elapsed().as_millis());
+            found = l.rows.into_iter().filter(|p| !p.fs.is_empty()).map(|p| p.id).chain([l.whole]).collect();
+        }
+        // a volume, or "#0" for the first of those partitions
+        let Ok(want) = std::env::var("RIGWISE_UNDELETE") else { return };
+        let id = match want.strip_prefix('#') {
+            Some(n) => found[n.parse::<usize>().unwrap()].clone(),
+            None => all.iter().find(|d| d.letter == want || d.id == want).expect("no such volume").id.clone(),
+        };
+        let start = Instant::now();
+        println!("{:?} in {} ms", scan(&id, on("RIGWISE_UNDELETE_DEEP"), &rep), start.elapsed().as_millis());
         for programs in [false, true] {
             let l = list(&Filter { programs, ..Default::default() });
             let count = |s| l.rows.iter().filter(|r| r.state == s).count();

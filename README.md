@@ -39,6 +39,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 - **Do it all.** One dialog lists the ticked app updates, drivers, Windows updates, junk and dead registry entries. Confirm once, and RigWise does them in order.
 - **Find.** Press Ctrl+K to jump to any page, setting, installed program, startup item or device.
+- **Run it from a USB stick.** Settings can put RigWise on a USB stick, so you can check other people's PCs without installing it there. Settings, logs and reports stay on the stick, one folder per PC. The PC keeps only the backups that undo a change. The PC has to be able to start Windows.
 
 ### Updates
 
@@ -60,7 +61,11 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 - **Security check.** Shows whether an antivirus is protecting your PC, and scans it for viruses with Microsoft Defender, which comes with Windows.
 - **Junk cleanup.** Temporary files, update caches and leftover driver installers. Browser caches and old Razer logs are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
-- **Recover deleted files.** Lists what can still be found of files you deleted from a drive, USB stick or memory card, says which ones may be damaged, and copies the ones you tick to another drive. A deep search finds photos, videos and documents on a card that was formatted. SSDs usually empty deleted files themselves within a minute, so little comes back from them.
+- **Data recovery.** RigWise only reads the damaged drive and saves what it finds to another one.
+  - *Deleted files:* lists what can still be found on a drive, USB stick or memory card and says which files may be damaged. SSDs usually empty deleted files themselves within a minute, so little comes back from them.
+  - *Formatted, or "needs to be formatted":* reads the files through the backup copy of the damaged boot sector, and a deep search finds older files by their former names or by their content.
+  - *Lost partitions:* looks for partitions that the partition table no longer lists.
+  - *Failing drives:* makes an image of the drive first, starting with the places that still read well, and searches that image. You can stop and continue later, also with GNU ddrescue. A drive that clicks, was dropped or got wet belongs to a recovery company.
 - **Move to a new drive.** Checks whether everything on drive C fits on the new drive, and links to the free cloning tool of that drive's maker (Samsung, WD, Crucial, Kingston, CORSAIR, Lexar or SK hynix). RigWise doesn't clone drives itself.
 - **Wipe a whole drive.** Takes everything off a drive you no longer need, hidden partitions included. RigWise first shows what is on it and asks. The drive that Windows runs from is never offered.
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.

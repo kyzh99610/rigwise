@@ -4,25 +4,26 @@
 
 use std::collections::HashSet;
 
+use crate::undel_kinds;
 use crate::undelete::{read_most, stopped, u16_at, u32_at, Bits, Body, Lost, Source};
 
 const BLOCK: usize = 4 << 20;
 /// longer than any single photo; a video or an archive may be as long as the free space after it
-const PHOTO: u64 = 256 << 20;
+pub const PHOTO: u64 = 256 << 20;
 
 /// Reads on from a place, byte by byte or in pieces.
-struct Reader<'a> {
+pub struct Reader<'a> {
     src: &'a dyn Source,
     start: u64,
     /// from `start`
-    pos: u64,
-    end: u64,
+    pub pos: u64,
+    pub end: u64,
     buf: Vec<u8>,
     buf_at: u64,
 }
 
 impl<'a> Reader<'a> {
-    fn new(src: &'a dyn Source, start: u64, most: u64) -> Self {
+    pub fn new(src: &'a dyn Source, start: u64, most: u64) -> Self {
         Reader { src, start, pos: 0, end: most, buf: vec![], buf_at: 0 }
     }
 
@@ -43,13 +44,13 @@ impl<'a> Reader<'a> {
         Some(&self.buf[(self.pos - self.buf_at) as usize..])
     }
 
-    fn byte(&mut self) -> Option<u8> {
+    pub fn byte(&mut self) -> Option<u8> {
         let b = *self.fill()?.first()?;
         self.pos += 1;
         Some(b)
     }
 
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         let mut out = [0; N];
         for b in &mut out {
             *b = self.byte()?;
@@ -57,7 +58,7 @@ impl<'a> Reader<'a> {
         Some(out)
     }
 
-    fn skip(&mut self, n: u64) -> Option<()> {
+    pub fn skip(&mut self, n: u64) -> Option<()> {
         self.pos = self.pos.checked_add(n)?;
         (self.pos <= self.end).then_some(())
     }
@@ -81,14 +82,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn some(&mut self, at: u64, len: u64) -> Option<Vec<u8>> {
+    /// Less at the end, but never nothing.
+    pub fn some(&self, at: u64, len: u64) -> Option<Vec<u8>> {
         let mut b = vec![0u8; len.min(self.end.checked_sub(at)?) as usize];
         self.src.read(self.start + at, &mut b).ok()?;
         Some(b)
     }
+
+    /// The next few bytes, without going on; all of what is asked for, except at the end.
+    pub fn near(&mut self, n: usize) -> Vec<u8> {
+        let at = self.pos;
+        let b = (0..n).map_while(|_| self.byte()).collect();
+        self.pos = at;
+        b
+    }
 }
 
-type Told = (u64, &'static str, Option<i64>);
+/// How long, which ending, and when it was taken, if it says so.
+pub type Told = (u64, &'static str, Option<i64>);
 
 fn jpeg(r: &mut Reader) -> Option<Told> {
     r.end = r.end.min(PHOTO);
@@ -146,7 +157,7 @@ fn jpeg(r: &mut Reader) -> Option<Told> {
 }
 
 /// "2024:06:01 12:30:00", the way cameras write it into a photo.
-fn photo_time(b: &[u8]) -> Option<i64> {
+pub fn photo_time(b: &[u8]) -> Option<i64> {
     let digits = |s: &[u8]| std::str::from_utf8(s).ok()?.parse::<u32>().ok();
     b.windows(20).filter(|w| w[19] == 0 && [w[4], w[7], w[13], w[16]] == *b"::::" && w[10] == b' ').find_map(|w| {
         let d = chrono::NaiveDate::from_ymd_opt(digits(&w[..4])? as i32, digits(&w[5..7])?, digits(&w[8..10])?)?;
@@ -307,9 +318,7 @@ fn zip(r: &mut Reader) -> Option<Told> {
     }
 }
 
-type Measure = fn(&mut Reader) -> Option<Told>;
-
-fn kind(b: &[u8]) -> Option<Measure> {
+fn kind(b: &[u8]) -> Option<undel_kinds::Measure> {
     Some(match b {
         [0xFF, 0xD8, 0xFF, 0xC0..=0xFE, ..] => jpeg,
         [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => png,
@@ -317,7 +326,7 @@ fn kind(b: &[u8]) -> Option<Measure> {
         [_, _, _, _, b'f', b't', b'y', b'p', ..] => boxes,
         [b'%', b'P', b'D', b'F', b'-', ..] => pdf,
         [b'P', b'K', 3, 4, ..] => zip,
-        _ => return None,
+        _ => return undel_kinds::kind(b),
     })
 }
 
@@ -345,13 +354,24 @@ pub fn ending(src: &dyn Source, at: u64, len: u64) -> Option<String> {
         [_, _, _, _, b'f', b't', b'y', b'p', ..] => "mp4",
         [b'%', b'P', b'D', b'F', ..] => "pdf",
         [b'P', b'K', 3, 4, ..] => "zip",
+        [b'G', b'I', b'F', b'8', ..] => "gif",
+        [b'I', b'D', b'3', ..] => "mp3",
+        [b'f', b'L', b'a', b'C', ..] => "flac",
+        [b'O', b'g', b'g', b'S', ..] => "ogg",
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => "mkv",
+        [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, ..] => "wmv",
+        [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, ..] => "7z",
+        [b'R', b'a', b'r', b'!', 0x1A, 7, ..] => "rar",
+        [b'8', b'B', b'P', b'S', ..] => "psd",
+        [b'!', b'B', b'D', b'N', ..] => "pst",
         _ => return None,
     };
     Some(kind.into())
 }
 
-/// Goes through all space no living file uses. `known`: where files begin that were found by name.
-pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> {
+/// Goes through all space no living file uses. `known`: where files begin that were found by name. `other` sees
+/// every 4 KB on the way, and says whether it is a piece of an old file system.
+pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, other: &mut dyn FnMut(u64, &[u8]) -> bool, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> {
     let mut out: Vec<Lost> = vec![];
     // a card may have had smaller clusters before it was formatted
     let grain = used.cluster.min(4096);
@@ -377,6 +397,10 @@ pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn 
                 while at + 16 <= n {
                     let head = &block[at as usize..][..16];
                     let place = start + off + at;
+                    if other(place, &block[at as usize..(at + grain).min(n) as usize]) {
+                        at += grain;
+                        continue;
+                    }
                     if !known.contains(&place)
                         && let Some((size, ext, when)) = measure(src, place, head, len - off - at)
                     {
@@ -482,10 +506,10 @@ pub mod tests {
             bits[c / 8] |= 1 << (c % 8);
         }
         let used = Bits { bits, base: 0, cluster: C as u64 };
-        let got = find(&d, &used, &HashSet::from([40 * C as u64]), &mut |_, _| true);
+        let got = find(&d, &used, &HashSet::from([40 * C as u64]), &mut |_, _| false, &mut |_, _| true);
         let see: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.size, f.body.clone())).collect();
         assert_eq!(see, [("000001.jpg", p.len() as u64, Body::Runs(vec![(Some(3 * C as u64), 3 * C as u64)]))]);
         assert_eq!(got[0].when, chrono::NaiveDate::from_ymd_opt(2024, 6, 1).unwrap().and_hms_opt(12, 30, 0).map(|t| t.and_utc().timestamp()));
-        assert!(find(&d, &used, &HashSet::new(), &mut |_, _| false).len() <= 1);
+        assert!(find(&d, &used, &HashSet::new(), &mut |_, _| false, &mut |_, _| false).len() <= 1);
     }
 }

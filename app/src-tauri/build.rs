@@ -5,5 +5,12 @@ fn main() {
     let attrs = tauri_build::Attributes::new()
         .windows_attributes(tauri_build::WindowsAttributes::new().app_manifest(include_str!("app.manifest")));
     println!("cargo:rerun-if-changed=app.manifest");
+    // The exe may run from a USB stick (src/portable.rs). DEPENDENTLOADFLAG: the libraries it is linked to come
+    // from System32, whatever lies beside it. SWAPRUN: Windows reads it into memory as a whole first, so a stick
+    // that is pulled out doesn't take the running program's code with it.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        println!("cargo:rustc-link-arg-bins=/SWAPRUN:CD");
+    }
     tauri_build::try_build(attrs).expect("failed to run tauri build script");
 }

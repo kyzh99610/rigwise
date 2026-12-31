@@ -209,14 +209,14 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Unchecked: signatures and manuals of the other eight, the GC PRO, GA PRO and G70 PRO ones among them.
   Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
   A version the list doesn't have, another model and drives behind USB get no guide.
-## Finding deleted files (undelete.rs, undel_ntfs.rs, undel_fat.rs, undel_raw.rs)
+## Data recovery: finding files (undelete.rs, undel_ntfs.rs, undel_fat.rs, undel_raw.rs, undel_kinds.rs)
 
-- 找回误删的文件, below the drives in 硬盘健康 (the maintainer's wish, 2026-12-30), lists what the file system still knows about deleted files and copies the chosen ones to another drive.
+- 找回误删的文件 (the maintainer's wish, 2026-12-30; on a page of its own, 数据恢复, since 2026-12-31) lists what the file system still knows about deleted files and copies the chosen ones to another drive.
 - It only ever reads the drive it searches: the volume is opened for reading, nothing is mounted, repaired or marked.
   Saving to the same volume is refused, because the copy could overwrite what hasn't been saved yet.
 - NTFS: the records in the file table stay until another file gets them, with name, folder, times and the places of the content.
   A file that went through the recycle bin has lost its name there; the `$I…` file beside it still tells the old name and folder, also when both are deleted.
-  Compressed and encrypted files are counted and named as such, not recovered.
+  A file that NTFS stored compressed is unpacked (LZNT1, `undel_ntfs`); one that is encrypted with EFS is saved as it lies on the drive and counted, because without its key nobody can open it.
 - A file that another program has open while it is deleted (an antivirus program, the search index, a preview) is moved by Windows to `$Extend\$Deleted` under a number, and its name and folder are gone from the record.
   At first these were hidden among what Windows and programs throw away: on the 13900KS all 16 test files vanished that way once (2026-12-30).
   They are listed as the user's now, numbered, with the ending their content tells (`held`); drive C has a few hundred of them.
@@ -225,8 +225,12 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   A file that lay in several pieces comes back wrong, so the page says that about every FAT drive.
 - What is said about a file (`State`) comes from three things: whether its clusters are free in the allocation bitmap, what stands at the start, middle and end of each piece (zeros: emptied by the SSD; the start of another kind of file: overwritten), and whether a file deleted later lay in the same place.
   A file whose kind has no known start is called good when its place is free and not empty; that isn't proof.
-- 深度查找 goes through the free space and finds JPEG, PNG, WebP, WAV, AVI, MP4, MOV, HEIC, CR3, PDF, ZIP and Office files by their content, without names, and only those that lay in one piece.
-  It is meant for a card that was formatted.
+- 深度查找 goes through the free space and finds files by their content, without names, and only those that lay in one piece.
+  Besides the first kinds (JPEG, PNG, WebP, WAV, AVI, MP4, MOV, HEIC, CR3, PDF, ZIP and Office) `undel_kinds.rs` knows camera raw files (CR2, NEF, ARW, DNG, ORF, PEF, RAF), GIF, BMP, TIFF, PSD, MP3, FLAC, Ogg, WMA / WMV, MKV / WebM, AVCHD, RAR, 7z, RTF, the old Office files, Outlook's PST / MSG and SQLite databases.
+  A kind is only in the list when its start is unmistakable and the file itself tells its length: a guess would cut a file off or glue the next one to it.
+- 深度查找 also looks for what an older file system left: file records of an NTFS from before a format, and FAT / exFAT folders that no other folder leads to.
+  Those files come back with their names (`Lost.guessed`); a folder whose own name is gone is written as “…”.
+  When an older and a newer file claim the same place, the older one is marked as doubtful (`doubt_the_older`).
 - An SSD with TRIM empties the content by itself: on a Samsung 980 PRO in a USB enclosure (13900KS, 2026-12-30) a deleted file could still be read right after the deletion and was all zeros 25 s later.
   So the page says before the search that little is left on an SSD, and afterwards that no other program can bring it back either.
 - The copies go into a new folder; every folder made there is held open without delete sharing until the end, and names are cleaned, so that a name on the searched drive can't lead anywhere else.
@@ -241,9 +245,38 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   In the real window: list, search, filter, saving nine files, and stopping a deep search of a 2 TB drive (0.2 s).
 - Never tried: a hard disk, a drive with real read errors, Windows 10.
 
+## Data recovery: drives Windows doesn't open, and lost partitions (undel_parts.rs)
+
+- When Windows says that a drive must be formatted, usually only its boot sector is damaged.
+  Every format keeps a second one: NTFS in the last sector of the partition, FAT32 in sector 6, exFAT in sector 12; RigWise reads the volume through that copy and writes nothing back.
+  Where both are gone, NTFS' file table tells where its volume began (also `$MFTMirr`), and for FAT32 the boot sector is worked out from its two tables and the “.” entry of a folder (`undel_fat::boot_of_tables`).
+- On such a drive the files that were never deleted are what one wants, so they are listed too (`Lost.alive`); on a drive Windows opens they aren't.
+- 找丢失的分区 reads the table (MBR with extended partitions, GPT and the GPT copy at the end of the disk) and then every place where a partition may begin; ones the table doesn't name are marked.
+  Working out a boot sector from FAT32's tables is the last resort there, only on a disk without any table and any partition: otherwise a whole disk was once taken for one FAT32 volume.
+- Nothing is repaired in place, by design: a repair on the damaged drive is what destroys the rest.
+- Tried on virtual disks on the 13900KS (2026-12-31), 17 files each, two of them in several pieces, compared by SHA-256:
+  boot sector wiped on NTFS, exFAT and FAT32: 17 of 17 each;
+  partition deleted (NTFS), MBR wiped (FAT32), GPT wiped at both ends (exFAT): 17 of 17 each;
+  formatted from NTFS to exFAT: 17 of 17 with names; FAT32 to FAT32 and exFAT to exFAT: 15 of 17, the two in several pieces wrong and marked; NTFS to NTFS: 12 of 17 without names, because Windows writes the new file table over the old one.
+  These volumes were small and nothing was written to them afterwards, so a used drive will give less.
+
+## Data recovery: an image of a failing drive (imaging.rs)
+
+- 做镜像 reads a whole drive once into the file `disk.img` on another drive, and the search then reads that file; the maintainer's goal for 0.11 was a tool that works like a data recovery technician, who images first.
+- The order is GNU ddrescue's: what reads well first, with growing jumps over bad places and slow ones (3 s), then the rest from the other side, then the bad places 4 KB by 4 KB.
+- `disk.map` beside it is a ddrescue mapfile, so ddrescue can go on with it and RigWise with ddrescue's.
+  Its second line holds a hash of the drive's identity, not its serial number; an image goes on only with the drive it came from.
+- The file is sparse: places that read as zeros take no room, so an image may fit on a drive that is smaller than the original; when it does fill up, it stops and keeps what it has.
+- A drive that drops off in the middle ends the run without losing what was read; 接着做 goes on after it is plugged in again.
+- Windows' own disk is refused, because it changes while it is read; it has to be connected to another PC.
+- The page says first that a drive that clicks, fell or got wet belongs to a recovery company with the power off: more running time is what kills those.
+- It is no cloner: the image is only for reading files out of it.
+- Tried on a virtual disk (13900KS, 2026-12-31): the image was the disk byte for byte, and 17 of 17 files came out of it.
+  Never tried on a drive with real read errors.
+
 ## Moving to a new drive (moving.rs)
 
-- 搬到新硬盘 reads how much drive C holds, which other drives are connected and whether that would fit, and names the free tool of the new drive's maker with its official page.
+- 搬到新硬盘 (page 硬盘健康) reads how much drive C holds, which other drives are connected and whether that would fit, and names the free tool of the new drive's maker with its official page.
   RigWise clones nothing itself (the maintainer agreed, 2026-12-30): copying a running Windows with its boot partitions is what those tools are made for, and a mistake there costs the whole installation.
 - It is only read on a click, like the wipe list.
 - The drive is recognised by its own model name, also inside a USB enclosure (`disk::inside_enclosure`).

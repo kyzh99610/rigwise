@@ -212,10 +212,21 @@ type WipeDisk = {
 };
 type Wiped = { ok: boolean; messages: string[] };
 /** 找回误删的文件 (undelete.rs) */
-type UndDrive = { id: string; letter: string; label: string; fs: string; size: number; free: number; removable: boolean; system: boolean; trim: boolean | null; block: string; raw: boolean };
-type UndSummary = { found: number; gone: number; packed: number; stopped: boolean; notes: string[] };
-type UndRow = { id: number; name: string; folder: string; size: number; when: number | null; state: "good" | "part" | "unsure"; binned: boolean; nameless: boolean; held: boolean };
+type UndDrive = { id: string; letter: string; label: string; fs: string; size: number; free: number; removable: boolean; system: boolean; trim: boolean | null; block: string; raw: boolean; was: string };
+type UndSummary = { found: number; gone: number; locked: number; alive: number; old: number; stopped: boolean; notes: string[] };
+type UndRow = { id: number; name: string; folder: string; size: number; when: number | null; state: "good" | "part" | "unsure"; binned: boolean; nameless: boolean; held: boolean; alive: boolean };
 type UndList = { rows: UndRow[]; all: [number, number][]; by_programs: number };
+/** The partitions of a whole disk or an image, those no table names any more too */
+type UndPart = { id: string; base: number; size: number; fs: string; label: string; letter: string; lost: boolean; damaged: boolean };
+type UndParts = { rows: UndPart[]; whole: string; size: number; stopped: boolean; unread: number };
+/** 做镜像 (imaging.rs) */
+type ImgDisk = { number: number; id: string; name: string; size: number; removable: boolean; letters: string[]; block: string };
+type Img = { path: string; size: number; done: number; bad: number; over: boolean; disk: number | null };
+type ImgMade = { image: Img; stopped: boolean; why: string };
+type ImgTarget = { letter: string; label: string; free: number; fits: "yes" | "maybe" | "no" };
+/** RigWise on a USB stick (portable.rs): `on` when this one runs from there */
+type StickInfo = { on: boolean; folder: string; read_only: boolean; strange: string[] };
+type Stick = { letter: string; label: string; fs: string; size: number; free: number; state: "none" | "same" | "older" | "newer" | "changed"; version: string; strange: string[]; block: string };
 /** 搬到新硬盘 (moving.rs) */
 type MoveTarget = { name: string; bus: string; size: number; fits: "yes" | "smaller" | "no" | "unknown"; full: boolean; tool: { label: string; url: string; note: string } | null; why: string };
 type Moving = { from: string; size: number; used: number | null; locked: boolean | null; targets: MoveTarget[] };
@@ -240,7 +251,7 @@ type Ring0Status = {
 };
 type Progress = { task: string; item: string; stage: string; message: string; percent: number | null };
 type Status = { stage: string; message: string; pct?: number | null };
-type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "safety" | "junk" | "space" | "debloat" | "uninstall" | "registry" | "startup" | "settings";
+type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "rescue" | "hardware" | "monitor" | "bench" | "repair" | "safety" | "junk" | "space" | "debloat" | "uninstall" | "registry" | "startup" | "settings";
 /** 安全体检 (defender.rs). States are ids, the words are made here. */
 type AvProduct = { name: string; state: "on" | "off" | "snoozed" | "expired" | "unknown"; up_to_date: boolean | null; defender: boolean };
 type DefenderInfo = {
@@ -341,6 +352,8 @@ const S = {
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
   und: null as UndDrive[] | null, undLoading: false, undErr: "", undOn: null as { drive: UndDrive; deep: boolean } | null, undSum: null as UndSummary | null,
   undList: null as UndList | null, undText: "", undKind: "", undPrograms: false, undSel: new Set<string>(), undTo: "", undSaved: null as UndSaved | null, undStopping: false,
+  stick: null as StickInfo | null, sticks: null as Stick[] | null, sticksLoading: false, sticksErr: "", stickBusy: "", stickDone: "",
+  undWhich: "", img: null as { disks: ImgDisk[]; images: Img[] } | null, imgLoading: false, imgErr: "", imgMade: null as ImgMade | null, imgPath: "", undParts: {} as Record<string, UndParts>, undPartOf: "",
   move: null as Moving | null, moveLoading: false, moveErr: "",
   wipe: null as WipeDisk[] | null, wipeLoading: false, wipeErr: "", wiped: null as Wiped | null,
 
@@ -476,6 +489,7 @@ const ICON: Record<string, string> = {
   apps: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/>'),
   drivers: svg('<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/><rect x="9" y="9" width="6" height="6"/>'),
   winupdate: svg('<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>'),
+  rescue: svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M5.6 5.6l3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9"/>'),
   disks: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/><circle cx="17" cy="17" r="1"/>'),
   hardware: svg('<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
   monitor: svg('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
@@ -790,7 +804,7 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "", act?: { label: string;
 
 /** `countdown`: the body is `countdown.body(n)`, n counting down once a second from the moment the
  *  dialog shows (not while it waits behind another one); at 0 it answers "extra". */
-type Pick_ = { label: string; desc: string; on: boolean; off?: boolean; must?: boolean };
+type Pick_ = { label: string; desc: string; on: boolean; off?: boolean; must?: boolean; one?: boolean };
 type ModalOpts = {
   title: string;
   body: string;
@@ -804,7 +818,7 @@ type ModalOpts = {
   /** `pre` breaks long lines instead of scrolling sideways */
   wrap?: boolean;
   /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked, or
-   *  every one that is a `must` */
+   *  every one that is a `must`; of those with `one` only one can be chosen */
   picks?: Pick_[];
   wide?: boolean;
 };
@@ -826,7 +840,7 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
     const before = document.activeElement as HTMLElement | null;
     root.innerHTML = `<div class="modal-bg"><div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
       ${o.pre !== undefined ? `<pre class="out modal-pre${o.wrap ? " wrap" : ""}" tabindex="0">${esc(o.pre)}</pre>` : ""}
-      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}${x.must ? " must" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
+      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}${x.must ? " must" : ""}"><input type="${x.one ? "radio" : "checkbox"}" name="${x.one ? "pick" : `pick${i}`}" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b>${x.desc ? `<span class="meta">${esc(x.desc)}</span>` : ""}</span></label>`).join("")}</div>` : ""}
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
@@ -837,6 +851,7 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
     const ready = () => must.length ? must.every((x) => x.on) : boxes.some((x) => x.checked);
     if (okButton && must.length) okButton.disabled = !ready();
     boxes.forEach((b) => b.addEventListener("change", () => {
+      if (b.type === "radio") o.picks!.forEach((x) => (x.on = false));
       o.picks![Number(b.dataset.pick)].on = b.checked;
       if (okButton) okButton.disabled = !ready();
     }));
@@ -997,7 +1012,7 @@ function jobHtml() {
   const overall = jobOverall(j);
   return `<div class="job"><div class="job-head"><i class="spin"></i>${batchTag()}<b>${esc(t("正在{what}", { what: j.label }))}</b>
       ${which ? `<span class="muted">${esc(which)}</span>` : ""}<span class="grow"></span>
-      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.task === "undelete" ? ` <button class="btn sm" data-act="und-stop" ${S.undStopping ? "disabled" : ""}>${esc(S.undStopping ? t("正在停止…") : t("停止"))}</button>` : j.stage === "restore" ? restoreStopButton(j) : ""}${batchStopButton()}</div>
+      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.task === "undelete" || j.task === "imaging" ? ` <button class="btn sm" data-act="und-stop" ${S.undStopping ? "disabled" : ""}>${esc(S.undStopping ? t("正在停止…") : t("停止"))}</button>` : j.stage === "restore" ? restoreStopButton(j) : ""}${batchStopButton()}</div>
     ${barHtml(overall, true)}
     <div class="meta">${esc(j.message)}</div>
     <div class="muted small">${esc(t("这段时间电脑不会自动睡眠，可以去做别的事；完成后任务栏图标会闪一下提醒你。"))}</div></div>`;
@@ -1519,11 +1534,11 @@ async function loadUndelete() {
 
 /** The part of what was found that fits the search box and the kinds. */
 async function listUndelete() {
-  const filter = { text: S.undText, kind: S.undKind, programs: S.undPrograms };
+  const filter = { text: S.undText, kind: S.undKind, programs: S.undPrograms, which: S.undWhich };
   try {
     const l = await invoke<UndList>("undelete_list", { filter });
     // typed on meanwhile: that answer comes too
-    if (filter.text !== S.undText || filter.kind !== S.undKind || filter.programs !== S.undPrograms) return;
+    if (filter.text !== S.undText || filter.kind !== S.undKind || filter.programs !== S.undPrograms || filter.which !== S.undWhich) return;
     S.undList = l;
     // what is ticked stays in sight: only files of this list can be saved
     const here = new Set(l.all.map((x) => String(x[0])));
@@ -1534,12 +1549,23 @@ async function listUndelete() {
   patch("und-list", undListHtml());
 }
 
+/** A partition found on a disk or in an image, or all of one, as something to search. */
+function partAsDrive(id: string): UndDrive | undefined {
+  const drive = (label: string, size: number, fs = ""): UndDrive => ({ id, letter: "", label, fs, size, free: 0, removable: false, system: false, trim: null, block: "", raw: true, was: fs });
+  for (const [what, l] of Object.entries(S.undParts)) {
+    if (l.whole === id) return drive(wholeName(what), l.size);
+    const p = l.rows.find((x) => x.id === id);
+    if (p) return drive([wholeName(what), p.label || fmtSize(p.size)].join(" · "), p.size, p.fs);
+  }
+  return undefined;
+}
+
 async function scanUndelete(id: string, deep: boolean) {
   if (!S.admin) return askAdmin(t("查找误删的文件"));
   if (refuseWhileBusy()) return;
-  const drive = S.und?.find((d) => d.id === id && !d.block);
+  const drive = S.und?.find((d) => d.id === id && !d.block) ?? partAsDrive(id);
   if (!drive) return;
-  Object.assign(S, { undOn: { drive, deep }, undSum: null, undList: null, undSaved: null, undErr: "", undText: "", undKind: "", undPrograms: false, undStopping: false });
+  Object.assign(S, { undOn: { drive, deep }, undSum: null, undList: null, undSaved: null, undErr: "", undText: "", undKind: "", undPrograms: false, undWhich: "", undStopping: false });
   S.undSel.clear();
   startJob("undelete", t("查找误删的文件"), null, []);
   try {
@@ -1569,6 +1595,94 @@ async function saveUndelete() {
     await endJob();
     void loadUndelete();
   }
+}
+
+/** 整块硬盘和镜像: the disks, and the images RigWise made. Only on a click: it wakes disks that sleep. */
+async function loadImaging() {
+  if (S.imgLoading) return;
+  S.imgLoading = true;
+  S.imgErr = "";
+  render();
+  try {
+    const [disks, images] = await invoke<[ImgDisk[], Img[]]>("imaging_disks");
+    S.img = { disks, images };
+  } catch (e) {
+    S.imgErr = errText(e);
+  } finally {
+    S.imgLoading = false;
+    render();
+  }
+}
+
+/** The partitions of a disk or an image; `all` reads every place no known partition lies on. */
+async function loadParts(what: string, all: boolean) {
+  if (!S.admin) return askAdmin(t("查找丢失的分区"));
+  if (!what.trim() || refuseWhileBusy()) return;
+  Object.assign(S, { imgErr: "", undStopping: false, undPartOf: what });
+  startJob("undelete", t("查找丢失的分区"), null, []);
+  try {
+    S.undParts[what] = await invoke<UndParts>("undelete_partitions", { what, all });
+  } catch (e) {
+    delete S.undParts[what];
+    S.imgErr = errText(e);
+  } finally {
+    await endJob();
+    // where found files can go
+    if (!S.und) void loadUndelete();
+  }
+}
+
+/** Where the image goes is the only question; the drive itself is only read. */
+async function makeImage(number: number) {
+  if (!S.admin) return askAdmin(t("给硬盘做镜像"));
+  if (refuseWhileBusy()) return;
+  const d = S.img?.disks.find((x) => x.number === number && !x.block);
+  if (!d) return;
+  let targets: ImgTarget[];
+  try {
+    targets = await invoke<ImgTarget[]>("imaging_targets", { number });
+  } catch (e) {
+    S.imgErr = errText(e);
+    return render();
+  }
+  const fit = targets.filter((x) => x.fits !== "no");
+  const title = t("给 {name} 做镜像", { name: diskName(d) });
+  if (!fit.length) {
+    await modal({ title, body: t("没有放得下的盘。镜像最大要 {size}，请接上一个剩余空间更大的盘，格式要是 NTFS 或 exFAT，再试一次。", { size: fmtSize(d.size) }), ok: t("知道了"), cancel: "" });
+    return;
+  }
+  const picks: Pick_[] = fit.map((x, i) => ({
+    label: [x.letter, x.label].filter(Boolean).join(" ") + t("（剩余 {size}）", { size: fmtSize(x.free) }), on: i === 0, one: true,
+    desc: x.fits === "maybe" ? t("比整块盘小。空白的地方不占空间，多半放得下；真写满了会停下来，已经读出的都留着。") : "",
+  }));
+  const r = await modal({
+    title, picks, ok: t("开始"),
+    body: t("把整块盘（{size}）一次读出来，存成另一个盘上的一个文件，以后只在这个文件里找。那块盘只读取，不改动。\n\n先读好读的地方，读不动的先跳过，最后再一小块一小块地试。盘有问题时可能要几个小时甚至几天，随时可以停，下次接着做。", { size: fmtSize(d.size) }),
+  });
+  if (r !== "ok") return;
+  const to = fit[Math.max(0, picks.findIndex((x) => x.on))];
+  await imageJob(() => invoke<ImgMade>("imaging_make", { number, letter: to.letter }));
+}
+
+async function imageJob(run: () => Promise<ImgMade>) {
+  Object.assign(S, { imgErr: "", imgMade: null, undStopping: false });
+  startJob("imaging", t("给硬盘做镜像"), null, []);
+  try {
+    S.imgMade = await run();
+    toast(S.imgMade.why ? t("镜像没做完，原因见页面") : S.imgMade.stopped ? t("已停止，下次可以接着做") : t("镜像做好了"), S.imgMade.why ? "bad" : "ok");
+  } catch (e) {
+    S.imgErr = errText(e);
+    toast(t("镜像没做成，原因见页面"), "bad");
+  } finally {
+    await endJob();
+    void loadImaging();
+  }
+}
+
+async function resumeImage(path: string) {
+  if (!S.admin) return askAdmin(t("给硬盘做镜像"));
+  if (refuseWhileBusy()) return;
+  await imageJob(() => invoke<ImgMade>("imaging_resume", { path }));
 }
 
 /** 搬到新硬盘: where Windows would fit. Only on a click: it wakes disks that sleep. */
@@ -3112,7 +3226,18 @@ async function runRepair(tool: string): Promise<boolean> {
 
 const undName = (d: UndDrive) => [d.letter || t("没有盘符"), d.label].filter(Boolean).join(" ");
 /** Where found files can go: any other drive with a letter. */
-const undTargets = () => (S.und ?? []).filter((d) => d.letter && !d.raw && d.free > 0 && d.id !== S.undOn?.drive.id);
+const undTargets = () => {
+  const from = S.undOn?.drive.id ?? "";
+  // a partition no table names may lie under any drive of the same disk
+  const disk = from.startsWith("disk:") ? S.img?.disks.find((d) => from === d.id || from.startsWith(`${d.id}:`))?.letters ?? [] : [];
+  return (S.und ?? []).filter((d) => d.letter && !d.raw && d.free > 0 && d.id !== from && !disk.includes(d.letter));
+};
+const diskName = (d: ImgDisk) => d.name || t("未知硬盘");
+/** The name of a disk (`disk:1`) or of an image, by its place. */
+const wholeName = (what: string) => {
+  const d = S.img?.disks.find((x) => x.id === what);
+  return d ? diskName(d) : what.replace(/"/g, "");
+};
 const UND_KINDS: [string, string][] = [["", tk("全部")], ["photo", tk("照片")], ["video", tk("视频")], ["doc", tk("文档")], ["audio", tk("音乐")], ["archive", tk("压缩包")], ["other", tk("其他")]];
 const UND_STATE: Record<UndRow["state"], [string, string]> = { good: ["ok", tk("多半完好")], part: ["warn", tk("缺了一部分")], unsure: ["warn", tk("可能不完整")] };
 /** The backend gives the time as the clock on the wall showed it. */
@@ -3131,42 +3256,126 @@ function undListHtml(): string {
   if (!l.rows.length) return `${h}<div class="panel empty">${esc(t("没有符合的文件"))}</div>`;
   h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("文件"))}</th><th class="nowrap">${esc(t("大小"))}</th><th class="nowrap">${esc(t("时间"))}</th><th class="nowrap">${esc(t("还剩多少"))}</th></tr>${l.rows
     .map((r) => {
-      const where = r.held ? t("删除时正被别的程序打开着，原来的名字找不回来") : r.nameless ? t("按内容找到的，原来的名字找不回来") : [r.folder || t("最上层的文件夹"), r.binned ? t("从回收站清空的") : ""].filter(Boolean).join(" · ");
+      const where = r.alive ? r.folder || t("最上层的文件夹") : r.held ? t("删除时正被别的程序打开着，原来的名字找不回来") : r.nameless ? t("按内容找到的，原来的名字找不回来") : [r.folder || t("最上层的文件夹"), r.binned ? t("从回收站清空的") : "", S.undSum?.alive ? t("已删除") : ""].filter(Boolean).join(" · ");
       return `<tr><td class="chk"><input type="checkbox" data-sel="undelete" data-id="${r.id}" aria-label="${esc(r.name)}" ${S.undSel.has(String(r.id)) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td class="und-name"><div class="name">${esc(r.name)}</div><div class="meta">${esc(where)}</div></td><td class="nowrap">${fmtSize(r.size)}</td><td class="nowrap">${wallTime(r.when)}</td>
-        <td class="nowrap"><span class="tag ${UND_STATE[r.state][0]}">${esc(t(UND_STATE[r.state][1]))}</span></td></tr>`;
+        <td class="nowrap"><span class="tag ${UND_STATE[r.state][0]}">${esc(r.alive && r.state === "good" ? t("没有删过") : t(UND_STATE[r.state][1]))}</span></td></tr>`;
     }).join("")}</table></div>`;
   if (l.all.length > l.rows.length) h += `<p class="muted small">${esc(t("这里只列出最新的 {shown} 个，一共 {n} 个。用上面的搜索和类型缩小范围。", { shown: l.rows.length, n: l.all.length }))}</p>`;
   return h;
 }
 
+const imagePart = (n: number, all: number) => (all ? `${Math.floor((n / all) * 1000) / 10}%` : "—");
+
+/** A disk or an image that was looked into: its partitions, each to be searched like a drive. */
+function partsHtml(what: string): string {
+  const l = S.undParts[what], busy = !!S.busy;
+  if (!l) return "";
+  const find = (id: string, names: boolean) => `${names ? `<button class="btn sm" data-act="und-scan" data-id="${esc(id)}" ${busy ? "disabled" : ""}>${esc(t("查找"))}</button>` : ""}<button class="btn sm" data-act="und-deep" data-id="${esc(id)}" ${busy ? "disabled" : ""}>${esc(t("深度查找"))}</button>`;
+  let h = "";
+  for (const p of l.rows) {
+    const locked = p.fs === "BitLocker";
+    const name = [p.letter, p.label].filter(Boolean).join(" ") || t("没有名字的分区");
+    const about = [p.fs || t("认不出格式"), fmtSize(p.size), t("从 {size} 处开始", { size: fmtSize(p.base) }), p.damaged ? t("引导区坏了，但还读得出来") : "", locked ? t("加密了，要先在 Windows 里解锁") : ""].filter(Boolean).join(" · ");
+    h += `<div class="tool part"><div class="grow"><div class="name">${esc(name)}${p.lost ? ` <span class="tag info">${esc(t("分区表里没有它"))}</span>` : ""}</div><div class="meta">${esc(about)}</div></div>${locked ? "" : find(p.id, !!p.fs)}</div>`;
+  }
+  h += `<div class="tool part"><div class="grow"><div class="name">${esc(t("整块盘，不管分区"))}</div><div class="meta">${esc(t("上面的分区都不对时用：从头到尾按内容找。"))}</div></div>${find(l.whole, false)}</div>`;
+  const notes = [
+    !l.rows.length ? t("没有认出任何分区。") : "", l.stopped ? t("找丢失的分区时中途停止了，可能还有没找到的。") : "",
+    l.unread ? t("这个镜像里有 {size} 没读出来，落在那里的文件会缺一块。", { size: fmtSize(l.unread) }) : "",
+  ].filter(Boolean);
+  if (notes.length) h += `<div class="note info">${notes.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`;
+  return `<div class="und-parts">${h}</div>`;
+}
+
+function imagingHtml(): string {
+  const busy = !!S.busy, l = S.img, made = S.imgMade;
+  let h = `<h2>${esc(t("整块硬盘和镜像"))}</h2><div class="panel wipe-head">
+    <div class="tool"><div class="grow"><div>${esc(t("分区不见了，可以在整块硬盘上把它找出来。盘快坏了，先做镜像：把整块盘一次读到另一个盘上，再在镜像里慢慢找，不再折腾那块盘。"))}</div>
+      <div class="meta">${esc(t("硬盘有咔咔的响声、摔过或进过水，请马上断电，送专业的数据恢复公司：每多通电一会儿，都可能少救回一些。"))}</div></div>
+      <button class="btn" data-act="img-load" ${S.imgLoading || busy ? "disabled" : ""}>${S.imgLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("看看有哪些硬盘"))}</button></div>`;
+  for (const d of l?.disks ?? []) {
+    h += `<div class="tool"><div class="grow"><div class="name">${esc(diskName(d))}</div><div class="meta">${esc([fmtSize(d.size), d.letters.length ? d.letters.join(" ") : t("没有盘符")].join(" · "))}</div>${d.block ? `<div class="meta">${esc(d.block)}</div>` : ""}</div>
+      <button class="btn" data-act="und-parts" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("看分区"))}</button><button class="btn" data-act="und-lost" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("找丢失的分区"))}</button>${d.block ? "" : `<button class="btn" data-act="img-make" data-id="${d.number}" ${busy ? "disabled" : ""}>${esc(t("做镜像"))}</button>`}</div>${partsHtml(d.id)}`;
+  }
+  for (const i of l?.images ?? []) {
+    const state = i.over ? (i.bad ? t("读完了，有 {size} 读不出来", { size: fmtSize(i.bad) }) : t("完整")) : t("读了 {part}，还没做完", { part: imagePart(i.done, i.size) });
+    const go = i.disk != null && (!i.over || i.bad > 0);
+    h += `<div class="tool"><div class="grow"><div class="name und-name">${esc(i.path)} <span class="tag ${i.over && !i.bad ? "ok" : "warn"}">${esc(state)}</span></div><div class="meta">${esc([t("镜像"), fmtSize(i.size), !i.over && i.disk == null ? t("原来那块盘没接上，接上才能接着做") : ""].filter(Boolean).join(" · "))}</div></div>
+      ${go ? `<button class="btn" data-act="img-resume" data-id="${esc(i.path)}" ${busy ? "disabled" : ""}>${esc(i.over ? t("再试一遍坏的地方") : t("接着做"))}</button>` : ""}<button class="btn" data-act="und-parts" data-id="${esc(i.path)}" ${busy ? "disabled" : ""}>${esc(t("看分区"))}</button></div>${partsHtml(i.path)}`;
+  }
+  if (l) {
+    const own = [...l.disks.map((d) => d.id), ...l.images.map((i) => i.path)];
+    h += `<div class="tool"><div class="grow"><label for="img-path">${esc(t("别的软件做的镜像（.img、.dd、.bin）："))}</label><input class="input img-path" id="img-path" spellcheck="false" placeholder="E:\\disk.img" value="${esc(S.imgPath)}"></div>
+      <button class="btn" data-act="img-open" ${busy ? "disabled" : ""}>${esc(t("看分区"))}</button></div>${Object.keys(S.undParts).filter((k) => !own.includes(k)).map(partsHtml).join("")}`;
+  }
+  h += "</div>";
+  if (S.imgErr) h += `<div class="note bad">${esc(S.imgErr)}</div>`;
+  if (made) {
+    const i = made.image;
+    const text = [
+      made.why || (made.stopped ? t("已停止。读出来的都留着，下次点“接着做”。") : i.bad ? t("镜像做好了，有 {size} 怎么也读不出来。", { size: fmtSize(i.bad) }) : t("镜像做好了，每个地方都读出来了。")),
+      t("读出了 {done}，共 {size}。镜像在 {path}", { done: fmtSize(i.done), size: fmtSize(i.size), path: i.path }),
+      i.over ? t("接下来点这个镜像旁边的“看分区”，在里面找文件。那块盘可以拔下来了。") : "",
+    ].filter(Boolean);
+    h += `<div class="note ${made.why ? "warn" : "ok"} und-saved"><div class="grow">${text.map((x) => `<div>${esc(x)}</div>`).join("")}</div><button class="btn sm" data-act="img-show">${esc(t("打开文件夹"))}</button></div>`;
+  }
+  return h;
+}
+
+/** What found files are listed under: above the results of whichever part of the page was searched. */
+function pageRescue(): string {
+  const cases: [string, string][] = [
+    [t("误删了文件，或清空了回收站"), t("先别再往那个盘里存东西，在下面选它，点“查找”。")],
+    [t("Windows 说“需要格式化”，打不开"), t("先别格式化。在下面选它，点“查找”：文件表多半还在，能连名字一起拷出来。")],
+    [t("格式化过了"), t("点“深度查找”。没被新东西盖住的文件，常常能连名字一起找回来。")],
+    [t("分区不见了，或分区表坏了"), t("在“整块硬盘和镜像”里点“找丢失的分区”。")],
+    [t("很慢、老是断开，或者有坏道"), t("先“做镜像”，再在镜像里找。")],
+  ];
+  return `${head(t("数据恢复"), t("从 U 盘、存储卡和硬盘里找回文件。机灵只读取出问题的盘，不改动它；找到的文件存到另一个盘。"))}
+    <div class="panel und-cases">${cases.map(([a, b]) => `<div class="case"><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join("")}</div>${undeleteHtml()}${imagingHtml()}${foundHtml()}`;
+}
+
 function undeleteHtml(): string {
-  const busy = !!S.busy, l = S.und, on = S.undOn, sum = S.undSum, saved = S.undSaved;
+  const busy = !!S.busy, l = S.und;
   let h = `<h2>${esc(t("找回误删的文件"))}</h2><div class="panel wipe-head">
-    <div class="tool"><div class="grow"><div>${esc(t("删掉的文件，只要原来的位置还没被别的东西占用，就可能找回来，清空过回收站也行。找的时候只读取，不改动那个盘；找到的文件存到另一个盘。"))}</div>
-      <div class="meta">${esc(t("发现误删后，先别再往那个盘里存东西。U 盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，常常不到一分钟就没了。"))}</div></div>
+    <div class="tool"><div class="grow"><div>${esc(t("删掉的文件，只要原来的位置还没被别的东西占用，就可能找回来，清空过回收站也行。"))}</div>
+      <div class="meta">${esc(t("U 盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，常常不到一分钟就没了。"))}</div></div>
       <button class="btn" data-act="und-drives" ${S.undLoading || busy ? "disabled" : ""}>${S.undLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("选择要查找的盘"))}</button></div>`;
   for (const d of l ?? []) {
-    const about = [d.fs || t("Windows 读不出它的格式"), t("{free} 空闲，共 {size}", { free: fmtSize(d.free), size: fmtSize(d.size) }), d.removable ? t("U 盘 / 存储卡") : d.system ? t("装着 Windows") : ""].filter(Boolean).join(" · ");
-    h += `<div class="tool"><div class="grow"><div class="name">${esc(undName(d))}</div><div class="meta">${esc(d.raw && !d.block ? t("{size}，Windows 读不出它的格式，只能按内容找", { size: fmtSize(d.size) }) : about)}</div>${d.block ? `<div class="meta">${esc(d.block)}</div>` : ""}</div>
-      ${d.block ? "" : `${d.raw ? "" : `<button class="btn" data-act="und-scan" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("查找"))}</button>`}<button class="btn" data-act="und-deep" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("深度查找"))}</button>`}</div>`;
+    const about = d.block ? [d.fs || t("Windows 读不出它的格式"), fmtSize(d.size)].join(" · ")
+      : d.was ? t("{size}，Windows 打不开它，但机灵还读得出它的文件表（{fs}）", { size: fmtSize(d.size), fs: d.was })
+      : d.raw ? t("{size}，Windows 读不出它的格式，只能按内容找", { size: fmtSize(d.size) })
+      : [d.fs, t("{free} 空闲，共 {size}", { free: fmtSize(d.free), size: fmtSize(d.size) }), d.removable ? t("U 盘 / 存储卡") : d.system ? t("装着 Windows") : ""].filter(Boolean).join(" · ");
+    h += `<div class="tool"><div class="grow"><div class="name">${esc(undName(d))}</div><div class="meta">${esc(about)}</div>${d.block ? `<div class="meta">${esc(d.block)}</div>` : ""}</div>
+      ${d.block ? "" : `${d.raw && !d.was ? "" : `<button class="btn" data-act="und-scan" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("查找"))}</button>`}<button class="btn" data-act="und-deep" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("深度查找"))}</button>`}</div>`;
   }
-  if (l?.length) h += `<div class="meta und-deep">${esc(t("“查找”找还留着名字的文件，一般一分钟以内。格式化过的盘，或者“查找”没找到时，再用“深度查找”：它把空闲的空间从头读一遍，按内容认出照片、视频和文档，但原来的名字找不回来，容量大的盘可能要几个小时。"))}</div>`;
+  if (l?.length) h += `<div class="meta und-deep">${esc(t("“查找”找还留着名字的文件，一般一分钟以内。“深度查找”再把空闲的空间从头读一遍，按内容认出照片、视频、音乐和文档，格式化之前的文件名也一起找；容量大的盘可能要几个小时。"))}</div>`;
   if (l && !l.length) h += `<div class="note info wiped">${esc(t("没有读到能查找的盘。"))}</div>`;
   h += "</div>";
-  if (S.undErr) h += `<div class="note bad">${esc(S.undErr)}</div>`;
+  return S.undErr ? `${h}<div class="note bad">${esc(S.undErr)}</div>` : h;
+}
+
+function foundHtml(): string {
+  const on = S.undOn, sum = S.undSum, saved = S.undSaved;
+  let h = "";
   if (saved) {
-    const text = [saved.saved ? t("保存了 {n} 个文件，在 {folder}", { n: saved.saved, folder: saved.folder }) : t("一个文件也没存成"), saved.doubtful ? t("其中 {n} 个可能不完整，请打开看看", { n: saved.doubtful }) : "",
-      saved.failed ? t("{n} 个没存成：{errors}", { n: saved.failed, errors: saved.errors.join(t("；")) }) : "", saved.stopped ? t("中途停止了，后面的没有保存") : ""].filter(Boolean);
+    const text = [saved.saved ? t("保存了 {n} 个文件，在 {folder}。里面的清单（.csv）写着每个文件原来的位置和校验值。", { n: saved.saved, folder: saved.folder }) : t("一个文件也没存成"), saved.doubtful ? t("其中 {n} 个可能不完整，请打开看看", { n: saved.doubtful }) : "",
+      saved.failed ? t("{n} 个没存成：{errors}", { n: saved.failed, errors: saved.errors.join(t("；")) }) : saved.errors.join(t("；")), saved.stopped ? t("中途停止了，后面的没有保存") : ""].filter(Boolean);
     h += `<div class="note ${saved.failed || saved.stopped || !saved.saved ? "warn" : "ok"} und-saved"><div class="grow">${text.map((x) => `<div>${esc(x)}</div>`).join("")}</div>${saved.saved ? `<button class="btn sm" data-act="und-show">${esc(t("打开文件夹"))}</button>` : ""}</div>`;
   }
   if (!sum || !on) return h;
+  h = `<h2>${esc(t("找到的文件"))}</h2>${h}`;
   const cleared = !sum.found && sum.gone > 0 && on.drive.trim === true;
+  const deleted = sum.found - sum.alive;
   const lines = [
-    sum.found ? t("{drive} 上找到 {n} 个还能保存的文件。", { drive: undName(on.drive), n: sum.found }) : t("{drive} 上没有找到还能保存的文件。", { drive: undName(on.drive) }),
+    sum.alive ? t("{drive} 上读出 {n} 个文件，它们没有删过，只是 Windows 打不开这个盘。", { drive: undName(on.drive), n: sum.alive }) : "",
+    sum.alive && deleted ? t("另外找到 {n} 个删掉的文件，还能保存。", { n: deleted }) : "",
+    sum.alive ? "" : sum.found ? t("{drive} 上找到 {n} 个还能保存的文件。", { drive: undName(on.drive), n: sum.found }) : t("{drive} 上没有找到还能保存的文件。", { drive: undName(on.drive) }),
+    sum.old ? t("其中 {n} 个是格式化之前的，名字也找回来了。文件夹的名字有的已经没了，写成“…”。", { n: sum.old }) : "",
     sum.stopped ? t("查找中途停止了，可能还有没找到的。") : "",
     sum.gone ? t("另有 {n} 个只剩名字，内容已经被覆盖或清掉，找不回来了。", { n: sum.gone }) : "",
-    sum.packed ? t("{n} 个是用 Windows 的压缩或加密功能存的，机灵还不会找回这种文件。", { n: sum.packed }) : "",
+    sum.locked ? t("{n} 个是用 Windows 的加密功能（EFS）存的，没有原来的密钥，救出来也打不开。", { n: sum.locked }) : "",
     // the names are there, the content of every one is not: that is what TRIM leaves
     cleared ? t("这是固态硬盘，文件删掉以后，它自己把内容清空了，换别的软件也找不回来。") : "",
     !sum.found && !on.deep && !sum.stopped && !cleared ? t("如果这个盘格式化过，可以再试试“深度查找”。") : "",
@@ -3175,9 +3384,11 @@ function undeleteHtml(): string {
   h += `<div class="note info">${lines.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`;
   if (!sum.found) return h;
   const byPrograms = S.undList?.by_programs ?? 0;
+  const which: [string, string][] = [["", t("删过的和没删过的")], ["alive", t("没有删过的")], ["deleted", t("已删除的")]];
   return `${h}<div class="toolbar"><input class="search" id="undflt" placeholder="${esc(t("搜索文件名或文件夹…"))}" title="${esc(t("搜索文件名或文件夹…"))}" value="${esc(S.undText)}">
       <select class="input" data-act-change="und-kind" aria-label="${esc(t("类型"))}">${UND_KINDS.map(([k, label]) => `<option value="${k}" ${k === S.undKind ? "selected" : ""}>${esc(t(label))}</option>`).join("")}</select>
-      ${byPrograms ? `<label class="check-line small"><input type="checkbox" data-act-change="und-programs" ${S.undPrograms ? "checked" : ""}> ${esc(t("也列出 Windows 和软件自己删的（{n} 个）", { n: byPrograms }))}</label>` : ""}</div>
+      ${sum.alive && deleted ? `<select class="input" data-act-change="und-which" aria-label="${esc(t("状态"))}">${which.map(([k, label]) => `<option value="${k}" ${k === S.undWhich ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>` : ""}
+      ${byPrograms ? `<label class="check-line small"><input type="checkbox" data-act-change="und-programs" ${S.undPrograms ? "checked" : ""}> ${esc(sum.alive ? t("也列出 Windows 和软件自己的（{n} 个）", { n: byPrograms }) : t("也列出 Windows 和软件自己删的（{n} 个）", { n: byPrograms }))}</label>` : ""}</div>
     <div id="und-list">${undListHtml()}</div>`;
 }
 
@@ -3586,7 +3797,7 @@ type Group = "home" | "updates" | "hw" | "care" | "settings";
 const GROUP_PAGES: Record<Group, Page[]> = {
   home: ["home"],
   updates: ["apps", "drivers", "winupdate"],
-  hw: ["hardware", "disks", "monitor", "bench"],
+  hw: ["hardware", "disks", "rescue", "monitor", "bench"],
   care: ["safety", "junk", "space", "debloat", "uninstall", "startup", "registry", "repair"],
   settings: ["settings"],
 };
@@ -3599,7 +3810,7 @@ const lastTab: Partial<Record<Group, Page>> = {};
 
 const pageLabel = (p: Page) =>
   ({
-    home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), hardware: t("硬件信息"), monitor: t("实时监控"),
+    home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), rescue: t("数据恢复"), hardware: t("硬件信息"), monitor: t("实时监控"),
     bench: t("跑分与稳定性"), safety: t("安全体检"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), debloat: t("系统精简"), uninstall: t("卸载软件"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
   })[p];
 /** What the settings remember for a hidden tip: a tip about events comes back after a newer event. */
@@ -3683,8 +3894,8 @@ function renderNav() {
       ${S.sys.is_admin ? "" : `<button class="side-admin" data-act="admin" title="${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}">${SHIELD}<span>${esc(t("以管理员身份重新打开"))}</span></button>`}`
     : "";
   // the running version, which opens 设置 (关于和更新 is there)
-  redraw($("#side-foot"), pc + (appVersion
-    ? `<button class="side-ver" data-act="settings-at" data-id="set-about" title="${esc(t("关于和更新"))}">${esc(t("版本 {version}", { version: appVersion }))}${S.update?.phase === "ready" ? ` · <span class="side-new">${esc(t("有新版本"))}</span>` : ""}</button>`
+  redraw($("#side-foot"), pc + (S.stick?.on ? `${pc ? "<br>" : ""}<span class="side-by">${esc(t("作者：{author}", { author: AUTHOR }))}</span>` : "") + (appVersion
+    ? `<button class="side-ver" data-act="settings-at" data-id="set-about" title="${esc(t("关于和更新"))}">${esc(S.stick?.on ? t("U 盘版 {version}", { version: appVersion }) : t("版本 {version}", { version: appVersion }))}${S.update?.phase === "ready" ? ` · <span class="side-new">${esc(t("有新版本"))}</span>` : ""}</button>`
     : ""));
 }
 
@@ -3805,6 +4016,7 @@ function findables(): Find[] {
   page("winupdate", `${t("安装 Windows 系统更新；装不上的会解释原因，并一步步帮你修好。")} windows update kb`);
   page("hardware", `${t("这台电脑的详细配置，以及按硬件状况给出的建议。")} cpu gpu ram hardware spec`);
   page("disks", "ssd hdd nvme smart crystaldiskinfo");
+  page("rescue", `${t("从 U 盘、存储卡和硬盘里找回文件。机灵只读取出问题的盘，不改动它；找到的文件存到另一个盘。")} data recovery undelete`);
   page("monitor", `${t("温度")} ${t("功耗")} hwinfo fps sensor fan temperature`);
   page("bench", `${t("稳定性测试")} benchmark stress memtest cinebench`);
   page("safety", `${t("看看这台电脑有没有杀毒软件在保护，再用 Windows 自带的 Microsoft Defender 查病毒。")} defender virus`);
@@ -3824,7 +4036,8 @@ function findables(): Find[] {
   part("winupdate", t("重置更新组件"), "reset");
   part("winupdate", t("重装当前 Windows（保留文件和应用）"), "reinstall recovery");
   for (const r of Object.values(REPAIRS)) part("repair", t(r.title), t(r.body));
-  part("disks", t("找回误删的文件"), "undelete recover restore deleted files photos recuva");
+  part("rescue", t("找回误删的文件"), "undelete recover restore deleted files photos recuva");
+  part("rescue", t("整块硬盘和镜像"), "lost partition testdisk image ddrescue clone failing disk raw");
   part("disks", t("搬到新硬盘"), "migrate clone move new ssd upgrade acronis");
   part("disks", t("清空整块硬盘"), "wipe erase format partition diskpart clean");
   part("bench", t("内存检测"), "memtest ram");
@@ -3837,6 +4050,7 @@ function findables(): Find[] {
     t("也检查版本号未知的软件"), t("NVIDIA 显卡使用 Studio 驱动"), t("临时文件至少多久没动过才清理"), t("界面大小"), t("左边栏"), t("关闭窗口时缩到右下角托盘"), t("在后台持续监测"), t("启动时请求管理员权限"),
     t("共享给其他程序"), t("关于和更新"), t("自动检查并下载新版本"), t("反馈和支持"), t("论坛求助报告"), t("诊断报告"), t("已忽略"), t("日志"), t("快捷键"),
   ]) part("settings", x);
+  part("settings", t("U 盘版"), "portable usb stick");
   part("settings", t("语言"), "language");
   part("settings", t("颜色主题"), "dark light theme");
   part("settings", t("底层驱动（PawnIO）"), "pawnio ring0");
@@ -3938,6 +4152,8 @@ function renderBanners() {
   if (S.settingsTrouble)
     h += `<div class="banner warn"><b>${esc(t("设置"))}</b><span class="grow">${esc(settingsNote(S.settingsTrouble))}</span>
       ${S.page === "settings" ? "" : `<button class="btn sm" data-act="nav" data-page="settings">${esc(t("打开设置"))}</button>`}<button class="btn sm" data-act="settings-seen">${esc(t("知道了"))}</button></div>`;
+  if (S.stick?.strange.length)
+    h += `<div class="banner warn"><b>${esc(t("U 盘上有别的程序"))}</b><span class="grow">${esc(t("机灵的文件夹里有不是机灵放的程序：{list}。这个 U 盘可能插过有病毒的电脑。回到装着机灵的电脑，在“设置 → U 盘版”里重新写一份再用。", { list: S.stick.strange.join(t("、")) }))}</span></div>`;
   const u = S.update;
   if (u && u.phase === "ready" && !u.cannot_install)
     h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(u.unscanned ? t("新版本已下载，更新签名正确，但没查过病毒。") : t("新版本已下载并通过安全检查。"))}</span>
@@ -4148,6 +4364,7 @@ function pageHome() {
     <div class="summary">${esc(summarySentence())}</div></div>
     <div class="hero-act">${steps.length ? `<button class="btn primary big" data-act="do-all" title="${esc(steps.map((s) => s.label).join(t("、")))}">${esc(t("一起处理（{n} 项）", { n: steps.length }))}</button>` : ""}
       <button class="btn ${steps.length ? "" : "primary big"}" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
+      ${toStick() ? `<button class="btn" data-act="hw-export" ${H.exporting || !H.hw ? "disabled" : ""}>${H.exporting ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(t("导出配置报告到 U 盘"))}</button>` : ""}
       ${S.scannedAt && !scanning ? `<div class="muted small">${esc(t("上次扫描：{time}", { time: whenText(S.scannedAt) }))}</div>` : ""}</div>
   </div>
   ${didHtml}
@@ -5675,7 +5892,7 @@ function pageDisks() {
     </div>`;
   }
   h += `<p class="muted small">${esc(t("提示：“异常断电”是硬盘没收到关机通知就断了电。移动硬盘常见于没“安全弹出”就拔；内置硬盘则多来自死机后强制关机、突然断电或重启，次数一直在涨说明电脑经常死机或掉电。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。"))}</p>`;
-  return h + undeleteHtml() + movingHtml() + wipeHtml();
+  return h + movingHtml() + wipeHtml();
 }
 
 /** How the page colours the protection state. */
@@ -6245,7 +6462,8 @@ function pageSettings() {
   const s = S.settings;
   if (!s) return head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。")) + (S.settingsErr ? errNote(t("读取设置失败：{e}", { e: S.settingsErr }), "load-settings") : loadingBlock(t("正在读取设置…")));
   const hoursInput = `<input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}">`;
-  return `${head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。"))}
+  const stick = !!S.stick?.on;
+  return `${head(t("设置"), stick ? t("设置保存在 U 盘上，下一台电脑也照着用。") : t("设置保存在这台电脑上（每台电脑各自一份）。"))}
   <h2>${esc(t("安装和清理"))}</h2>
   <div class="panel">
     ${toggle("restore_point", t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
@@ -6269,13 +6487,14 @@ function pageSettings() {
     <div class="setting"><div class="grow"><div class="t">${esc(t("左边栏"))}</div><div class="d">${esc(t("“简洁”只列五大类，同一类的页面在页面顶上切换；“全部展开”把每个页面都列在左边，点一下就到。"))}</div></div>
     <div class="tabs">${([["simple", t("简洁")], ["full", t("全部展开")]] as [NavStyle, string][])
       .map(([k, l]) => `<button class="${navStyle === k ? "on" : ""}" data-act="nav-style" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
-    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角；要退出就右键托盘图标选“退出”。鼠标停在托盘图标上会弹出一个像任务管理器那样的小面板：CPU、内存、显卡、硬盘和网络的占用、温度和最近一分钟的曲线。"))}
+    ${stick ? "" : toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角；要退出就右键托盘图标选“退出”。鼠标停在托盘图标上会弹出一个像任务管理器那样的小面板：CPU、内存、显卡、硬盘和网络的占用、温度和最近一分钟的曲线。"))}
     ${toggle("background_monitor", t("在后台持续监测"), t("窗口关着、缩到托盘或在看别的页面时，也每秒测一次占用、温度和功耗，“实时监控”里的最高、最低、平均值和最近 24 小时的曲线就包括这段时间（比如玩游戏时 CPU 最热到多少度）。不会写硬盘，也不实测频率、不列进程。笔记本上后台时不读独立显卡的传感器，好让它能休眠。"))}
     ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("快捷键"))}</div><div class="keys">${([["Ctrl K", t("查找页面、设置、软件")], ["F5", t("重新扫描这一页")], ["Ctrl F", t("跳到搜索框")], ["Ctrl 1 – 5", t("切换左边的五大类")], ["Ctrl Tab", t("同一类里的下一页")], ["Ctrl + / −", t("放大或缩小界面")]] as [string, string][])
       .map(([k, l]) => `<span><kbd>${esc(k)}</kbd> ${esc(l)}</span>`).join("")}</div></div></div></div>
   ${ring0Settings()}
   ${sharedMemSettings()}
+  ${stickSettings()}
   ${updateSettings()}
   ${feedbackSettings()}
   <h2>${esc(t("已忽略"))}</h2>
@@ -6288,7 +6507,96 @@ function pageSettings() {
   <div class="toolbar"><button class="btn" data-act="load-log">${esc(t("刷新"))}</button><button class="btn" data-act="open-folder" data-id="logs">${esc(t("打开日志文件夹"))}</button>
     <button class="btn" data-act="open-folder" data-id="data">${esc(t("打开数据文件夹"))}</button></div>
   <details class="log-fold"><summary>${esc(t("看看最近的日志"))}</summary><textarea class="log" readonly>${esc(S.log)}</textarea></details>
-  <p class="muted small">${esc(t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 %LOCALAPPDATA%\\RigWise", { version: appVersion }))} · ${esc(S.admin ? t("管理员模式") : t("普通权限模式"))}</p>`;
+  <p class="muted small">${esc(stick ? t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 {folder}", { version: appVersion, folder: S.stick!.folder }) : t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 %LOCALAPPDATA%\\RigWise", { version: appVersion }))} · ${esc(S.admin ? t("管理员模式") : t("普通权限模式"))}</p>`;
+}
+
+// ---------------------------------------------------------------- RigWise on a USB stick (portable.rs)
+async function loadSticks() {
+  if (S.sticksLoading) return;
+  S.sticksLoading = true;
+  S.sticksErr = "";
+  render();
+  try {
+    S.sticks = await invoke<Stick[]>("portable_sticks");
+  } catch (e) {
+    S.sticksErr = errText(e);
+  }
+  S.sticksLoading = false;
+  render();
+}
+
+async function makeStick(letter: string) {
+  const s = S.sticks?.find((x) => x.letter === letter);
+  if (!s || S.stickBusy) return;
+  if (s.strange.length && (await modal({
+    title: t("先删掉不是机灵放的程序？"),
+    body: t("{letter} 的 RigWise 文件夹里有这些程序，不是机灵放的：\n{list}\n\nU 盘插过有病毒的电脑，就可能被放上这种东西，它们会跟着机灵一起运行。如果是你自己放的，先取消，把它们移到别的文件夹。", { letter, list: s.strange.join("\n") }),
+    ok: t("删掉并写入机灵"),
+    danger: true,
+  })) !== "ok") return;
+  S.stickBusy = letter;
+  S.stickDone = "";
+  render();
+  try {
+    const now = await invoke<Stick>("portable_make", { letter, clean: s.strange.length > 0 });
+    S.sticks = S.sticks?.map((x) => (x.letter === letter ? now : x)) ?? null;
+    S.stickDone = letter;
+    toast(t("机灵已经放到 {letter}", { letter }), "ok");
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+  S.stickBusy = "";
+  render();
+}
+
+/** How the window looks: kept in its own files, which don't stay on a stick. What else is there is about this PC. */
+const LOOKS = ["theme", "ui-zoom", "nav-style", "mon-range", "oc-tips"];
+
+/** Writes every change of them beside the stick's settings. */
+function keepLooks() {
+  let timer = 0;
+  const set = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (k: string, v: string) {
+    set.call(this, k, v);
+    if (this !== localStorage || !LOOKS.includes(k)) return;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void invoke("portable_looks", { new: Object.fromEntries(Object.entries(localStorage).filter((x) => LOOKS.includes(x[0]))) }).catch(() => {}), 300);
+  };
+}
+
+function stickSettings() {
+  const here = S.stick;
+  let h = `<h2 id="set-stick">${esc(t("U 盘版"))}</h2><div class="panel">`;
+  if (here?.on) {
+    h += `<div class="muted">${esc(here.read_only
+      ? t("现在用的是 U 盘上的机灵。这个 U 盘写不进去（可能开着写保护）：设置和日志这次不会留下，报告存到这台电脑的桌面。")
+      : t("现在用的是 U 盘上的机灵。设置、日志和报告都存在 U 盘上，每台电脑一个文件夹；关掉窗口时，机灵会删掉放在这台电脑上的临时文件，只留下撤销改动要用的备份。"))}</div>
+      <div class="setting"><div class="grow"><div class="t">${esc(t("作者：{author}", { author: AUTHOR }))}</div><div class="d mono">${esc(here.folder)}</div></div><button class="btn sm" data-act="open-folder" data-id="stick">${esc(t("打开文件夹"))}</button></div>`;
+    return h + `</div>`;
+  }
+  h += `<div class="setting"><div class="grow"><div class="t">${esc(t("把机灵放到 U 盘上，到别的电脑上直接用"))}</div>
+    <div class="d">${esc(t("不用安装，双击 RigWise.exe 就能查硬件、看硬盘健康、读温度、找回文件和清理。设置、日志和报告存在 U 盘上。U 盘上原来的文件不受影响。"))}</div></div>
+    <button class="btn sm" data-act="sticks" ${S.sticksLoading ? "disabled" : ""}>${S.sticksLoading ? `<span class="spin"></span> ` : ""}${esc(S.sticks ? t("重新查看") : t("查看 U 盘"))}</button></div>`;
+  if (S.sticksErr) h += `<div class="note bad">${esc(S.sticksErr)}</div>`;
+  if (S.sticks && !S.sticks.length) h += `<div class="note info">${esc(t("没有找到 U 盘或 USB 硬盘。插上以后点“重新查看”。"))}</div>`;
+  for (const s of S.sticks ?? []) {
+    const own = appVersion;
+    const text = s.block ? s.block
+      : s.state === "none" ? t("上面还没有机灵")
+      : s.state === "same" ? t("机灵 {version}，和这台电脑上的一样", { version: s.version })
+      : s.state === "older" ? t("上面是 {version}，这台电脑上是 {own}", { version: s.version || "?", own })
+      : s.state === "newer" ? t("上面是 {version}，比这台电脑上的 {own} 新", { version: s.version, own })
+      : t("版本一样，但文件和这台电脑上的不同，可能被别的程序改过。重新写一份就好。");
+    const busy = S.stickBusy === s.letter;
+    const make = s.state === "none" ? t("放到这个 U 盘") : s.state === "older" ? t("更新这个 U 盘") : t("重新写一份");
+    const first = s.state !== "same" || s.strange.length > 0;
+    h += `<div class="setting"><div class="grow"><div class="t">${esc(s.label ? `${s.letter} ${s.label}` : s.letter)} <span class="muted small">${esc(fmtSize(s.size))}${s.fs ? ` · ${esc(s.fs)}` : ""}</span></div>
+      <div class="d${s.state === "changed" ? " warn-text" : ""}">${esc(text)}</div>${s.strange.length ? `<div class="d warn-text">${esc(t("旁边有不是机灵放的程序：{list}", { list: s.strange.join(t("、")) }))}</div>` : ""}</div>
+      ${s.state === "none" ? "" : `<button class="btn sm" data-act="stick-show" data-id="${esc(s.letter)}">${esc(t("打开文件夹"))}</button>`}
+      ${s.block || s.state === "newer" ? "" : `<button class="btn sm ${first ? "primary" : ""}" data-act="stick-make" data-id="${esc(s.letter)}" ${S.stickBusy || S.busy ? "disabled" : ""}>${busy ? `<span class="spin"></span> ` : ""}${esc(make)}</button>`}</div>`;
+  }
+  if (S.stickDone) h += `<div class="note ok">${esc(t("放好了。先从右下角弹出 U 盘再拔；到别的电脑上打开 {letter} 里的 RigWise 文件夹，双击 RigWise.exe。Windows 会问一次权限，写着“未知发布者”，点“是”。", { letter: S.stickDone }))}</div>`;
+  return h + `<p class="muted small">${esc(t("电脑进不了 Windows 的话，U 盘版也打不开。要救里面的文件，可以把硬盘拆下来接到另一台电脑上，用“数据恢复”页读。"))}</p></div>`;
 }
 
 // ---------------------------------------------------------------- RigWise's own updates
@@ -6311,7 +6619,7 @@ function updateSettings() {
   const u = S.update;
   const s = S.settings;
   let h = `<h2 id="set-about">${esc(t("关于和更新"))}</h2><div class="panel">`;
-  if (s) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
+  if (s && !S.stick?.on) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
   if (u) {
     const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying" || !!u.checking;
     const head = t("机灵 RigWise {version}", { version: u.current });
@@ -6324,7 +6632,7 @@ function updateSettings() {
     if (u.phase !== "idle" && u.message) {
       h += `<div class="note ${UPDATE_NOTE[u.phase] ?? "info"}">${esc(u.message)}${u.phase === "downloading" ? barHtml(u.percent) : u.phase === "verifying" ? barHtml(null) : ""}</div>`;
     }
-    if (u.cannot_install) h += `<div class="muted small">${esc(u.cannot_install)}</div>`;
+    if (u.cannot_install) h += `<div class="note info">${esc(u.cannot_install)}</div>`;
     if (u.notes && (u.phase === "ready" || u.phase === "manual" || u.phase === "downloading" || u.phase === "verifying"))
       h += `<details><summary>${esc(t("机灵 {version} 更新了什么", { version: u.version }))}</summary><pre class="out">${esc(notesText(u.notes))}</pre></details>`;
   }
@@ -6359,7 +6667,7 @@ function feedbackSettings() {
     ${row(t("软件出问题"), t("闪退、报错，或者安装、清理、卸载没有按说的做。"), t("反馈"), "bug")}
     ${row(t("功能建议"), t("希望机灵多做点什么，或者哪里用着不顺手。"), t("提建议"), "feature")}
     ${row(t("论坛求助报告"), t("一页长：配置、最近 30 天的死机和硬件错误、现在的温度和功耗。已去掉个人信息，可以直接贴进求助帖，或者发给帮你看电脑的人。"), t("生成"), "forum")}
-    ${row(t("诊断报告"), t("只保存到桌面，不提交到任何地方，可以发给帮你看电脑的人。里面去掉了电脑名、用户名和序列号。"), t("导出"), "export")}
+    ${row(t("诊断报告"), t("只存成一个文件，不提交到任何地方，可以发给帮你看电脑的人。里面去掉了电脑名、用户名和序列号。"), t("导出"), "export")}
     ${link(t("安全漏洞"), t("发现机灵有安全问题（比如别的程序能借它的管理员权限做事）时用这个：只有作者能看到，不会公开。"), t("私密报告"), `${HOME}/security/advisories/new`)}
     ${link(t("使用交流"), t("问问题、交流用法、讨论硬件兼容。"), t("打开讨论区"), `${HOME}/discussions`)}
   </div>`;
@@ -6393,20 +6701,19 @@ async function feedback(kind: string) {
   const answer = await modal({
     title: exportOnly ? t("诊断报告") : t("反馈到 GitHub"),
     body: exportOnly
-      ? t("下面的诊断报告会保存到桌面，可以发给帮你看电脑的人。报告里已经去掉电脑名、Windows 用户名、用户文件夹路径、内存条序列号和网卡地址。") + admin
+      ? t("这份诊断报告可以发给帮你看电脑的人。里面已经去掉电脑名、Windows 用户名、用户文件夹路径、内存条序列号和网卡地址。") + admin
       : t("点“复制并打开 GitHub”后，在打开的反馈表单里点“诊断报告”框，按 Ctrl+V 粘贴，再写上你看到的问题。") + "\n" +
         t("GitHub 上的反馈所有人都能看到。报告里已经去掉电脑名、Windows 用户名、用户文件夹路径、内存条序列号和网卡地址；你自己写的描述里也别放个人信息。") + admin + "\n" +
-        t("提交需要一个免费的 GitHub 账号。没有的话，点“保存到桌面”，把文件发给把机灵介绍给你的人。"),
+        t("提交需要一个免费的 GitHub 账号。没有的话，点“{save}”，把文件发给把机灵介绍给你的人。", { save: saveLabel() }),
     pre: r.text,
     wide: true,
-    ok: exportOnly ? t("保存到桌面") : t("复制并打开 GitHub"),
-    extra: exportOnly ? t("复制报告") : t("保存到桌面"),
+    ok: exportOnly ? saveLabel() : t("复制并打开 GitHub"),
+    extra: exportOnly ? t("复制报告") : saveLabel(),
   });
   if (answer === "cancel") return;
   try {
     if (exportOnly ? answer === "ok" : answer === "extra") {
-      const p = await invoke<string>("save_feedback_report", { text: r.text });
-      toast(t("已保存到桌面：{file}", { file: p.split("\\").pop() }), "ok");
+      savedToast(await invoke<string>("save_feedback_report", { text: r.text }));
       return;
     }
     await navigator.clipboard.writeText(r.text);
@@ -6440,14 +6747,13 @@ async function forumReport() {
     wrap: true,
     wide: true,
     ok: t("复制报告"),
-    extra: t("保存到桌面"),
+    extra: saveLabel(),
     cancel: t("关闭"),
   });
   if (answer === "cancel") return;
   try {
     if (answer === "extra") {
-      const p = await invoke<string>("save_feedback_report", { text, short: true });
-      toast(t("已保存到桌面：{file}", { file: p.split("\\").pop() }), "ok");
+      savedToast(await invoke<string>("save_feedback_report", { text, short: true }));
       return;
     }
     await navigator.clipboard.writeText(text);
@@ -6782,7 +7088,7 @@ function render() {
   renderBanners();
   const main = $("#main");
   const pages: Record<Page, () => string> = {
-    home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, safety: pageSafety, repair: pageRepair,
+    home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, rescue: pageRescue, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, safety: pageSafety, repair: pageRepair,
     junk: pageJunk, space: pageSpace, debloat: pageDebloat, uninstall: pageUninstall, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
   };
   const scroll = main.scrollTop;
@@ -6894,6 +7200,16 @@ document.addEventListener("click", async (ev) => {
     case "und-drives": void loadUndelete(); break;
     case "und-scan": void scanUndelete(id, false); break;
     case "und-deep": void scanUndelete(id, true); break;
+    case "und-parts": void loadParts(id, false); break;
+    case "und-lost": void loadParts(id, true); break;
+    case "sticks": void loadSticks(); break;
+    case "stick-make": void makeStick(id); break;
+    case "stick-show": void invoke<string>("portable_show", { letter: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
+    case "img-load": void loadImaging(); break;
+    case "img-make": void makeImage(Number(id)); break;
+    case "img-resume": void resumeImage(id); break;
+    case "img-open": void loadParts(($("#img-path") as HTMLInputElement).value, false); break;
+    case "img-show": void invoke<string>("imaging_show").then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "und-save": void saveUndelete(); break;
     case "und-stop": S.undStopping = true; void invoke("undelete_cancel"); render(); break;
     case "und-show": void invoke<string>("undelete_show").then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
@@ -7125,6 +7441,8 @@ function typed(el: HTMLInputElement) {
   } else if (el.id === "stflt") {
     S.stFilter = el.value;
     patch("st-list", startupList());
+  } else if (el.id === "img-path") {
+    S.imgPath = (el as HTMLInputElement).value;
   } else if (el.id === "undflt") {
     S.undText = el.value;
     window.clearTimeout(undTimer);
@@ -7510,12 +7828,19 @@ async function remeasure() {
   void refreshPeaks();
 }
 
+/** Reports go onto the stick when RigWise runs from one that can be written to. */
+const toStick = () => !!S.stick?.on && !S.stick.read_only;
+const saveLabel = () => (toStick() ? t("保存到 U 盘") : t("保存到桌面"));
+function savedToast(path: string) {
+  const file = path.split("\\").pop() ?? path;
+  toast(toStick() ? t("已保存到 U 盘：{file}", { file }) : t("已保存到桌面：{file}", { file }), "ok");
+}
+
 async function exportReport() {
   H.exporting = true;
   render();
   try {
-    const p = await invoke<string>("export_report");
-    toast(t("已保存到桌面：{file}", { file: p.split("\\").pop() }), "ok");
+    savedToast(await invoke<string>("export_report"));
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -7622,7 +7947,7 @@ function pageHardware() {
   h += `<div class="toolbar"><span class="muted">${esc(o.computer)} · ${esc(paren(`${o.name} ${o.version}`, o.build))}</span><span class="grow"></span>
     <button class="btn" data-act="hw-load" ${H.hwLoading ? "disabled" : ""}>${H.hwLoading ? `<i class="spin"></i> ${esc(t("读取中"))}` : esc(t("重新读取"))}</button>
     <button class="btn" data-act="feedback" data-id="forum" ${feedbackBusy ? "disabled" : ""}>${feedbackBusy === "forum" ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(t("论坛求助报告"))}</button>
-    <button class="btn" data-act="hw-export" ${H.exporting ? "disabled" : ""}>${H.exporting ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(t("导出配置报告到桌面"))}</button></div>`;
+    <button class="btn" data-act="hw-export" ${H.exporting ? "disabled" : ""}>${H.exporting ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(toStick() ? t("导出配置报告到 U 盘") : t("导出配置报告到桌面"))}</button></div>`;
 
   const tips = tipsHtml();
   const unread = hwMissing().length ? t("{list}这次没查成。", { list: hwMissing().join(t("、")) }) : "";
@@ -8755,6 +9080,7 @@ function onPcChange(act: string, el: HTMLInputElement | HTMLSelectElement) {
   switch (act) {
     case "und-to": S.undTo = v; break;
     case "und-kind": S.undKind = v; void listUndelete(); break;
+    case "und-which": S.undWhich = v; void listUndelete(); break;
     case "und-programs": S.undPrograms = checked; void listUndelete().then(render); break;
     case "und-all": S.undSel.clear(); if (checked) S.undList?.all.forEach((x) => S.undSel.add(String(x[0]))); render(); break;
     case "oc-tips": H.oc = checked; localStorage.setItem("oc-tips", checked ? "1" : "0"); void loadTips(); break;
@@ -8792,6 +9118,17 @@ function goPage(p: Page, from: Page | null = S.page) {
 
 // ------------------------------------------------------------------ start
 (async () => {
+  S.stick = await invoke<StickInfo>("portable_info").catch(() => null);
+  if (S.stick?.on) {
+    // a stick's window starts without a memory: what was kept goes in, then the page starts with it
+    if (!sessionStorage.getItem("looks")) {
+      sessionStorage.setItem("looks", "1");
+      const kept = Object.entries(await invoke<Record<string, string>>("portable_looks", { new: null }).catch(() => ({}))).filter((x) => LOOKS.includes(x[0]) && localStorage.getItem(x[0]) !== x[1]);
+      kept.forEach(([k, v]) => localStorage.setItem(k, v));
+      if (kept.length) return location.reload();
+    }
+    keepLooks();
+  }
   if (zoom !== 1) void setZoom(zoom);
   await initI18n();
   applyStaticText();

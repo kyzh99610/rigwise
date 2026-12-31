@@ -2462,7 +2462,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("报告时间"), &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
     line(
         &tr!("生成工具"),
-        &tr!("机灵 RigWise {version}（作者 {author}，免费开源：{url}）", version = env!("CARGO_PKG_VERSION"), author = "kyzh99610", url = "github.com/kyzh99610/rigwise"),
+        &tr!("机灵 RigWise {version}（作者 {author}，免费开源：{url}）", version = env!("CARGO_PKG_VERSION"), author = crate::util::AUTHOR, url = crate::util::HOME),
     );
     line(&tr!("电脑名"), &h.os.computer);
     line(&tr!("系统"), &tr!("{name} {version}（Build {build}，{arch}）", name = h.os.name, version = h.os.version, build = h.os.build, arch = h.os.arch));

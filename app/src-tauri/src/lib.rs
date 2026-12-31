@@ -32,6 +32,7 @@ mod wufix;
 mod yaml;
 mod hw;
 mod igcl;
+mod imaging;
 mod nvml;
 mod nvapi;
 mod gddr;
@@ -40,6 +41,7 @@ mod adlx;
 mod accel;
 mod display;
 mod pdh;
+mod portable;
 mod clock;
 mod procs;
 mod sensors;
@@ -86,6 +88,8 @@ mod feedback;
 mod defender;
 mod undel_fat;
 mod undel_ntfs;
+mod undel_kinds;
+mod undel_parts;
 mod undel_raw;
 mod moving;
 mod undelete;
@@ -1265,6 +1269,62 @@ async fn undelete_list(filter: undelete::Filter) -> Result<undelete::Listed, Str
     blocking(move || undelete::list(&filter)).await
 }
 
+/// The partitions of a disk or an image; `all`: also those no partition table names. Reads only.
+#[tauri::command]
+async fn undelete_partitions(app: AppHandle, state: State<'_, AppState>, what: String, all: bool) -> Result<undelete::Partitions, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("查找丢失的分区"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        undelete::partitions(&what, all, &Reporter::new(&app, "undelete"))
+    })
+    .await?
+}
+
+/// 做镜像 (imaging.rs): the disks, and the images that are there already.
+#[tauri::command]
+async fn imaging_disks() -> Result<(Vec<imaging::Disk>, Vec<imaging::Image>), String> {
+    blocking(|| (imaging::disks(), imaging::images())).await
+}
+
+#[tauri::command]
+async fn imaging_targets(number: u32) -> Result<Vec<imaging::Target>, String> {
+    blocking(move || imaging::targets(number)).await?
+}
+
+/// Reads a disk out into a file on another drive.
+#[tauri::command]
+async fn imaging_make(app: AppHandle, state: State<'_, AppState>, number: u32, letter: String) -> Result<imaging::Made, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("给硬盘做镜像"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        imaging::make(number, &letter, &Reporter::new(&app, "imaging"))
+    })
+    .await?
+}
+
+/// Goes on with an image that isn't finished.
+#[tauri::command]
+async fn imaging_resume(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<imaging::Made, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("给硬盘做镜像"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        imaging::resume(&path, &Reporter::new(&app, "imaging"))
+    })
+    .await?
+}
+
+/// Opens the folder of the image that was made last.
+#[tauri::command]
+fn imaging_show() -> Result<String, String> {
+    imaging::show()
+}
+
 /// Copies the chosen files into a new folder on another drive.
 #[tauri::command]
 async fn undelete_save(app: AppHandle, state: State<'_, AppState>, ids: Vec<usize>, letter: String) -> Result<undelete::Saved, String> {
@@ -1276,6 +1336,40 @@ async fn undelete_save(app: AppHandle, state: State<'_, AppState>, ids: Vec<usiz
         undelete::save(&ids, &letter, &Reporter::new(&app, "undelete"))
     })
     .await?
+}
+
+// ------------------------------------------------------------------ on a USB stick (portable.rs)
+
+#[tauri::command]
+async fn portable_info() -> Result<portable::Info, String> {
+    blocking(portable::info).await
+}
+
+/// The sticks RigWise could go onto, and what is on them now. Reads only.
+#[tauri::command]
+async fn portable_sticks() -> Result<Vec<portable::Stick>, String> {
+    blocking(portable::sticks).await
+}
+
+#[tauri::command]
+async fn portable_make(state: State<'_, AppState>, letter: String, clean: bool) -> Result<portable::Stick, String> {
+    let guard = begin(&state, tr!("制作 U 盘版"))?;
+    blocking(move || {
+        let _g = guard;
+        portable::make(&letter, clean)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn portable_show(letter: String) -> Result<String, String> {
+    blocking(move || portable::show(&letter)).await?
+}
+
+/// How the window looks (theme, zoom …): `new` keeps it on the stick, without it what is there is read.
+#[tauri::command]
+async fn portable_looks(new: Option<serde_json::Map<String, serde_json::Value>>) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    blocking(move || portable::looks(new)).await
 }
 
 /// Opens the folder the found files were saved into.
@@ -1815,6 +1909,7 @@ fn open_folder(which: String) {
     let p = match which.as_str() {
         "logs" => util::sub_dir("logs"),
         "backups" => util::sub_dir("backups"),
+        "stick" => portable::root().unwrap_or_else(util::data_dir),
         _ => util::data_dir(),
     };
     util::open_folder(&p);
@@ -1978,7 +2073,12 @@ fn desktop_dir() -> std::path::PathBuf {
 
 #[tauri::command]
 async fn export_report() -> Result<String, String> {
-    blocking(|| {
+    blocking(pc_report).await?
+}
+
+/// The report about this PC, as a file: also without a window (`portable::without_window`).
+fn pc_report() -> Result<String, String> {
+    {
         let mut h = cached_hw();
         let private = feedback::Private::here(&h);
         h.cpu_recent = sensors::recent_cpu_power();
@@ -1999,15 +2099,26 @@ async fn export_report() -> Result<String, String> {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
+        let problems = system::wmi().and_then(|w| system::problem_devices(&w));
+        match &problems {
+            Ok(all) if all.is_empty() => {}
+            Ok(all) => {
+                text.push_str(&format!("\n{}\n", tr!("有问题的设备")));
+                for p in all {
+                    text.push_str(&format!("  · {}: {}\n", p.name, tr!("{meaning}（代码 {code}）", meaning = p.meaning, code = p.code)));
+                }
+            }
+            Err(_) => text.push_str(&format!("\n  {}: {}\n", tr!("没读到"), tr!("设备列表"))),
+        }
         save_to_desktop(&tr!("电脑配置报告"), &feedback::scrub(&text, &private))
-    })
-    .await?
+    }
 }
 
 /// A text file on the desktop (UTF-8 with BOM, CRLF, so Notepad and WeChat show it right), shown
 /// in Explorer; returns its path.
 fn save_to_desktop(name: &str, text: &str) -> Result<String, String> {
-    let path = desktop_dir().join(format!("{name}_{}.txt", chrono::Local::now().format("%Y%m%d_%H%M%S")));
+    let folder = portable::reports_dir().unwrap_or_else(desktop_dir);
+    let path = folder.join(format!("{name}_{}.txt", chrono::Local::now().format("%Y%m%d_%H%M%S")));
     let mut bytes = "\u{feff}".as_bytes().to_vec();
     bytes.extend_from_slice(text.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
     std::fs::write(&path, bytes).map_err(|e| tr!("保存失败：{e}", e))?;
@@ -2505,6 +2616,8 @@ pub fn run() {
     }
     #[cfg(debug_assertions)]
     drop_own_console();
+    // on a USB stick: this PC's folder there, with the stick's settings
+    portable::start();
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     crashlog::install();
@@ -2528,6 +2641,7 @@ pub fn run() {
     if elevation::ask_at_start() {
         instance::release();
         if elevation::relaunch_at_start() {
+            portable::hand_over();
             return;
         }
         // declined: take the lock back (if another copy took it meanwhile, that one is in front now)
@@ -2574,11 +2688,17 @@ pub fn run() {
         (false, true) => Some("webview-dev"),
         (false, false) => None,
     };
-    if let Some(name) = webview_dir {
-        let dir = util::data_dir().join(name);
+    // on a stick they lie on the PC and go with the window
+    if let Some(dir) = portable::webview_dir().or_else(|| webview_dir.map(|name| util::data_dir().join(name))) {
         let _ = std::fs::create_dir_all(&dir);
         // SAFETY: still single-threaded here, before Tauri or any worker thread starts.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir) };
+    }
+    if portable::without_window(pc_report) {
+        startup_guard::finish();
+        instance::release();
+        portable::clean_up();
+        return;
     }
     // Development builds only: `--debug-port=<n>` (passed on by an admin relaunch, see
     // elevation::relaunch_elevated) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
@@ -2608,7 +2728,7 @@ pub fn run() {
                 Some(format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"));
         }
     }
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
@@ -2693,10 +2813,21 @@ pub fn run() {
             undelete_drives,
             undelete_scan,
             undelete_list,
+            undelete_partitions,
+            imaging_disks,
+            imaging_targets,
+            imaging_make,
+            imaging_resume,
+            imaging_show,
             undelete_save,
             scan_moving,
             undelete_cancel,
             undelete_show,
+            portable_info,
+            portable_sticks,
+            portable_make,
+            portable_show,
+            portable_looks,
             install_smartctl,
             open_vendor_tool,
             install_vendor_tool,
@@ -2764,10 +2895,12 @@ pub fn run() {
             if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {
                 tray::show(app.handle());
             }
-            tray::create(app.handle())?;
             instance::listen(app.handle());
-            // the installer asks a running RigWise to quit before it replaces it
-            elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
+            if !portable::on() {
+                tray::create(app.handle())?;
+                // the installer asks a running RigWise to quit before it replaces it
+                elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
+            }
             updater::start(app.handle().clone());
             if !startup_guard::holding() {
                 start_measuring(app.handle());
@@ -2780,7 +2913,7 @@ pub fn run() {
             }
             match e {
                 // "close to tray" setting: hide instead of quitting (the tray menu has 退出)
-                tauri::WindowEvent::CloseRequested { api, .. } if settings::load().close_to_tray => {
+                tauri::WindowEvent::CloseRequested { api, .. } if !portable::on() && settings::load().close_to_tray => {
                     api.prevent_close();
                     let _ = w.hide();
                 }
@@ -2796,15 +2929,21 @@ pub fn run() {
             }
         })
         .build(context)
-        .expect("error while building tauri application")
-        .run(|_app, event| {
-            if let tauri::RunEvent::Exit = event {
-                sensors::finish_log();
-                ring0::clean_exit();
-                startup_guard::finish();
-                instance::release();
-            }
-        });
+        .expect("error while building tauri application");
+    let at_exit = |_: &AppHandle, event: tauri::RunEvent| {
+        if let tauri::RunEvent::Exit = event {
+            sensors::finish_log();
+            ring0::clean_exit();
+            startup_guard::finish();
+            instance::release();
+        }
+    };
+    if portable::on() {
+        let code = app.run_return(at_exit);
+        portable::clean_up();
+        std::process::exit(code);
+    }
+    app.run(at_exit);
 }
 
 /// Real scans on this PC (read-only). Run with: cargo test --lib live -- --ignored --nocapture

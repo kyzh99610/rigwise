@@ -207,7 +207,9 @@ fn load_in(dir: &Path) -> Settings {
 }
 
 pub fn save(s: &Settings) -> Result<(), String> {
-    save_in(&data_dir(), s)
+    save_in(&data_dir(), s)?;
+    crate::portable::share(s);
+    Ok(())
 }
 
 fn save_in(dir: &Path, s: &Settings) -> Result<(), String> {
