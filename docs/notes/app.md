@@ -241,7 +241,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - On a PC that doesn't start Windows any more the same exe opens the rescue mode (next section).
 - Tried on the 13900KS (2026-12-31) from a folder with the marker file, elevated, window hidden: settings, looks, log and report landed in the folder, the theme was there again at the next start, a window that was killed left its temp folder and the next start removed it, closing the window ended the process within 1 s and removed the temp folder, and neither the installed RigWise's settings nor its data folder changed.
 - Tried on the 13900KS (2026-12-31) with a real 16 GB stick (exFAT): the button wrote it in 19 to 26 s (a debug build of 58 MB) and the copy was the same as the original; started from the stick it kept settings, log and report there, closed within 1 s and left nothing in LOCALAPPDATA or %TEMP%.
-  Never tried: another PC, UAC from a stick, a stick pulled out while it runs.
+  The published 0.11.0 was opened from that stick through UAC the same day, beside the installed one: both ran elevated with their own settings and logs.
+  Never tried: another PC, a stick pulled out while it runs.
 
 ## 救援模式: a PC that doesn't start Windows (rescue.rs, rescue_ui.rs, regf.rs, since 2026-12-31)
 
