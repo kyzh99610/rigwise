@@ -276,6 +276,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   So when a wipe fails, the volumes that are still there get their old letters back (`letters_back`), and the new volume gets its letter also when its format failed.
   Windows takes the partitions for gone after `Clear`, also when the card stored no change, so the partition table is read again first (IOCTL_DISK_UPDATE_PROPERTIES).
   Tried on a virtual disk whose start and end were written back after `Clear` (`live_letter_after_a_card_that_kept_all`, 13900KS, 2026-12-30): without that no volume was there after 5 s, with it the old letter was back; not tried with a really defective card.
+  A wipe with a new volume gives a slot without a letter one again: the 128 GB card in that slot came back as F: (13900KS, 2026-12-30).
   Not checked: whether a card that is wiped and left without a volume leaves its slot without a letter too.
 - The disk page says so when an external drive holds a partition for files and none of its partitions has a letter (`disk::letterless`), and names Disk Management and the wipe as ways out.
 - 彻底擦除 has an NVMe drive destroy its data itself through IOCTL_STORAGE_REINITIALIZE_MEDIA (Windows 11, data disks only; Microsoft gives no guarantee of what the drive does).
@@ -291,6 +292,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   A real SSD too, with its owner's yes: a Samsung 980 PRO 2 TB in a USB enclosure (ROG Strix Arion, "ESD-S1C"), as it came (exFAT), as an old Windows disk with four partitions, locked with BitLocker and as an MBR disk: 7 to 8 s with a new volume, 3 s without; no Explorer window came up, and a second enclosure of the same kind and Windows' own disk stayed as they were.
   A disk locked with BitLocker shows its partition without a file system, so the page says that its content can't be read.
   Also a 16 GB USB stick (6 to 12 s), a 128 GB microSD card in a reader (3 to 7 s), both from and to the empty state and with one exFAT volume, and a WD_BLACK SN850X 2 TB without partitions in the second enclosure, whose NTFS format took 25 s.
+  Two 128 GB cards that had just passed a full write and read test, and the stick, took 7 s each with one exFAT volume; the stick and the second card kept their letters (2026-12-30).
   The button in the real window: the owner cleared the 16 GB stick with it on the 13900KS (elevated test build, 2026-12-29), 15 s from the click to an empty exFAT drive with its old letter, while the start-up scans were still running.
   With the changes of 2026-12-30 a 6 GB virtual disk was wiped again on the 7945HX (4f8c1bc, elevated): refused after 8 s while a file was open, one NTFS volume (6 s), made up like a card (3 s) and left empty (3 s);
   the partitions and the first and last MiB of its three real drives were the same before and after.
