@@ -594,8 +594,17 @@ struct Clear {
 }
 
 /// The only place that takes partitions off a disk.
+/// How the disk is partitioned now: 0 = no partition table, as a new drive comes, 1 = MBR, 2 = GPT.
+fn style(w: &WMIConnection, d: &WipeDisk) -> Result<Option<u16>, String> {
+    Ok(ask(w)?.disks.iter().find(|r| text(r, "Path") == d.path).and_then(|r| text(r, "PartitionStyle").parse().ok()))
+}
+
 fn clear(w: &WMIConnection, d: &WipeDisk) -> Result<(), String> {
     may_wipe(d.bus_type)?;
+    // Windows doesn't clear a disk without a partition table (41000), and what its first sectors hold would stay
+    if style(w, d)? == Some(0) {
+        call::<DiskPath>(w, &d.object, "Initialize", Initialize { PartitionStyle: layout(d.removable, d.size).0 })?;
+    }
     call::<DiskPath>(w, &d.object, "Clear", Clear { RemoveData: true, RemoveOEM: true })
 }
 
@@ -855,14 +864,14 @@ fn wait_for<T>(secs: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
 /// One volume over the whole empty disk; its drive letter. It gets the letter only once it is formatted:
 /// Explorer asks to format a drive that appears without a file system.
 fn make_volume(w: &WMIConnection, d: &WipeDisk) -> Result<String, String> {
-    let (style, fs) = layout(d.removable, d.size);
+    let (wanted, fs) = layout(d.removable, d.size);
     // Windows shows an empty stick or card as set up already (MBR) and refuses to do it again
-    let now = ask(w)?.disks.iter().find(|r| text(r, "Path") == d.path).map(|r| number(r, "PartitionStyle") as u16).unwrap_or(0);
+    let now = style(w, d)?.unwrap_or(0);
     if now == 0 {
-        call::<DiskPath>(w, &d.object, "Initialize", Initialize { PartitionStyle: style })?;
+        call::<DiskPath>(w, &d.object, "Initialize", Initialize { PartitionStyle: wanted })?;
     }
     // type 7 is what NTFS and exFAT have on an MBR disk
-    let mbr = (if now == 0 { style } else { now } == 1).then_some(7);
+    let mbr = (if now == 0 { wanted } else { now } == 1).then_some(7);
     call::<DiskPath>(w, &d.object, "CreatePartition", CreatePartition { UseMaximumSize: true, AssignDriveLetter: false, MbrType: mbr })?;
     let mine = || -> Option<PartitionPath> {
         let all = w.query::<PartitionPath>().ok()?;
@@ -1389,6 +1398,9 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "works");
             std::fs::remove_file(&file).unwrap();
         }
-        assert!(wipe(&d.key, true, false, false, &Reporter::silent("test")).is_err(), "the old key no longer fits");
+        // an empty disk that stays empty is still the same one
+        if set("RIGWISE_WIPE_VOLUME") || !d.parts.is_empty() {
+            assert!(wipe(&d.key, true, false, false, &Reporter::silent("test")).is_err(), "the old key no longer fits");
+        }
     }
 }

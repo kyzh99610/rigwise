@@ -271,6 +271,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   up to 0.10.0 the wipe then said that partitions were still there, and left the drive without a volume (16 GB stick, 13900KS, 2026-12-30).
   When only that partition is left and the first 64 KB read as zeros, `new_table` writes an empty partition table (IOCTL_DISK_CREATE_DISK), after which the volume can be made.
   Tried on that stick without anything on it and with exFAT from the first byte on: 11 and 10 s, one empty exFAT volume with the old letter.
+- A drive without a partition table (Windows calls it RAW, as a new one comes) isn't cleared by Windows (error 41000): up to 0.10.0 the wipe failed with that, so a new drive couldn't be set up with it.
+  It is initialized first now, then cleared, so that nothing stays in its first sectors either (a 980 PRO in a USB enclosure whose every sector had been overwritten, left empty in 7 s and with one NTFS volume in 14 s; an SN850X the same way in 16 s; 13900KS, 2026-12-30).
 - The list says how much of a drive no partition holds, from 1 GB on, and names a drive as the disk page does, with its maker (`name_of`; `Model` alone is only the product's name on a stick).
 - Every volume is locked first (FSCTL_LOCK_VOLUME, 8 s of tries) and dismounted only once all locks are had; when one is refused, nothing has changed.
 - After `Clear` the partition list is read again; the page says what that shows, not what the call returned.
