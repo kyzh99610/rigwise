@@ -3836,6 +3836,9 @@ const tipKey = (x: Tip) => (x.renew ? `${x.id}@${x.renew}` : x.id);
 const tipHidden = (x: Tip) => !!S.settings?.ignored_tips?.includes(tipKey(x));
 const shownTips = () => (H.tips ?? []).filter((x) => !tipHidden(x));
 const hwWarn = () => shownTips().filter((x) => x.level === "warn").length;
+/** hidden warnings that still hold: with one of them the overview doesn't say that nothing was found (7700X,
+ *  2026-12-31: three blue screens on the hardware page, "no problems" on its card) */
+const hwHidden = () => (H.tips ?? []).filter((x) => x.level === "warn" && tipHidden(x)).length;
 
 /** badge text and style of one page ("" = none); "bad" is red, "soft" grey, "" the normal red count */
 function pageBadge(p: Page): [string, string] {
@@ -4278,6 +4281,7 @@ function summarySentence() {
   else if (S.catLoading) first = t("正在微软官方驱动目录里按硬件 ID 查找…");
   else if (catIncomplete()) first = t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
   else if (gaps.length) first = t("查到的部分没有要处理的事。");
+  else if (hwHidden()) first = t("没有新问题：软件、驱动、系统更新都是最新的，硬盘也健康。");
   else first = t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
   return sentences([first, ...gaps]);
 }
@@ -4395,7 +4399,7 @@ function pageHome() {
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? "" : safetyCard()}
-    ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : hwMissing().length ? t("{list} 这次没查成", { list: hwMissing().join(t("、")) }) : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0 && !hwMissing().length)}
+    ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : hwMissing().length ? t("{list} 这次没查成", { list: hwMissing().join(t("、")) }) : hwHidden() ? t("没有新问题，隐藏了 {n} 条", { n: hwHidden() }) : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0 && !hwMissing().length)}
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
     ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : S.stUnread.length ? t("{list} 这次没查成", { list: S.stUnread.join(t("、")) }) : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0 && !S.stUnread.length)}

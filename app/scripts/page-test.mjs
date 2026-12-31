@@ -579,6 +579,24 @@ const CASES = {
       await open(a);
       if (!/attn.*SOURCE/.test(await card(page))) out.push(`${page}: a source couldn't be read, but its card says: ${await card(page)}`);
     }
+    // a hidden warning still holds: the overview says that one is hidden, not that nothing was found
+    const tip = (level, renew) => ({ id: "restarts", renew, level, area: "AREA", title: "SAMPLE TIP", detail: "", how: [] });
+    for (const [what, tips, hidden, said, good] of [
+      ["nothing is hidden", [], [], "没有发现问题", true],
+      ["a warning is hidden", [tip("warn", "1")], ["restarts@1"], "没有新问题，隐藏了 1 条", false],
+      ["only a piece of advice is hidden", [tip("info", "")], ["restarts"], "没有发现问题", true],
+      ["a hidden warning is over", [], ["restarts@1"], "没有发现问题", true],
+      ["it happened again since it was hidden", [tip("warn", "2")], ["restarts@1"], "条建议处理", false],
+    ]) {
+      const a = structuredClone(FINE);
+      a.hw_tips = tips;
+      a.get_settings.ignored_tips = hidden;
+      await open(a);
+      const [c, s] = [await card("hardware"), await summary()];
+      if (!c.endsWith(said)) out.push(`hardware: ${what}, but its card says: ${c}`);
+      if (s.includes(GOOD) !== good || (said.includes("隐藏") && !s.includes("没有新问题"))) out.push(`${what}, but the overview says: ${s}`);
+      if (process.env.RIGWISE_SHOTS && said.includes("隐藏")) fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, "hidden-tip.png"), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+    }
     // the hardware page itself: "nothing to fix" only when every record was read
     for (const missing of [[], ["SOURCE"]]) {
       const a = structuredClone(FINE);
