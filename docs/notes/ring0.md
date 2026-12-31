@@ -46,6 +46,12 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
   `msr::PchThermal`, row 芯片组温度 (PCH) in the monitor's 主板 group;
   checked on the 13900KS's Z690 2026-12-17, elevated: raw 0x23F / 0x240 = 63 / 64 °C, HWiNFO's "Intel PCH" showed 64 °C on the same PC;
   the sampler's row read 62 °C in `live_sensors`, and the diagnostics file shows the module's identity, there route 2, eSPI 0x7A84 at 0:1F.0, PWRM 0xFE000000 size 0x2000, plus the raw value).
+- AMD's 600 and 800 series chipsets (Promontory 21): RigWise can't read their temperature yet (looked up on 2026-12-31; the maintainer wants the reading).
+  The sensor sits behind the chipset's USB controllers (1022:43F7, 43F9, 43FA, 43FC, 43FD; one per chipset chip, so an X670E has two), and Linux's `prom21-xhci` driver and its documentation describe how it is read.
+  PawnIO loads signed modules only, and the newest release (0.2.12) has none for it: `AMDProm21Thermal` is an open pull request (namazso/PawnIO.Modules, number 129) that nobody has tried on hardware so far.
+  A read isn't a pure read: a selector goes into an index register of the working USB controller and the old value comes back afterwards, so the maintainer has to approve that write before RigWise uses it.
+  °C = raw × 0.9066 − 78.624 was worked out from HWiNFO's values, not published by AMD; on the 7700X HWiNFO's 59.2 and 60.1 °C are exactly raw 152 and 153 (2026-12-31).
+  When it comes: rows without “first” and “second” chipset, because nobody confirmed the order, and nothing read from a controller that sleeps.
 - Not used: LpcACPIEC (only raw port I/O on 0x62 / 0x66, the EC transaction is left to the caller and would race Windows' own EC driver).
 - **Shared-bus etiquette:** hold the global mutexes other tools use: `Global\Access_SMBUS.HTP.Method` (SMBus), `Global\Access_ISABUS.HTP.Method` (Super I/O), `Global\Access_PCI` (AMD SMN index/data).
 - Windows says which process holds such a mutex without taking it: `NtQueryMutant` with MutantOwnerInformation, on a handle opened with MUTANT_QUERY_STATE (`ring0::lock_holder`; `sensors::bus_users`, the known monitors that run, is only for when Windows names nobody).
