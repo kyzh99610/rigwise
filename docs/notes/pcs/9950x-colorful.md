@@ -125,6 +125,11 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   2 hours of the gentle memory test in the installed 0.9.1 (the owner asked for it; 22:58:59 to 00:59:03 on 12-27): 15.61 of 31 GB locked, 16.91 TB verified, 184 rounds, no error, no WHEA event.
   For the rest of the memory the owner ran Windows' own memory diagnostic (12-27, 01:10 to 01:28, 1094 s, 12 tests, same settings): 8,100,735 pages (30.9 GB) tested, 2,972 (12 MB) not, no bad page (MemoryDiagnostics-Results 1101 and 1201).
   It ran without a CPU temperature, because low-level reading was still suspended there, and awake for 2 h 3 min without a freeze: one start, which settles nothing; the sleeps and wakes are still to come.
+- With those two modules (to the afternoon of 12-27) no freeze in about 4 hours awake: two starts and two wakes from S3 (08:11, 15:01) all got past the first 21 minutes, no WHEA event; too few to conclude anything.
+  The log ends at 15:28:17 on 12-27: the power was cut while it slept (Kernel-Power 41 with SleepInProgress 4), which is no freeze.
+- Since the start at 21:21:11 on 12-30, counted anew from there: the four Kingston modules are back at 5600 (AMD names 3600 for four of them), the RTX 4060 Ti is back (Gen4 x8, with the display) beside the Arc B580 and the processor's graphics; board, BIOS 0013T and drive are the same.
+  Every freeze so far came with those four modules.
+  The owner turned fast startup off on 12-27 and hibernation on 12-30; S3 sleep is still there.
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
   Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
 - No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
