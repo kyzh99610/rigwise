@@ -192,8 +192,21 @@ fn amd_am5(f: &Facts) -> bool {
 
 // ------------------------------------------------------------------ processors
 
-/// Intel 13th/14th gen desktop (Raptor Lake die, CPUID model 0xB7): Vmin shift. The tips already
-/// warn about old microcode (`tips::vmin_affected`), so this entry makes no tip of its own.
+/// "i5" and whether it is a K model, from "Intel(R) Core(TM) i5-14600KF".
+fn core_line(name: &str) -> Option<(&str, bool)> {
+    let word = name.split_whitespace().find(|w| ["i3-", "i5-", "i7-", "i9-"].iter().any(|p| w.starts_with(p)))?;
+    Some((&word[..2], word.contains('K')))
+}
+
+/// A desktop chip with Vmin shift: 13th/14th gen on the Raptor Lake die (CPUID model 0xB7), but only an i9, an
+/// i7 or an i5 K. Intel names the i5 without K and the i3 as not affected (update of September 2024), and the
+/// die alone doesn't tell: an i5-14400 is made from either one.
+pub(crate) fn vmin_chip(family: u32, model: u32, mobile: bool, name: &str) -> bool {
+    family == 6 && model == 0xB7 && !mobile && core_line(name).is_some_and(|(line, k)| matches!(line, "i7" | "i9") || line == "i5" && k)
+}
+
+/// Intel 13th/14th gen desktop: Vmin shift. The tips already warn about old microcode
+/// (`tips::vmin_affected`), so this entry makes no tip of its own.
 fn intel_vmin(f: &Facts) -> Known {
     let mut k = entry(
         "8c1e2f40",
@@ -203,7 +216,11 @@ fn intel_vmin(f: &Facts) -> Known {
         "https://www.intel.com/content/www/us/en/support/articles/000102331/processors.html",
     );
     k.own_tip = true;
-    if !(f.intel && f.family == 6 && f.model == 0xB7 && !f.mobile) {
+    if !(f.intel && vmin_chip(f.family, f.model, f.mobile, &f.cpu_name)) {
+        // the same generation, so its owner may have read about it
+        if f.intel && f.family == 6 && matches!(f.model, 0xB7 | 0xBF) && !f.mobile && core_line(&f.cpu_name).is_some_and(|c| matches!(c, ("i3", _) | ("i5", false))) {
+            return k.set("ok", f.cpu_name.clone(), tr!("Intel 说，13/14 代桌面处理器里不带 K 的 i5 和 i3 不受这个问题影响。"), &[]);
+        }
         return k;
     }
     let dev = match f.microcode {
@@ -1047,8 +1064,15 @@ mod tests {
         assert_eq!(intel_vmin(&f(None)).state, "unknown");
         // HX laptop chips on the same die: not affected according to Intel
         assert_eq!(intel_vmin(&Facts { mobile: true, ..f(Some(0x104)) }).state, "none");
-        // i5 on the Alder Lake die
-        assert_eq!(intel_vmin(&Facts { model: 0xBF, ..f(Some(0x104)) }).state, "none");
+        // what Intel says is not affected, on either die: the i5 without K and the i3
+        let named = |model, name: &str| intel_vmin(&Facts { model, cpu_name: name.into(), ..f(Some(0x129)) }).state;
+        for (model, name) in [(0xB7, "Intel(R) Core(TM) i5-14400"), (0xB7, "Intel(R) Core(TM) i5-14600"), (0xBF, "13th Gen Intel(R) Core(TM) i5-13400F"), (0xBF, "Intel(R) Core(TM) i3-14100")] {
+            assert_eq!(named(model, name), "ok", "{name}");
+        }
+        for name in ["13th Gen Intel(R) Core(TM) i5-13600K", "Intel(R) Core(TM) i5-14600KF", "Intel(R) Core(TM) i7-14700", "Intel(R) Core(TM) i9-14900F"] {
+            assert_eq!(named(0xB7, name), "bad", "{name}");
+        }
+        assert_eq!(named(0xB7, "Intel(R) Xeon(R) E-2488"), "none");
     }
 
     fn nic(name: &str, id: &str, driver: &str) -> Facts {

@@ -3296,6 +3296,7 @@
   "Intel 没有给出驱动目录的校验值，没法核对": "Intel gave no checksum for the driver catalog, so it can't be checked",
   "下载的驱动目录和 Intel 给的校验值不符": "The downloaded driver catalog doesn't match the checksum Intel gave",
   "13/14 代酷睿桌面处理器：电压过高导致逐渐损坏（Vmin Shift，“缩缸”）": "13th/14th-gen Core desktop processors: gradual degradation from excessive voltage (Vmin Shift)",
+  "Intel 说，13/14 代桌面处理器里不带 K 的 i5 和 i3 不受这个问题影响。": "Intel says that among 13th/14th-gen desktop processors, the i5 models without a K and the i3 models aren't affected by this issue.",
   "{cpu} · 微码 {mc}": "{cpu} · microcode {mc}",
   "到主板官网下载最新 BIOS（要求微码 0x12F 或更新），刷完后选择 Intel 默认设置（Intel Default Settings）": "Download the latest BIOS from your motherboard maker's website (it must have microcode 0x12F or newer), and after flashing it, choose Intel Default Settings",
   "微码已包含 Intel 对这个问题的修复（0x12F 或更新）。修复只能防止继续损坏：之前就已经不稳定的处理器，Intel 延长了 2 年保修。": "The microcode includes Intel's fix for this problem (0x12F or newer). The fix only prevents further damage: for processors that were already unstable, Intel has extended the warranty by 2 years.",

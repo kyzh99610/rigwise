@@ -214,12 +214,11 @@ fn raptor_desktop(h: &HwInfo) -> bool {
     is_intel(h) && h.cpu.family == 6 && matches!(h.cpu.model, 0xB7 | 0xBF) && !h.cpu.mobile
 }
 
-/// 13th/14th-gen desktop chips on the Raptor Lake die (CPUID 0xB0671, model 0xB7): the ones hit by
-/// the Vmin-shift problem, with microcode 0x12B / 0x12F. Model 0xBF (i5 / i3 on Alder Lake dies)
-/// uses Alder Lake microcode numbers (0x2C–0x3A) and was not affected; neither were the mobile HX
-/// chips on the same die, according to Intel.
+/// The desktop chips hit by the Vmin-shift problem (`known::vmin_chip`), with microcode 0x12B / 0x12F.
+/// Model 0xBF (i5 / i3 on Alder Lake dies) uses Alder Lake microcode numbers (0x2C–0x3A) and was not
+/// affected; neither were the mobile HX chips on the Raptor Lake die, according to Intel.
 fn vmin_affected(h: &HwInfo) -> bool {
-    is_intel(h) && h.cpu.family == 6 && h.cpu.model == 0xB7 && !h.cpu.mobile
+    is_intel(h) && crate::known::vmin_chip(h.cpu.family, h.cpu.model, h.cpu.mobile, &h.cpu.name)
 }
 
 /// The newest microcode Intel has published for a CPU (family, model, stepping → revision, year,
@@ -919,7 +918,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     // switch with their maker's performance modes.
     if let (Some(n), false) = (h.os.cpu_min_state.filter(|v| *v >= 90), h.board.laptop) {
         let plan = if h.os.power_plan.is_empty() { tr!("当前计划") } else { h.os.power_plan.clone() };
-        let raptor = raptor_desktop(h);
+        let raptor = vmin_affected(h);
         let mut detail = tr!("这样只要有一点点活（开着浏览器、聊天软件），处理器核心就升到最高频率和电压，不会按需降下来：多耗电、多发热，风扇更吵，平时用和玩游戏都几乎不会因此更快。Windows 默认的“平衡”计划按需要升降频率，有负载时一样能跑满。");
         if raptor {
             detail.push_str(&tr!("Intel 说 13、14 代台式机处理器的不稳定（Vmin 偏移）和空闲、轻负载时偏高的电压有关；这个设置让核心在轻负载时也保持最高频率和对应的高电压。"));
@@ -2860,7 +2859,13 @@ mod tests {
         // older than 0x12F: the Vmin warning says to update the BIOS already
         h.cpu.microcode = "0x129".into();
         assert!(has(&h).is_none());
-        // an i5 on the Alder Lake die: the Vmin sentence doesn't apply
+        // an i5 without K isn't affected by the Vmin shift, on whichever die: only the newer microcode is named
+        let mut i5 = intel(0xB7, "Intel(R) Core(TM) i5-14400", "0x129");
+        i5.cpu.stepping = 1;
+        let t = super::tips(&i5, false);
+        assert!(!t.iter().any(|x| ["27ef4c6b", "bdf662cb", "6c58effb", "0a6f3e6a"].contains(&x.id.as_str())), "{}", all_text(&t));
+        let t = has(&i5).expect("tip");
+        assert!(t.level == "info" && t.title.contains("0x137") && !t.detail.contains("Vmin"), "{} / {}", t.title, t.detail);
         let mut i5 = intel(0xBF, "13th Gen Intel(R) Core(TM) i5-13400", "0x3A");
         i5.cpu.stepping = 2;
         let t = has(&i5).expect("tip");

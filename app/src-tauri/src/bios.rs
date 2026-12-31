@@ -1156,9 +1156,9 @@ fn fixes_seen(cpu: &Cpu, board: &Board, seen: Option<&Seen>) -> Vec<Fix> {
             });
         }
     }
-    // Intel 13th/14th-gen desktop (Raptor Lake die): the Vmin-shift fix is microcode in the BIOS,
-    // 0x12B and then 0x12F (the same facts as the tip in tips.rs)
-    if cpu.vendor.contains("Intel") && cpu.family == 6 && cpu.model == 0xB7 && !cpu.mobile {
+    // Intel 13th/14th-gen desktop: the Vmin-shift fix is microcode in the BIOS, 0x12B and then 0x12F
+    // (the same facts as the tip in tips.rs)
+    if cpu.vendor.contains("Intel") && crate::known::vmin_chip(cpu.family, cpu.model, cpu.mobile, &cpu.name) {
         let (state, why) = match hex(&cpu.microcode) {
             Some(v) if v >= 0x12F => ("fixed", tr!("微码 {mc} 已包含 Intel 的修复", mc = cpu.microcode)),
             Some(_) => ("missing", tr!("微码 {mc} 低于 Intel 的修复版 0x12F", mc = cpu.microcode)),
@@ -1538,14 +1538,17 @@ mod tests {
 
     #[test]
     fn intel_and_unknown_processors() {
-        let mut i = Cpu { vendor: "GenuineIntel".into(), family: 6, model: 0xB7, microcode: "0x12B".into(), ..Default::default() };
+        let mut i = Cpu { vendor: "GenuineIntel".into(), family: 6, model: 0xB7, name: "Intel(R) Core(TM) i7-14700".into(), microcode: "0x12B".into(), ..Default::default() };
         assert_eq!(states(&fixes(&i, &board("", "01/01/2025"))), [("INTEL-VMIN", "missing")]);
         i.microcode = "0x12F".into();
         assert_eq!(states(&fixes(&i, &board("", "01/01/2025"))), [("INTEL-VMIN", "fixed")]);
         i.mobile = true;
         assert!(fixes(&i, &board("", "01/01/2025")).is_empty());
+        // Intel says that an i5 without K isn't affected
+        (i.mobile, i.name) = (false, "Intel(R) Core(TM) i5-14400".into());
+        assert!(fixes(&i, &board("", "01/01/2025")).is_empty());
         // the 13900KS: B0 stepping 1, microcode 0x12F, ME 16.1.38.2676 (ASUS BIOS 4505)
-        let ks = Cpu { vendor: "GenuineIntel".into(), family: 6, model: 0xB7, stepping: 1, microcode: "0x12F".into(), ..Default::default() };
+        let ks = Cpu { vendor: "GenuineIntel".into(), family: 6, model: 0xB7, stepping: 1, name: "13th Gen Intel(R) Core(TM) i9-13900KS".into(), microcode: "0x12F".into(), ..Default::default() };
         let mut b = board("", "11/29/2025");
         b.me_version = "16.1.38.2676".into();
         let f = fixes(&ks, &b);

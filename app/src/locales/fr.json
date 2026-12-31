@@ -3296,6 +3296,7 @@
   "Intel 没有给出驱动目录的校验值，没法核对": "Intel n'a fourni aucune somme de contrôle pour le catalogue de pilotes, impossible de le vérifier",
   "下载的驱动目录和 Intel 给的校验值不符": "Le catalogue de pilotes téléchargé ne correspond pas à la somme de contrôle fournie par Intel",
   "13/14 代酷睿桌面处理器：电压过高导致逐渐损坏（Vmin Shift，“缩缸”）": "Processeurs de bureau Core de 13e/14e génération : dégradation progressive due à une tension trop élevée (Vmin Shift)",
+  "Intel 说，13/14 代桌面处理器里不带 K 的 i5 和 i3 不受这个问题影响。": "Selon Intel, parmi les processeurs de bureau de 13e/14e génération, les i5 sans K et les i3 ne sont pas concernés par ce problème.",
   "{cpu} · 微码 {mc}": "{cpu} · microcode {mc}",
   "到主板官网下载最新 BIOS（要求微码 0x12F 或更新），刷完后选择 Intel 默认设置（Intel Default Settings）": "Téléchargez le dernier BIOS sur le site de la carte mère (microcode 0x12F ou ultérieur requis), puis, après la mise à jour, choisissez les paramètres par défaut d'Intel (Intel Default Settings)",
   "微码已包含 Intel 对这个问题的修复（0x12F 或更新）。修复只能防止继续损坏：之前就已经不稳定的处理器，Intel 延长了 2 年保修。": "Le microcode contient déjà le correctif d'Intel pour ce problème (0x12F ou ultérieur). Le correctif empêche seulement que les dégâts s'aggravent : pour les processeurs qui étaient déjà instables, Intel a prolongé la garantie de 2 ans.",

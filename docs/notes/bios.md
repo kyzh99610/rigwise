@@ -8,7 +8,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 - **BIOS (notify only: RigWise never flashes a BIOS):** `bios.rs` reads the BIOS version and date (SMBIOS type 0), the AGESA version (any SMBIOS string such as `AGESA!V9 ComboAm5PI 1.3.0.1d`, a word after the version is left out: BIOSTAR's X870E VALKYRIE has `… 1.3.0.1b PatchA`, which RigWise up to 0.8.35 took for no AGESA at all;
   MSI puts it in type 40, readable without a driver) and the system firmware's ESRT entry (`HKLM\HARDWARE\UEFI\ESRT\{guid}` with Type 1: firmware version, and LastAttemptStatus, which says why Windows' last BIOS update failed).
-- It checks them against vendor bulletins whose fixes only a new BIOS brings: AMD-SB-7014 (Sinkclose, CVE-2023-31315) and AMD-SB-7033 (EntrySign, CVE-2024-36347), with AMD's fixed AGESA version and date per processor family/model and desktop/mobile, copied from amd.com on 2026-12-17, and Intel 13th/14th-gen desktop (model 0xB7) microcode 0x12F (Vmin Shift);
+- It checks them against vendor bulletins whose fixes only a new BIOS brings: AMD-SB-7014 (Sinkclose, CVE-2023-31315) and AMD-SB-7033 (EntrySign, CVE-2024-36347), with AMD's fixed AGESA version and date per processor family/model and desktop/mobile, copied from amd.com on 2026-12-17, and Intel 13th/14th-gen desktop microcode 0x12F (Vmin Shift; which chips: `known::vmin_chip`, below);
   on Intel also the newest microcode Intel has published for the CPU (`tips::newest_intel_microcode`, row `INTEL-UCODE`) and each CSME 16.1 advisory (`known::CSME_161`, one row per advisory with its first fixed ME version): neither has a maker's rating, so a missing one shows amber, not red, and doesn't turn the hardware page's 缺 N 项 into a warning.
 - On the 13900KS (2026-12-17, debug app): Vmin fixed, 0x137 (2026-08) missing, INTEL-SA-01280 fixed, -01315 and -01372 missing with ME 16.1.38.2676.
 - On the AERO 15 (i7-11800H, BIOS FB10, 2026-12-17): microcode 0x1E, confirmed by MSR 0x8B (0x0000001E_00000000) and Windows' Previous Update Revision, so Windows loads nothing newer either;
@@ -91,6 +91,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   forum reports never make an entry.
 - Each entry is "bad" / "fixed" (affected hardware with the maker's BIOS, microcode, driver or firmware fix: 已修复) / "ok" (a model, revision or set-up it doesn't touch: 不受影响) / "unknown" (hardware present, version unreadable, e.g. ROP counts or the PK without admin) / "none" (not on this PC);
   a "bad" one becomes a warn tip with the entry's id (the Raptor Lake microcode entry keeps its own tips).
+- Which chips have Vmin shift (`known::vmin_chip`, used by the tips and the BIOS fixes too): the i9, the i7 and the i5 K of the 13th and 14th generation's desktop chips on the Raptor Lake die.
+  Intel's update of September 2024 on its community forum names the 13th and 14th gen i5 without K and the i3 as not affected, like the mobile chips and the Xeons (read in search results on 2026-12-30, the page itself couldn't be opened that day).
+  Up to 0.10.0 the die alone decided (model 0xB7), so an office PC's i5-14400 was called affected; now the page says that such a chip isn't.
 - Entries (2026-12-17): Intel 13/14th-gen Vmin shift; AM5 SoC voltage cap (BIOS before 2023-04-28);
   AMD fTPM stutter PA-410 (AM4, AMD TPM, BIOS before May 2022;
   TPM maker from the undocumented `Services\TPM\WMI\TaskManufacturerId`, "INTC" on the 13900KS);
