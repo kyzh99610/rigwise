@@ -870,6 +870,12 @@ pub fn winget_version() -> Option<String> {
     if o.ok() && !v.is_empty() { Some(v) } else { None }
 }
 
+fn installed_memory() -> Option<u64> {
+    let mut kb = 0u64;
+    unsafe { windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb) }.ok()?;
+    (kb > 0).then_some(kb * 1024)
+}
+
 pub fn system_info() -> Result<SystemInfo, String> {
     let w = wmi()?;
     let first = |q: &str| wmi_rows(&w, q).into_iter().next().unwrap_or_default();
@@ -879,7 +885,12 @@ pub fn system_info() -> Result<SystemInfo, String> {
     let bb = first("SELECT Manufacturer, Product FROM Win32_BaseBoard");
     let bios = first("SELECT Manufacturer, SMBIOSBIOSVersion FROM Win32_BIOS");
     let g = |r: &Row, k: &str| var_str(r.get(k));
-    let mem: u64 = g(&cs, "TotalPhysicalMemory").parse().unwrap_or(0);
+    // the memory in the slots (32 GB); TotalPhysicalMemory is what Windows gets of it (31.75 GB)
+    let memory = match installed_memory() {
+        Some(b) if b % (1 << 30) == 0 => format!("{} GB", b >> 30),
+        Some(b) => fmt_size(b),
+        None => fmt_size(g(&cs, "TotalPhysicalMemory").parse().unwrap_or(0)),
+    };
     let problems = problem_devices(&w);
     Ok(SystemInfo {
         computer: util::env("COMPUTERNAME"),
@@ -887,7 +898,7 @@ pub fn system_info() -> Result<SystemInfo, String> {
         os: g(&os, "Caption"),
         os_build: g(&os, "BuildNumber"),
         cpu: g(&cpu, "Name"),
-        memory: fmt_size(mem),
+        memory,
         board: format!("{} {}", g(&bb, "Manufacturer"), g(&bb, "Product")).trim().to_string(),
         bios: format!("{} {}", g(&bios, "Manufacturer"), g(&bios, "SMBIOSBIOSVersion")).trim().to_string(),
         gpus: real_cards(gpus_numbered(&w)),

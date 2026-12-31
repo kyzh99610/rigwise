@@ -67,14 +67,14 @@ const ARMOURY = {
   parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], unregistered: [], idle: [], absent: [], crashes: [], service_errors: [], refused: null, unread: [],
 };
 
-const SHIM = (answers, lang, fail) => `
+const SHIM = (answers, lang, fail, store, slow) => `
   window.__errors = [];
   addEventListener("error", (e) => __errors.push(String(e.error?.stack ?? e.message).slice(0, 300)));
   addEventListener("unhandledrejection", (e) => __errors.push("rejected: " + String(e.reason?.stack ?? e.reason).slice(0, 300)));
-  try { localStorage.clear(); } catch {}
+  try { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(store)}); } catch {}
   window.__answers = ${JSON.stringify(answers)};
   window.__fail = new Set(${JSON.stringify(fail)});
-  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {}; window.__hold = {};
+  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = ${JSON.stringify(slow)}; window.__hold = {};
   let n = 0;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -101,14 +101,16 @@ const SHIM = (answers, lang, fail) => `
   window.__until = async (f, ms = 5000) => { const t0 = Date.now(); for (let n = 0; n < 40 || Date.now() - t0 < ms; n++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
 `;
 let shim = "";
-/** Opens the page anew with these answers and waits until its first scans are done. */
-async function open(answers, { lang = "zh-CN", fail = [] } = {}) {
+/** Opens the page anew with these answers and waits until its first scans are done. `store`: what an earlier
+ *  start left in localStorage; `slow`: commands that take this many milliseconds; `until`: what to wait for
+ *  instead of the end of the scans. */
+async function open(answers, { lang = "zh-CN", fail = [], store = {}, slow = {}, until = "" } = {}) {
   if (shim) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: shim });
-  shim = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SHIM(answers, lang, fail) })).identifier;
+  shim = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SHIM(answers, lang, fail, store, slow) })).identifier;
   await cdp("Page.navigate", { url });
   for (let i = 0; i < 200; i++) {
     await sleep(50);
-    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("${answers.startup_held ? "startup_held" : "scan_drivers"}") && !document.querySelector("#main .spin")`).catch(() => false)) return;
+    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("${answers.startup_held ? "startup_held" : "scan_drivers"}") && ${until || `!document.querySelector("#main .spin")`}`).catch(() => false)) return;
   }
   throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
 }
@@ -1493,7 +1495,7 @@ const CASES = {
     await go("disks");
     await drives();
     await find("und-scan", "E:");
-    await has("without another drive", "请插上另一个 U盘或移动硬盘");
+    await has("without another drive", "请插上另一个 U 盘或移动硬盘");
     await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
     await go("disks");
     await drives();
@@ -2263,6 +2265,80 @@ const CASES = {
     const rejected = await said(`Promise.reject("SAMPLE two")`);
     if (rejected.length !== 1 || !/SAMPLE two/.test(rejected[0])) out.push(`a rejected promise was reported as ${JSON.stringify(rejected)}`);
     await js(`__errors.length = 0`);
+  },
+
+  /** nothing moves under the mouse when a slow answer comes in, and the little things of 0.10.0's review */
+  async steady(out) {
+    const top = (sel) => js(`Math.round(document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().top)`);
+    const text = () => js(`document.querySelector("#main").innerText`);
+    // the overview: the hardware check's warnings come last, their place is kept from the last start
+    const a = structuredClone(FINE);
+    const tip = (id) => ({ id, renew: "", level: "warn", area: "AREA", title: `TIP ${id}`, detail: "", how: [] });
+    // everything but the hardware is in
+    const SCANNED = `document.querySelector("#main .cards.nine") && !document.querySelector('#main [data-act="scan-all"]:disabled')`;
+    // from the head down: the made-up answers make the sentence in it longer as well
+    const gap = async () => (await top("#main .cards.nine")) - (await js(`Math.round(document.querySelector("#main .hero").getBoundingClientRect().bottom)`));
+    for (const n of [3, 6]) {
+      a.hw_tips = Array.from({ length: n }, (_, i) => tip(`t${i}`));
+      a.hw_info = FULL.hw_info;
+      await open(a, { store: { "home-warns": String(n) }, slow: { hw_info: 1500 }, until: SCANNED });
+      const before = await gap();
+      if ((await text()).includes("TIP t0")) out.push("the hardware check answered too early for this test");
+      if (!(await text()).includes("正在检查硬件")) out.push("overview: the kept place doesn't say what it waits for");
+      await js(`__until(() => document.querySelector("#main").innerText.includes("TIP t0"))`);
+      const after = await gap();
+      // more than four end in a line to show the rest, which is 20 px lower
+      if (Math.abs(after - before) > 22) out.push(`overview: ${n} warnings moved the cards from ${before} to ${after} px`);
+      if ((await js(`localStorage.getItem("home-warns")`)) !== String(n)) out.push("overview: the number of warnings isn't kept for the next start");
+    }
+    // a first start, and one after a check that found nothing, have no empty rows
+    await open(a, { slow: { hw_info: 1500 }, until: SCANNED });
+    if ((await text()).includes("正在检查硬件")) out.push("overview: empty rows although no number is known");
+
+    // the uninstall page: the search for leftovers ends without moving the list
+    const u = structuredClone(FINE);
+    u.scan_apps.installed = ["one", "two"].map((name) => ({ ...structuredClone(FULL.scan_apps.installed[0]), name, removable: true, no_update: "self" }));
+    u.scan_leftovers = Array.isArray(u.scan_leftovers) ? [] : { ...u.scan_leftovers };
+    await open(u, { slow: { scan_leftovers: 1500 } });
+    await go("uninstall");
+    const looking = (await text()).includes("正在查找卸载残留");
+    const list = await top("#installed-list");
+    await js(`__until(() => !document.querySelector("#main").innerText.includes("正在查找卸载残留"))`);
+    if (!looking) out.push("uninstall: the page doesn't say that it still looks for leftovers");
+    if (looking && (await top("#installed-list")) !== list) out.push(`uninstall: the list moved from ${list} to ${await top("#installed-list")} px`);
+
+    // startup: a task named after a GUID shows what its program is called, and the task's own name below
+    const s = structuredClone(FINE);
+    const item = (id, name, aka) => ({ ...structuredClone(FULL.scan_startup.items[0]), id, name, aka, kind: "task", program: "", publisher: "", hint: null });
+    s.scan_startup.items = [item("a", "SampleTask{12345678-9ABC-4DEF-8123-456789ABCDEF}", ["Sample Updater"]), item("b", "SampleCore1dcc245162af670", ["Sample Core"]), item("c", "Plain name", ["Other name"]), item("d", "NoName{12345678-9ABC-4DEF-8123-456789ABCDEF}", [])];
+    await open(s);
+    await go("startup");
+    const names = await js(`[...document.querySelectorAll("#st-list .name")].map((x) => x.firstChild.textContent.trim())`);
+    if (names.join("|") !== "Sample Updater|Sample Core|Plain name|NoName{12345678-9ABC-4DEF-8123-456789ABCDEF}") out.push(`startup: the names are ${names.join(" | ")}`);
+    if (!(await text()).includes("也叫：SampleTask{12345678-9ABC-4DEF-8123-456789ABCDEF}")) out.push("startup: the task's own name is nowhere");
+
+    // disk space: an elevated scan reads the folder of the restore points; one row, not two
+    const row = (path, name) => ({ path, name, size: 5 * 2 ** 30, dir: true, files: 3, denied: false, link: false, note: { kind: "stop", text: "WHAT", how: "" } });
+    const d = structuredClone(FINE);
+    d.space_drives = [{ ...structuredClone(FULL.space_drives[0]), root: "C:\\", system: true }];
+    for (const [notable, want] of [[[row("C:\\System Volume Information", "System Volume Information")], 1], [[], 1]]) {
+      d.space_scan = { ...structuredClone(FULL.space_scan), notable, restore_points: 5 * 2 ** 30, restore_note: { kind: "stop", text: "WHAT", how: "" } };
+      await open(d);
+      await go("space");
+      await js(`__until(() => document.querySelector("#main .tbl.sp"))`);
+      const n = await js(`[...document.querySelectorAll("#main .tbl.sp tr")].filter((x) => /系统还原点|System Volume/.test(x.innerText)).length`);
+      if (n !== want) out.push(`disk space: ${n} rows for the restore points`);
+      if (!(await text()).includes("系统还原点")) out.push("disk space: the restore points have no name of their own");
+    }
+
+    // the disks page is long: a row with its headings; the updates page has no buttons for an empty list
+    await open(FINE);
+    await go("disks");
+    const jumps = await js(`[...document.querySelectorAll("#main .jumps button")].map((x) => x.innerText.trim())`);
+    if (jumps.length !== 4 || !jumps.includes("找回误删的文件")) out.push(`disks: the row at the top has ${JSON.stringify(jumps)}`);
+    await go("apps");
+    if (await js(`!!document.querySelector('#main [data-act="update-apps"], #main [data-selall="apps"]')`)) out.push("software updates: 全选 and 更新选中的 with nothing to update");
+    for (const x of await js(LOOK)) out.push(x);
   },
 
   /** no text cut off, no button wider than its box, no Chinese left over in the other languages */

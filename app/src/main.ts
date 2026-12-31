@@ -399,6 +399,8 @@ const shortSize = (b: number) => {
 };
 const errText = (e: unknown) => String(e).replace(/^Error:\s*/, "");
 /** "a（b）" with the language's own brackets (not escaped). */
+/** Closes a text that another one follows; most of the texts under a title end without a full stop. */
+const sentence = (s: string) => (/[\u3002.!\uff01?\uff1f:\uff1a\u2026]$/.test(s) ? s : s + (["zh-CN", "zh-TW", "ja"].includes(lang) ? "\u3002" : "."));
 const paren = (a: unknown, b: unknown) => t("{a}（{b}）", { a, b });
 const fmtElapsed = (ms: number) => {
   const s = Math.floor(ms / 1000);
@@ -672,7 +674,7 @@ function vendorLinkHtml(v: VendorLink) {
         })
         .join("")}`
     : "";
-  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div>${found}</div>
+  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(found ? sentence(v.reason) : v.reason)}</div>${found}</div>
     <div class="nowrap">${btns}</div></div>`;
 }
 
@@ -1818,6 +1820,11 @@ async function scanStartup() {
 }
 
 const stWant = (i: StartupItem) => S.stWant.get(i.id) ?? i.enabled;
+/** What a startup item is called. The names Google, Microsoft, ASUS and Corsair give their tasks end in a
+ *  GUID or a long number; what its program calls itself says more, and the task's own name stays below it. */
+const stCoded = (i: StartupItem) => !!i.aka.length && /[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-f]{15}/i.test(i.name);
+const stName = (i: StartupItem) => (stCoded(i) ? i.aka[0] : i.name);
+const stAka = (i: StartupItem) => (stCoded(i) ? [...i.aka.slice(1), i.name] : i.aka);
 const stPending = () => (S.st ?? []).filter((i) => stWant(i) !== i.enabled);
 const stUnused = () => (S.st ?? []).filter((i) => i.hint?.level === "unused" && i.enabled).length;
 /** items that start with Windows and crashed (a task's last run, a service stopping again and again) */
@@ -1841,7 +1848,7 @@ async function applyStartup() {
 async function applyStartupLater() {
   if (!S.stLater || S.busy) return;
   S.stLater = false;
-  const chosen = stPending().map((i) => ({ id: i.id, name: i.name }));
+  const chosen = stPending().map((i) => ({ id: i.id, name: stName(i) }));
   while (S.stLoading) await new Promise((ok) => setTimeout(ok, 200));
   await scanStartup();
   // another job was started meanwhile: after that one
@@ -1885,13 +1892,13 @@ async function startupOff(id: string) {
 async function changeStartup(ch: StartupItem[], why = ""): Promise<boolean> {
   const off = ch.filter((i) => i.enabled);
   const on = ch.filter((i) => !i.enabled);
-  const list = (xs: StartupItem[]) => xs.slice(0, 12).map((i) => `• ${i.name}`).join("\n") + (xs.length > 12 ? "\n" + t("…还有 {n} 项", { n: xs.length - 12 }) : "");
+  const list = (xs: StartupItem[]) => xs.slice(0, 12).map((i) => `• ${stName(i)}`).join("\n") + (xs.length > 12 ? "\n" + t("…还有 {n} 项", { n: xs.length - 12 }) : "");
   // switching off what RigWise advises to keep (remote access, Windows Security, Bluetooth drivers …)
   const keep = off.filter((i) => i.hint?.level === "keep");
   const parts = [
     why,
     off.length ? t("关掉这些的开机启动：") + "\n" + list(off) : "",
-    keep.length ? t("⚠ 其中这些建议保留：\n{list}", { list: keep.map((i) => "• " + t("{name}：{e}", { name: i.name, e: i.hint!.text })).join("\n") }) : "",
+    keep.length ? t("⚠ 其中这些建议保留：\n{list}", { list: keep.map((i) => "• " + t("{name}：{e}", { name: stName(i), e: i.hint!.text })).join("\n") }) : "",
     on.length ? t("重新打开这些的开机启动：") + "\n" + list(on) : "",
     (off.some((i) => i.kind === "service")
       ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在“开机启动”页改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
@@ -1901,7 +1908,7 @@ async function changeStartup(ch: StartupItem[], why = ""): Promise<boolean> {
   const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用"), danger: keep.length > 0 });
   if (r !== "ok") return false;
   const changes = ch.map((i) => ({ id: i.id, enable: !i.enabled }));
-  const names = Object.fromEntries(ch.map((i) => [i.id, i.name]));
+  const names = Object.fromEntries(ch.map((i) => [i.id, stName(i)]));
   const out = await callWithRestore(
     () => startJob("startup", t("更改开机启动"), S.stStatus, changes.map((c) => c.id), names),
     (skip) => invoke<StartupOutcome>("apply_startup", { changes, skipRestorePoint: skip }),
@@ -3120,7 +3127,7 @@ function undListHtml(): string {
   let h = `<div class="toolbar"><label class="check-line small"><input type="checkbox" data-act-change="und-all" ${all ? "checked" : ""} ${busy || !l.all.length ? "disabled" : ""}> ${esc(t("全选这 {n} 个", { n: l.all.length }))}</label><span class="grow"></span>
     ${to.length ? `<label class="small" for="und-to">${esc(t("存到"))}</label><select class="input" id="und-to" data-act-change="und-to" ${busy ? "disabled" : ""}>${to.map((d) => `<option value="${esc(d.letter)}" ${d.letter === S.undTo ? "selected" : ""}>${esc(undName(d))}${esc(t("（剩余 {size}）", { size: fmtSize(d.free) }))}</option>`).join("")}</select>` : ""}
     <button class="btn primary" data-act="und-save" ${busy || !S.undSel.size || !to.length ? "disabled" : ""}>${esc(S.undSel.size ? t("保存选中的 {n} 个（{size}）", { n: S.undSel.size, size: fmtSize(bytes) }) : t("保存选中的文件"))}</button></div>`;
-  if (!to.length) h += `<div class="note warn">${esc(t("找回的文件不能存回同一个盘，那样可能正好盖掉别的还没找回的文件。请插上另一个 U盘或移动硬盘，再点“重新查看”。"))}</div>`;
+  if (!to.length) h += `<div class="note warn">${esc(t("找回的文件不能存回同一个盘，那样可能正好盖掉别的还没找回的文件。请插上另一个 U 盘或移动硬盘，再点“重新查看”。"))}</div>`;
   if (!l.rows.length) return `${h}<div class="panel empty">${esc(t("没有符合的文件"))}</div>`;
   h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("文件"))}</th><th class="nowrap">${esc(t("大小"))}</th><th class="nowrap">${esc(t("时间"))}</th><th class="nowrap">${esc(t("还剩多少"))}</th></tr>${l.rows
     .map((r) => {
@@ -3137,10 +3144,10 @@ function undeleteHtml(): string {
   const busy = !!S.busy, l = S.und, on = S.undOn, sum = S.undSum, saved = S.undSaved;
   let h = `<h2>${esc(t("找回误删的文件"))}</h2><div class="panel wipe-head">
     <div class="tool"><div class="grow"><div>${esc(t("删掉的文件，只要原来的位置还没被别的东西占用，就可能找回来，清空过回收站也行。找的时候只读取，不改动那个盘；找到的文件存到另一个盘。"))}</div>
-      <div class="meta">${esc(t("发现误删后，先别再往那个盘里存东西。U盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，常常不到一分钟就没了。"))}</div></div>
-      <button class="btn" data-act="und-drives" ${S.undLoading || busy ? "disabled" : ""}>${S.undLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("查看能查找的盘"))}</button></div>`;
+      <div class="meta">${esc(t("发现误删后，先别再往那个盘里存东西。U 盘、存储卡和机械硬盘找回的机会大；固态硬盘会自己清掉删除的内容，常常不到一分钟就没了。"))}</div></div>
+      <button class="btn" data-act="und-drives" ${S.undLoading || busy ? "disabled" : ""}>${S.undLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("选择要查找的盘"))}</button></div>`;
   for (const d of l ?? []) {
-    const about = [d.fs || t("Windows 读不出它的格式"), t("{free} 空闲，共 {size}", { free: fmtSize(d.free), size: fmtSize(d.size) }), d.removable ? t("U盘 / 存储卡") : d.system ? t("装着 Windows") : ""].filter(Boolean).join(" · ");
+    const about = [d.fs || t("Windows 读不出它的格式"), t("{free} 空闲，共 {size}", { free: fmtSize(d.free), size: fmtSize(d.size) }), d.removable ? t("U 盘 / 存储卡") : d.system ? t("装着 Windows") : ""].filter(Boolean).join(" · ");
     h += `<div class="tool"><div class="grow"><div class="name">${esc(undName(d))}</div><div class="meta">${esc(d.raw && !d.block ? t("{size}，Windows 读不出它的格式，只能按内容找", { size: fmtSize(d.size) }) : about)}</div>${d.block ? `<div class="meta">${esc(d.block)}</div>` : ""}</div>
       ${d.block ? "" : `${d.raw ? "" : `<button class="btn" data-act="und-scan" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("查找"))}</button>`}<button class="btn" data-act="und-deep" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${esc(t("深度查找"))}</button>`}</div>`;
   }
@@ -3193,7 +3200,7 @@ function movingHtml(): string {
         <div class="meta">${esc(x.tool ? t("{tool}：{note}", { tool: x.tool.label, note: x.tool.note }) : x.why)}</div></div>
         ${x.tool && x.fits !== "no" ? `<button class="btn" data-act="url" data-url="${esc(x.tool.url)}" title="${esc(x.tool.url)}">${esc(t("打开官方页面"))}</button>` : ""}</div>`;
     }
-    if (!m.targets.length) h += `<div class="note info wiped">${esc(t("除了装着 Windows 的这块，没有看到别的硬盘。U盘和存储卡不算。"))}</div>`;
+    if (!m.targets.length) h += `<div class="note info wiped">${esc(t("除了装着 Windows 的这块，没有看到别的硬盘。U 盘和存储卡不算。"))}</div>`;
     else {
       const steps = [
         t("先把重要的文件另外备份一份。"),
@@ -3275,7 +3282,7 @@ function wipeHtml(): string {
   const busy = !!S.busy, l = S.wipe;
   const can = l?.filter((d) => !d.block) ?? [], not = l?.filter((d) => d.block) ?? [];
   let h = `<h2>${esc(t("清空整块硬盘"))}</h2><div class="panel wipe-head">
-    <div class="tool"><div class="grow"><div>${esc(t("一次删掉一块硬盘上的所有分区，连 Windows 留下的启动、保留和恢复小分区也一起删，容量就完整了。适合清理拆下来的旧系统盘、移动硬盘和 U盘。"))}</div>
+    <div class="tool"><div class="grow"><div>${esc(t("一次删掉一块硬盘上的所有分区，连 Windows 留下的启动、保留和恢复小分区也一起删，容量就完整了。适合清理拆下来的旧系统盘、移动硬盘和 U 盘。"))}</div>
       <div class="meta">${esc(t("正在用的 Windows 所在的硬盘不能选。点“查看”只会读取，不会动任何东西。"))}</div></div>
       <button class="btn" data-act="scan-wipe" ${S.wipeLoading || busy ? "disabled" : ""}>${S.wipeLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("查看能清空的硬盘"))}</button></div>`;
   if (S.wiped) h += `<div class="note ${S.wiped.ok ? "ok" : "bad"} wiped">${S.wiped.messages.map((m) => `<div>${esc(m)}</div>`).join("")}</div>`;
@@ -3695,7 +3702,7 @@ function head(title: string, sub: string, more = "") {
 
 /** Long pages get a row with their headings that stays at the top: 驱动更新 is over 4000 px high, and what
  *  is further down (BIOS, the devices, 关于和更新) was found by scrolling only. */
-const JUMP_PAGES = new Set<Page>(["drivers", "hardware", "winupdate", "settings"]);
+const JUMP_PAGES = new Set<Page>(["drivers", "hardware", "disks", "winupdate", "settings"]);
 const jumpHeads = (main: HTMLElement = $("#main")) => [...main.querySelectorAll<HTMLElement>("h2")];
 function addJumps(main: HTMLElement) {
   const heads = jumpHeads(main);
@@ -3721,6 +3728,8 @@ function markJump() {
   const heads = jumpHeads();
   let at = heads.findIndex((h) => h.getBoundingClientRect().top > line) - 1;
   if (at === -2 || main.scrollTop + main.clientHeight >= main.scrollHeight - 4) at = heads.length - 1;
+  // at the top of 硬盘健康 its first heading is still below that line
+  if (at < 0) at = 0;
   [...bar.children].forEach((b, i) => b.classList.toggle("on", i === at));
 }
 $("#main").addEventListener("scroll", markJump, { passive: true });
@@ -3829,7 +3838,7 @@ function findables(): Find[] {
   for (const x of shownTips()) add(x.title, t("检查结果与建议"), x.area, () => goTip(tipKey(x)));
   for (const u of S.apps?.updates ?? []) if (!u.ignored) add(u.name, pageLabel("apps"), u.id, () => goTo("apps", u.name));
   for (const a of S.apps?.installed ?? []) add(a.name, pageLabel("uninstall"), a.publisher ?? "", () => { S.instTab = "classic"; S.installedUntracked = false; S.installedFilter = a.name; goPage("uninstall"); });
-  for (const i of S.st ?? []) add(i.name, pageLabel("startup"), `${i.program ?? ""} ${i.publisher ?? ""} ${i.aka.join(" ")} ${i.exe}`, () => { S.stFilter = i.name; S.stShow = "all"; goPage("startup"); });
+  for (const i of S.st ?? []) add(stName(i), pageLabel("startup"), `${i.program ?? ""} ${i.publisher ?? ""} ${i.aka.join(" ")} ${i.exe}`, () => { S.stFilter = i.name; S.stShow = "all"; goPage("startup"); });
   for (const g of S.drv?.groups ?? []) for (const d of g.devices) add(d.name, t("设备驱动一览"), `${g.name} ${d.vendor ?? ""}`, () => goTo("drivers", d.name));
   return out;
 }
@@ -4048,13 +4057,16 @@ function modelName(s: SysInfo) {
 }
 
 /** The memory sticks' capacity once the hardware read is in ("32 GB", as Task Manager's heading
- *  says); the system info has only what Windows gets of it (31.75 GB). */
+ *  says); the system info's own number is Windows' and may be what is left of it (31.75 GB). */
 function memSticks() {
   const n = H.hw?.memory.modules.reduce((sum, x) => sum + x.size, 0) ?? 0;
   return n ? capSize(n) : "";
 }
 
 const HOME_WARNS = 3;
+/** How many rows the hardware check's warnings took the last time: they come seconds after the page, so
+ *  their place is kept, or the cards below jump down just as one of them is clicked. */
+const homeRows = () => Math.min(Number(localStorage.getItem("home-warns")) || 0, HOME_WARNS + 1);
 
 function pageHome() {
   const s = S.sys;
@@ -4064,7 +4076,8 @@ function pageHome() {
         .filter(Boolean)
         .map((c) => `<span class="chip">${esc(c)}</span>`)
         .join("")
-    : "";
+    // its line is there from the start, or everything below moves down when the names come in
+    : S.sysErr ? "" : `<span class="chip" style="visibility:hidden">&nbsp;</span>`;
   const problems = s?.problem_devices ?? [];
   // only drives whose health was actually read count as healthy
   const diskGood = S.disks?.disks.filter((d) => d.health === "good").length ?? 0;
@@ -4107,7 +4120,11 @@ function pageHome() {
   const clock = clockOff();
   const clockHtml = clock ? `<div class="hw-alert"><span class="dot bad"></span><div class="grow"><b>${esc(t("电脑时间不对"))}</b><div class="meta">${esc(clock.detail)}</div></div>
       <button class="btn sm primary" data-act="fix-step" data-step="time" ${S.busy ? "disabled" : ""}>${esc(t("校准时间"))}</button></div>` : "";
-  const attention = warns.length || clock
+  if (H.tips) localStorage.setItem("home-warns", String(warns.length));
+  const waiting = !H.tips && H.hwLoading && homeRows()
+    ? `<div class="attn-list wait" aria-busy="true">${Array.from({ length: homeRows() }, (_, i) => `<div class="hw-alert wait"><span class="dot"></span><div class="grow"><b>${i ? "&nbsp;" : esc(t("正在检查硬件…"))}</b><div class="meta">&nbsp;</div></div></div>`).join("")}</div>`
+    : "";
+  const attention = waiting && !clock ? waiting : warns.length || clock
     ? `<div class="attn-list">${clockHtml}${warns
         .slice(0, more ? HOME_WARNS : warns.length)
         .map((x) => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(x.title)}</b><div class="meta">${esc(x.area)}</div></div>
@@ -4121,7 +4138,7 @@ function pageHome() {
       <ul class="checks">${did.lines.map((x) => `<li>${esc(x)}</li>`).join("")}</ul><button class="btn sm" data-act="batch-ok">${esc(t("知道了"))}</button></div>` : "";
   return `
   <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? (S.sysErr ? t("没读到电脑信息") : t("正在读取电脑信息…")))}</h1>
-    <div class="muted">${esc(s ? modelName(s) : "")}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
+    <div class="muted">${s ? esc(modelName(s)) : S.sysErr ? "" : "&nbsp;"}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
     <div class="summary">${esc(summarySentence())}</div></div>
     <div class="hero-act">${steps.length ? `<button class="btn primary big" data-act="do-all" title="${esc(steps.map((s) => s.label).join(t("、")))}">${esc(t("一起处理（{n} 项）", { n: steps.length }))}</button>` : ""}
       <button class="btn ${steps.length ? "" : "primary big"}" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
@@ -4169,11 +4186,11 @@ function pageApps() {
   const ups = a.updates.filter((u) => !u.ignored).sort((x, y) => Number(waitHours(x) > 0) - Number(waitHours(y) > 0));
   const ign = a.updates.filter((u) => u.ignored);
   const sel = ups.filter((u) => S.appSel.has(u.id)).length;
-  h += `<div class="toolbar">
-    <label><input type="checkbox" data-selall="apps" ${sel === ups.length && ups.length ? "checked" : ""}> ${esc(t("全选"))}</label>
-    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: ups.length }))}</span><span class="grow"></span>
-    <button class="btn" data-act="scan-apps" ${S.appsLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
-    <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button></div>`;
+  h += `<div class="toolbar">${ups.length ? `
+    <label><input type="checkbox" data-selall="apps" ${sel === ups.length ? "checked" : ""}> ${esc(t("全选"))}</label>
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: ups.length }))}</span>` : ""}<span class="grow"></span>
+    <button class="btn" data-act="scan-apps" ${S.appsLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>${ups.length ? `
+    <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button>` : ""}</div>`;
   if (appWaiting())
     h += `<p class="muted small" style="margin:-6px 0 10px">${esc(t("{n} 个新版本刚发布，还在等待期，所以没有勾选；到时间会自动勾上。等几天可以在“设置”里改。", { n: appWaiting() }))}</p>`;
   // a lookup that failed found nothing either: the note above says so, and no ✔ goes under it
@@ -4223,7 +4240,7 @@ function pageApps() {
     <p class="muted">${esc(t("全部软件的列表、搜索和卸载在“卸载软件”页。"))} <button class="link" data-act="nav" data-page="uninstall">${esc(t("打开“卸载软件”"))}</button></p>`;
   // the list with its status column is on 卸载软件: here only how many RigWise can't check
   if (untracked)
-    h += `<div class="note info">${esc(t("其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新。", { n: untracked }))}
+    h += `<div class="note info">${esc(t("其中 {n} 个软件 winget 没有对应的包，机灵查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新。", { n: untracked }))}
       <button class="btn sm" data-act="inst-untracked-go">${esc(t("看看是哪些"))}</button></div>`;
   return h;
 }
@@ -4311,7 +4328,7 @@ function pageDebloat() {
     return say ? `<div class="meta">${esc(say)}</div>` : "";
   };
   const table = (title: string, rows: Bundled[]) => !rows.length ? "" : `<h2>${esc(title)}</h2>
-    <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("应用"))}</th><th class="nowrap">${esc(t("大小"))}</th><th style="width:34%">${esc(t("状态"))}</th></tr>${rows
+    <div class="tbl"><table class="fixed"><tr><th class="chk"></th><th>${esc(t("应用"))}</th><th style="width:110px">${esc(t("大小"))}</th><th style="width:34%">${esc(t("状态"))}</th></tr>${rows
       .map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="debloat" data-id="${esc(x.id)}" ${S.debSel.has(x.id) ? "checked" : ""} ${x.block || busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.what)}</div></td>
         <td class="nowrap">${x.size === null ? `<span class="muted">${esc(t("读不到"))}</span>` : fmtSize(x.size)}</td><td>${state(x)}</td></tr>`)
@@ -4378,13 +4395,15 @@ function pageUninstall() {
   h += S.uninstLeft.map(uninstLeftHtml).join("");
   h += leftoversHtml(busy);
   const tab = (key: typeof S.instTab, label: string, n?: number) => `<button class="${S.instTab === key ? "on" : ""}" data-act="inst-tab" data-id="${key}">${esc(label)}${n === undefined ? "" : ` <span class="muted">${n}</span>`}</button>`;
-  h += `<div class="toolbar"><div class="tabs">${tab("classic", t("电脑软件"), a?.installed.length)}${tab("store", t("商店应用"), S.store?.apps.length)}</div></div>`;
+  h += `<div class="toolbar"><div class="tabs">${tab("classic", t("电脑软件"), a?.installed.length)}${tab("store", t("商店应用"), S.store?.apps.length)}</div>${
+    // beside the tabs, not above the list: a line of its own that goes away moves every 卸载 button up under the mouse
+    S.leftLoading && !S.left ? `<span class="muted small"><i class="spin"></i> ${esc(t("正在查找卸载残留…"))}</span>` : ""}</div>`;
   if (S.instTab === "store") return h + storeAppsHtml(busy);
   if (!a) return h + (S.appsLoading ? loadingBlock(t("正在读取这台电脑上的软件…")) : S.appsErr ? errNote(S.appsErr, "scan-apps") : "");
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
   const untracked = a.installed.filter((x) => x.no_update).length;
   if (untracked)
-    h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
+    h += `<div class="note info one-line"><span class="grow">${esc(t("其中 {n} 个软件 winget 里没有，机灵查不到新版本；各自怎么更新，写在“状态”一栏。", { n: untracked }))}</span>
       <button class="btn sm" data-act="inst-untracked">${esc(S.installedUntracked ? t("显示全部软件") : t("只看这些软件"))}</button></div>`;
   h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名、发行商或安装文件夹…"))}" title="${esc(t("搜索软件名、发行商或安装文件夹…"))}" value="${esc(S.installedFilter)}"><span class="grow"></span>
     <button class="btn" data-act="scan-uninstall" ${S.appsLoading || S.leftLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
@@ -4410,7 +4429,7 @@ function storeAppsHtml(busy: boolean) {
 /** Why an app has no 卸载 (storeapps.rs `keep`). */
 const STORE_KEEP: Record<Exclude<StoreApp["keep"], "">, string> = {
   store: tk("不能卸载：没有它，就不能再从商店安装和更新应用"),
-  winget: tk("不能卸载：RigWise 靠它安装和更新软件"),
+  winget: tk("不能卸载：机灵靠它安装和更新软件"),
   security: tk("不能卸载：这是 Windows 的安全中心"),
   windows: tk("不能卸载：它是 Windows 的一部分"),
 };
@@ -4492,7 +4511,7 @@ const LEFT_GROUPS: [Leftover["group"], string][] = [
 /** One leftover in plain words: a folder or file by its path, a registry value by key and name,
  *  and why it isn't ticked when it isn't (leftovers.rs `why`). */
 function leftLine(i: Leftover) {
-  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.kind === "light" || i.kind === "device" ? i.target : i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
+  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.kind === "light" || i.kind === "device" ? i.target : i.value !== null ? `${i.path} → ${i.value || t("（默认）")}` : i.path;
   const size = i.kind === "folder" ? ` · ${fmtSize(i.size)} · ${t("{n} 个文件", { n: i.files })}` : "";
   const st = S.leftStatus[i.id];
   const why =
@@ -4563,8 +4582,7 @@ function oldCardHtml(o: OldCard, items: Leftover[], busy: boolean) {
 
 function leftoversHtml(busy: boolean) {
   if (S.leftErr) return errNote(S.leftErr, "scan-leftovers");
-  if (!S.left) return S.leftLoading ? loadingBlock(t("正在查找卸载残留…")) : "";
-  if (!S.left.length) return "";
+  if (!S.left?.length) return "";
   let h = `<h2>${esc(t("卸载残留"))}</h2>`;
   for (const set of S.left) {
     const res = S.leftResult[set.key];
@@ -4740,11 +4758,11 @@ function driverNow(x: InstalledApp) {
 function untrackedTag(x: InstalledApp) {
   const via = x.via ?? "";
   const [label, why] =
-    x.no_update === "launcher" ? [t("由 {via} 更新", { via }), t("这是 {via} 装的游戏或组件，由 {via} 负责更新，RigWise 不管。", { via })]
+    x.no_update === "launcher" ? [t("由 {via} 更新", { via }), t("这是 {via} 装的游戏或组件，由 {via} 负责更新，机灵不管。", { via })]
     : x.no_update === "windows" ? [t("随 Windows 更新"), t("这是 Windows 的组件，通过“Windows 更新”保持最新，winget 不管它。")]
     : x.no_update === "driver" ? [t("去驱动页查"), t("这是驱动或驱动附带的软件，winget 不管它们。到“驱动更新”页检查（NVIDIA、Intel、AMD 的都能查到），那里没有的，看厂商官网。")]
-    : x.no_update === "self" ? [t("自己更新"), t("这个软件自己检查更新，winget 没有它的包，所以 RigWise 查不到它的新版本。打开它，或者点一下右下角托盘里它的图标，它就会检查。")]
-    : [t("查不到更新"), t("winget 没有这个软件的包，RigWise 查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。")];
+    : x.no_update === "self" ? [t("自己更新"), t("这个软件自己检查更新，winget 没有它的包，所以机灵查不到它的新版本。打开它，或者点一下右下角托盘里它的图标，它就会检查。")]
+    : [t("查不到更新"), t("winget 没有这个软件的包，机灵查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。")];
   return `<span class="status wait" title="${esc(why)}">${esc(label)}</span>`;
 }
 
@@ -5607,7 +5625,7 @@ function fwGuideHtml(g: FwGuide) {
 function pageDisks() {
   const busy = !!S.busy;
   const ds = S.disks;
-  let h = `${head(t("硬盘健康"), t("每块硬盘的寿命、温度、通电时间和错误记录。"), t("内置 NVMe/SATA 硬盘、移动固态、硬盘盒、U盘都会检查。详细数据（寿命、写入量、温度、错误记录）用开源的 smartmontools 读取；移动硬盘盒会自动尝试 ASMedia / JMicron / Realtek 等桥接模式。"))}`;
+  let h = `${head(t("硬盘健康"), t("每块硬盘的寿命、温度、通电时间和错误记录。"), t("内置 NVMe/SATA 硬盘、移动固态、硬盘盒、U 盘都会检查。详细数据（寿命、写入量、温度、错误记录）用开源的 smartmontools 读取；移动硬盘盒会自动尝试 ASMedia / JMicron / Realtek 等桥接模式。"))}`;
   if (S.disksErr) h += errNote(S.disksErr, "scan-disks");
   if (!ds) return h + (S.disksLoading ? loadingBlock(t("正在读取硬盘信息…")) : "");
   h += `<div class="toolbar"><span class="muted">${ds.smartctl ? `smartmontools ${esc(ds.smartctl)}` : esc(t("未安装 smartmontools"))} · ${esc(ds.admin ? t("管理员模式") : t("普通权限"))}</span><span class="grow"></span>
@@ -5617,8 +5635,10 @@ function pageDisks() {
   if (ds.note) h += `<div class="note info">${esc(ds.note)}</div>`;
   if (ds.error) h += `<div class="note bad">${esc(t("Windows 这次没给出硬盘列表：{e}", { e: ds.error }))}</div>`;
   if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘，点“重新检查”再试一次"))}</div>`;
+  // a heading of its own: the row at the top (JUMP_PAGES) leads back up here from the three tools below
+  if (ds.disks.length) h += `<h2>${esc(t("这台电脑上的硬盘（{n}）", { n: ds.disks.length }))}</h2>`;
   for (const d of ds.disks) {
-    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : d.no_letter ? t("没有盘符") : "", d.health === "none" ? t("U盘 / 存储卡") : d.usb ? t("外接") : ""].filter(Boolean);
+    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : d.no_letter ? t("没有盘符") : "", d.health === "none" ? t("U 盘 / 存储卡") : d.usb ? t("外接") : ""].filter(Boolean);
     const hours = d.power_on_hours;
     const life = d.life_left;
     h += `<div class="panel disk ${esc(d.health)}">
@@ -5633,7 +5653,7 @@ function pageDisks() {
         ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: count(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
         ${metric(t("已写入"), d.written != null ? fmtSize(d.written) : "—")}
         ${metric(t("已读取"), d.read != null ? fmtSize(d.read) : "—")}
-        ${metric(t("通电次数"), d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta" title="${esc(d.usb ? t("移动硬盘多是没“安全弹出”就拔掉") : t("内置硬盘多是死机后强制关机、突然断电或重启"))}">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
+        ${metric(t("通电次数"), d.power_cycles != null ? `${count(d.power_cycles)}` : "—", d.unsafe_shutdowns ? `<div class="meta" title="${esc(d.usb ? t("移动硬盘多是没“安全弹出”就拔掉") : t("内置硬盘多是死机后强制关机、突然断电或重启"))}">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
         ${metric(t("固件版本"), d.firmware ? esc(d.firmware) : "—")}
       </div>`}
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
@@ -5992,7 +6012,7 @@ function pageRegistry() {
       ${rows
         .map((g) => {
           const i = g[0];
-          const where = g.length > 1 ? ` → ${esc(t("{n} 个值", { n: g.length }))}` : i.value !== null ? ` → ${esc(i.value || t("(默认)"))}` : "";
+          const where = g.length > 1 ? ` → ${esc(t("{n} 个值", { n: g.length }))}` : i.value !== null ? ` → ${esc(i.value || t("（默认）"))}` : "";
           return `<tr><td class="chk"><input type="checkbox" data-sel="registry" data-id="${esc(g.map((x) => x.id).join(","))}" ${g.every((x) => S.regSel.has(x.id)) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(i.detail)}</div><div class="meta mono">${esc(i.key)}${where}</div></td>
         <td class="mono" style="word-break:break-all">${esc(i.missing)}</td><td>${statusHtml(S.regStatus[i.id])}</td></tr>`;
@@ -6071,10 +6091,13 @@ function pageSpace() {
   h += `<div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${sp.tab === k ? "on" : ""}" data-act="space-tab" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>`;
   if (sp.tab === "notable") {
     const rows = [...s.notable];
-    if (s.restore_points) rows.push({ path: "", name: t("系统还原点"), size: s.restore_points, dir: false, files: 0, denied: false, link: false, note: s.restore_note });
+    // an elevated scan gets into the folder the restore points are in: one row for both, not the same text twice
+    const svi = rows.findIndex((r) => /^[a-z]:\\system volume information$/i.test(r.path));
+    if (svi >= 0) rows[svi] = { ...rows[svi], name: t("系统还原点") };
+    else if (s.restore_points) rows.push({ path: "", name: t("系统还原点"), size: s.restore_points, dir: false, files: 0, denied: false, link: false, note: s.restore_note });
     rows.sort((a, b) => b.size - a.size);
     const cleanable = rows.filter((r) => r.note?.kind === "clean").reduce((a, r) => a + r.size, 0);
-    h += `<p class="meta" style="margin:0 0 8px">${esc(t("我们认识的大文件夹和大文件，按大小排列，并说明能不能删、该怎么清理。"))}${
+    h += `<p class="meta" style="margin:0 0 8px">${esc(t("机灵认识的大文件夹和大文件，按大小排列，并说明能不能删、该怎么清理。"))}${
       cleanable ? " " + esc(t("其中标着“可以清理”的一共 {size}。", { size: fmtSize(cleanable) })) : ""}</p>`;
     h += rows.length ? `<div class="tbl sp"><table class="fixed">${rows.map((r) => spRow(r, used, true)).join("")}</table></div>` : `<div class="panel empty">${esc(t("没有发现特别占地方的已知项目。可以在“按文件夹”里自己看看。"))}</div>`;
   } else if (sp.tab === "files") {
@@ -6147,9 +6170,9 @@ function startupList() {
     // what it is in words, the path only on hover: "ASUSTeK COMPUTER INC. · C:\\…\\ADU.exe" told the owner nothing
     // (2026-12-27). Without a known maker, or without a program file, the whole command is all there is to judge it by
     const whole = !i.publisher || !i.exe;
-    const about = [i.program ? t("属于 {p}", { p: i.program }) : "", i.aka.length ? t("也叫：{names}", { names: i.aka.join(t("、")) }) : "", i.publisher ? t("发布者：{p}", { p: i.publisher }) : t("未知发布者"), whole ? "" : t("程序文件：{file}", { file: i.exe })].filter(Boolean);
+    const about = [i.program ? t("属于 {p}", { p: i.program }) : "", i.aka.length ? t("也叫：{names}", { names: stAka(i).join(t("、")) }) : "", i.publisher ? t("发布者：{p}", { p: i.publisher }) : t("未知发布者"), whole ? "" : t("程序文件：{file}", { file: i.exe })].filter(Boolean);
     return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${locked || i.hint?.level === "fixed" ? "disabled" : ""}><span></span></label></td>
-      <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
+      <td><div class="name">${esc(stName(i))}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
         ${hint}<div class="meta ellipsis" title="${esc(`${about.join(" · ")}\n${i.command || i.location}`)}">${about.map(esc).join(" · ")}${whole ? ` · <span class="mono">${esc(i.command || i.location)}</span>` : ""}</div></td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
   };

@@ -189,6 +189,18 @@ function scan(s, out = { names: new Set(), plurals: [] }) {
 }
 const placeholders = (s) => [...scan(s).names].sort().join(",");
 const tags = (s) => (s.match(/<[^<>]+>/g) ?? []).sort().join("");
+/** How a language is written here, so that texts from different days read alike: the form of address, the
+ *  quotation marks, one spelling. Found by hand until 0.10.0: 72 German texts said du beside 670 with Sie. */
+const STYLE = {
+  source: [[/U盘/, "write “U 盘”"], [/您/, "write 你"], [/我们/, "RigWise calls itself 机灵"], [/(?<!机灵 )RigWise (查|靠|不|会|把|用|通过|自己|没|只|已|正)/, "RigWise calls itself 机灵"]],
+  en: [[/’/, "straight apostrophe"], [/"(?!DRAM Stepping)[^"]*"/, "write “ ”"], [/colour|recognis|optimis|catalogue|cancelled|USB flash drive/i, "American spelling, USB stick"]],
+  de: [[/(?<![{\p{L}])(du|dein(e[mnrs]?)?|dir|dich|euch|eure[mnrs]?)(?![\p{L}}])|(^|[.!?:;,\n] ?)(öffne|klicke|wähle|lösche|warte|scanne|versuche|schalte) /iu, "address the reader with Sie"]],
+  es: [[/\busted(es)?\b|\b(haga clic|descárguel[oa]|instálel[oa]|desactívelo|ábralo)\b|(^|[.!?:;,\n] ?)(abra|cierre|haga|elija|espere|pulse|guarde|instale|descargue|compruebe|vuelva|conecte|muestre|copie|siga|use|mire) /i, "address the reader with tú"]],
+  "pt-BR": [[/"(?!DRAM Stepping)[^"]*"/, "write “ ”"]],
+  ko: [[/[“”]/, "write ' '"]],
+};
+const style = (l, s) => (STYLE[l] ?? []).filter(([re]) => re.test(s)).map(([, say]) => say);
+
 function problems(l, k, v) {
   const p = [];
   if (placeholders(k) !== placeholders(v)) p.push(`placeholders ${placeholders(k) || "-"} vs ${placeholders(v) || "-"}`);
@@ -197,7 +209,7 @@ function problems(l, k, v) {
     const want = PLURAL_FORMS[l] ?? 2;
     if (forms !== want) p.push(`{${name}|…} has ${forms} forms, ${l} needs ${want}`);
   }
-  return p;
+  return [...p, ...style(l, v)];
 }
 
 const list = args.includes("--list");
@@ -206,6 +218,10 @@ console.log(`${keys.size} translatable texts in code`);
 console.log(`${un.length} lines with Chinese text not wrapped in t()/tr!()/tk()${un.length && !list ? " (--list shows them)" : ""}`);
 if (list) for (const u of un) console.log("  " + u);
 let missingTotal = 0;
+for (const k of keys.keys()) for (const s of style("source", k)) {
+  missingTotal++;
+  console.log(`    source ERROR ${JSON.stringify(k)}: ${s}`);
+}
 for (const l of langs()) {
   const have = readLoc(l);
   const missing = [...keys.keys()].filter((k) => !have[k]);

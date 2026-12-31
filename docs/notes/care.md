@@ -104,6 +104,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   the scan takes ~0.75 s with the extra wevtutil call)
 - A row says in words what the entry is (since 2026-12-27): the hint first, then “也叫” (`own_names`: the file's ProductName and FileDescription), the publisher and the file name; the whole command is in the tooltip, and on the page only when the maker is unknown or a host such as wscript runs a script.
   The owner looked for Task Manager's "ASUS-Driver-Update" on the 13900KS and didn't recognize the row "AsusDriverHub · ASUSTeK COMPUTER INC. · C:\…\ADU.exe".
+  A task whose own name holds a GUID or a long number (`GoogleUpdaterTaskSystem160.0…{3E75…}`, `cuepkg-e2da…`) is listed under what its program calls itself, with the task's name under “也叫” (`stName` in main.ts, 0.10.0); ids, search and backend still use the real name.
   The search takes every word by itself and ignores spaces, hyphens and underscores; "updater" counts as "update".
   Left out of “也叫”: placeholders ("TODO: …"), names ending in .exe or holding an underscore, Windows' own product name, and what the entry's name says already.
 - `ROLES` says what a program is for only where that is certain, with the source beside each entry: ASUS DriverHub (asus.com's FAQ 1053934), ASUS Update (its tasks' and service's own description), AsusUpdateCheck (the BIOS puts it there), Edge's background start, and Armoury Crate's parts by their folders.

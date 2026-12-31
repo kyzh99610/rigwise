@@ -227,6 +227,8 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cu
 .note.bad { background: var(--bad-soft); color: var(--bad-ink); }
 .note.err-note { display: flex; align-items: center; gap: 12px; }
 .note.ok { background: var(--ok-soft); color: var(--ok-ink); }
+.note.one-line { display: flex; align-items: center; gap: 12px; min-height: 46px; box-sizing: border-box; }
+.note.one-line .grow { flex: 1; min-width: 0; }
 .empty { padding: 26px; text-align: center; color: var(--muted); }
 
 .gpu { display: flex; gap: 16px; align-items: center; }
@@ -236,7 +238,7 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cu
 .group-title .count { color: var(--muted); font-weight: 400; }
 details summary { cursor: pointer; color: var(--brand); margin: 10px 0; }
 /* wide enough for its hint ("搜索软件名、发行商或安装文件夹…" was cut off at 240 px), narrower when the toolbar is full */
-.search { border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px; flex: 0 1 340px; min-width: 240px; font: inherit; background: var(--panel); color: var(--ink); }
+.search { border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px; flex: 1 1 240px; max-width: 340px; min-width: 200px; font: inherit; background: var(--panel); color: var(--ink); }
 
 /* ---------- settings ---------- */
 .setting { display: flex; gap: 14px; align-items: flex-start; padding: 14px 0; border-bottom: 1px solid var(--line); }
@@ -322,7 +324,7 @@ details.grp .tbl { margin-bottom: 12px; }
 .tag.bad { background: var(--bad-soft); color: var(--bad); }
 .tag.info { background: var(--brand-soft); color: var(--info-ink); }
 tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparent); }
-.search.code { flex: 1; font-family: Consolas, "Cascadia Mono", monospace; }
+.search.code { flex: 1; max-width: none; font-family: Consolas, "Cascadia Mono", monospace; }
 .check-row { display: flex; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .check-row:last-of-type { border-bottom: 0; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--neutral); }
@@ -341,6 +343,8 @@ tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparen
 .problems { margin: 10px 0 0; padding-left: 18px; color: var(--bad); line-height: 1.7; }
 .disk.warn .problems { color: var(--warn); }
 .panel.wipe-head { margin-bottom: 14px; }
+.panel.wipe-head > .tool:first-child { padding-top: 0; }
+.panel.wipe-head > .tool:last-child { padding-bottom: 0; }
 .panel.guard { margin-top: 12px; border-left: 4px solid #f0a500; max-width: 760px; }
 .panel.guard p { margin: 0 0 10px; }
 .panel.guard .toolbar { margin: 16px 0 2px; }
@@ -597,6 +601,11 @@ details.about > div { font-size: 12.5px; color: var(--ink-2); line-height: 1.6; 
 .attn-list { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: var(--radius); padding: 2px 16px; margin-bottom: 14px; }
 .hw-alert { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .hw-alert:last-child { border-bottom: 0; }
+.attn-list.wait { border-left-color: var(--neutral); }
+.hw-alert.wait { color: var(--muted); }
+.hw-alert.wait b { font-weight: 400; }
+.hw-alert.wait { border-color: transparent; }
+.hw-alert.wait + .hw-alert.wait .dot { visibility: hidden; }
 .hw-alert.more { padding: 8px 0 9px 20px; }
 .hw-alert .grow { flex: 1; min-width: 0; }
 .hw-alert .meta { font-size: 12px; color: var(--muted); }

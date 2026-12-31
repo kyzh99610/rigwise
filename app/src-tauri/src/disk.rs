@@ -1319,7 +1319,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
         if d.health == "unknown" && !d.alone {
             d.notes.push(if d.usb {
-                tr!("U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
+                tr!("U 盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
             } else if !out.admin {
                 tr!("以管理员身份运行才能读到详细的健康数据")
             } else {

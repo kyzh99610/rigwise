@@ -166,6 +166,7 @@ Keep them in every build.
   Text that matches Windows tool output stays Chinese/English with a trailing `// i18n-ignore`; prefer language-independent checks (APIs, ids, exit codes, `--output-locale en-US`, DISM `/English`).
 - After changing text: `cd app; npm run i18n` lists unwrapped Chinese, missing translations and placeholder/tag/plural errors (`--list` details, `--export <lang> f.json` / `--import <lang> f.part1.json…` for batch translation, `--prune` drops unused).
   `cargo test --lib i18n` checks the files too.
+  It also checks how a language is written (`STYLE` in i18n.mjs): 你, 机灵 and “U 盘” in Chinese, Sie in German, tú in Spanish, American English, one kind of quotation marks.
   Add the translation to all 9 files before committing.
   The release workflow runs `node scripts/i18n.mjs --strict`, which also fails on a single unwrapped Chinese line (plain `npm run i18n` only lists those), so run it before merging and before any `v*` tag: v0.7.0's build failed on it, and since tags can't be deleted that release became 0.7.1.
 - Language choice: setting `language` = "system" (Windows display language via GetUserPreferredUILanguages, first supported one, else English) or a code; 设置 → 外观和窗口 has the picker (page reloads after a change).

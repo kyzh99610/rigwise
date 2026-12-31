@@ -23,7 +23,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Down to 672 px (a maximized window on a 1080p laptop at 150 %) the whole list fits without scrolling; the page test's case `ux` checks four window sizes.
 - 总览 is the topmost entry and 查找 stands below it, both above the part that scrolls: with 查找 on top the maintainer kept clicking it instead of 总览 (13900KS, 2026-12-26).
 - The version at the bottom of the sidebar opens 关于和更新 and has a frame like 查找's: as plain grey text it didn't look clickable (the maintainer, 2026-12-26).
-- Pages in `JUMP_PAGES` (drivers, hardware, winupdate, settings) get a row with their `h2` headings that stays at the top (`addJumps`), made from the page itself: a new heading needs no entry anywhere.
+- Pages in `JUMP_PAGES` (drivers, hardware, disks since 0.10.0, winupdate, settings) get a row with their `h2` headings that stays at the top (`addJumps`), made from the page itself: a new heading needs no entry anywhere.
 
 ## 查找 (Ctrl+K, since 0.9.0)
 
@@ -78,6 +78,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - An error nobody handled goes to the log (`errors.ts` → command `page_error`, at most 20 a run, 500 characters each).
 - Page: a rescan asked for after an install (`after` = true) is never dropped: the answer of the scan that was running is thrown away and a new one starts (software, drivers, Windows Update, disks, leftovers).
 - A number that decides a plural goes into `t()` as `count(n)`, never as formatted text.
+- Nothing that arrives late may move what the mouse is on its way to (0.10.0; measured on the 13900KS on 2026-12-30 with a `layout-shift` observer while the first scans ran; page test `steady`).
+  The overview keeps the place of the hardware warnings, which come seconds after the page: as many grey rows as the last start had (`homeRows`, localStorage `home-warns`), none on a first start; the head's chip line is there from the start as well.
+  “正在查找卸载残留…” stands beside the tabs of 卸载软件: as a line of its own above the list it went away and moved every 卸载 button up by 72 px.
 - The overview lists the first three hardware warnings (`HOME_WARNS`), and above them a wrong PC clock with its 校准时间 button: it stood only far down on the Windows Update page while the 13900KS ran 25 minutes slow after a BIOS update (2026-12-25).
 - Defender's definitions aren't counted as an update in the badge and the overview (`wuCount`): Windows installs them by itself several times a day.
 - Ignoring a program, a registry entry or a tip shows a toast with 撤销; `toast()` takes such a button as its third argument.
