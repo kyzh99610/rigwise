@@ -624,6 +624,7 @@ fn resolve(f: &mut Lost, mut parent: u64, folders: &HashMap<u64, Folder>, bin: &
     // Windows deletes a file that another program has open by moving it there, under a number: antivirus programs
     // and the search index hold files open all the time
     if way.len() >= 2 && way[0] == "$Extend" && way[1] == "$Deleted" {
+        f.leaving = true;
         if way.len() == 2 {
             (f.held, f.nameless) = (true, true);
             way.clear();
@@ -732,6 +733,12 @@ pub mod tests {
                 ("00130000000000132B2F9C1B", "", 900, false, Body::Runs(vec![at(56, 1)])),
             ]
         );
+        // one of them still open: not a file the PC still has
+        let mut open = volume();
+        let r = open.windows(4).enumerate().filter(|(i, w)| i % C == 0 && *w == b"FILE").map(|(i, _)| i).last().unwrap();
+        open[r + 22] |= 1;
+        let all = files_with(&open, true, &|f| f.alive, &mut |_, _| true).unwrap();
+        assert_eq!(all.iter().map(|f| (f.name.as_str(), f.leaving)).collect::<Vec<_>>(), [("alive.txt", false), ("00130000000000132B2F9C1B", true)]);
         let used = bits(&d).unwrap();
         assert_eq!([19, 20, 27, 30, 40].map(|c| used.free((c * C) as u64)), [false, true, false, false, true]);
     }

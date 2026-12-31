@@ -237,6 +237,8 @@ pub struct Lost {
     pub nameless: bool,
     /// NTFS: another program had it open when it was deleted, so Windows took its name and folder away first
     pub held: bool,
+    /// NTFS: it lies where `held` ones go, and with `alive` it is deleted as soon as that program closes it
+    pub leaving: bool,
     /// FAT32: the places it may begin at
     pub maybe: Vec<u64>,
     /// NTFS: its folder's record, until the name of the folder is known
@@ -1333,7 +1335,7 @@ pub(crate) fn living(id: &str, keep: &dyn Fn(&Lost) -> bool, step: &mut dyn FnMu
     let _breaker = Breaker::new();
     let v = Volume::open(&p.path).map_err(|e| tr!("打不开这个分区：{e}", e))?;
     let src = p.window(&v);
-    let mut files = undel_ntfs::files_with(&src, true, &|f| f.alive && keep(f), step).ok_or_else(|| tr!("没能读懂这个分区的文件表，它可能坏了。"))?;
+    let mut files = undel_ntfs::files_with(&src, true, &|f| f.alive && !f.leaving && keep(f), step).ok_or_else(|| tr!("没能读懂这个分区的文件表，它可能坏了。"))?;
     let used = Bits { bits: vec![], base: 0, cluster: 4096 };
     files.iter_mut().for_each(|f| {
         judge(f, &used);

@@ -240,7 +240,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Without WebView2 the window can't open; from a stick RigWise then offers to write the text report instead (`without_window`, not tried on such a PC).
 - On a PC that doesn't start Windows any more the same exe opens the rescue mode (next section).
 - Tried on the 13900KS (2026-12-31) from a folder with the marker file, elevated, window hidden: settings, looks, log and report landed in the folder, the theme was there again at the next start, a window that was killed left its temp folder and the next start removed it, closing the window ended the process within 1 s and removed the temp folder, and neither the installed RigWise's settings nor its data folder changed.
-  Never tried: a real stick, another PC, UAC from a stick, a stick pulled out while it runs.
+- Tried on the 13900KS (2026-12-31) with a real 16 GB stick (exFAT): the button wrote it in 19 to 26 s (a debug build of 58 MB) and the copy was the same as the original; started from the stick it kept settings, log and report there, closed within 1 s and left nothing in LOCALAPPDATA or %TEMP%.
+  Never tried: another PC, UAC from a stick, a stick pulled out while it runs.
 
 ## 救援模式: a PC that doesn't start Windows (rescue.rs, rescue_ui.rs, regf.rs, since 2026-12-31)
 
@@ -265,8 +266,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - False alarms found on the 13900KS and fixed: boot files in use counted as missing; nearly all storage errors came from sticks and virtual disks that had been unplugged (`fixed_disk`); fewer than three of them are only a note.
 - Copying: the files come from the NTFS file table (`undel_ntfs::files_with`) of every internal NTFS partition, not through the file system, so permissions don't matter and a OneDrive file whose content is on the drive can be read although `cldflt.sys` is missing.
   Files that are only in the cloud are counted and named as such; files encrypted with EFS are left out; Windows' own folders, programs and AppData aren't offered.
+  Files that were deleted while a program had them open (`$Extend\$Deleted`) are still marked as in use in the file table; they are left out (`Lost.leaving`), after drive C of the 13900KS had shown hundreds of them as files of its top folder (2026-12-31).
   A partition inside the PC with another format than NTFS is named as one whose files can't be listed.
 - A partition without a letter and of an unknown format isn't called damaged: it is usually another system's, such as Linux'.
 - Tried on the 13900KS (2026-12-31), in its normal Windows with `--rescue`: its own drive C, and a made-up dead Windows on a virtual disk (copies of its hives, event log and dumps, an unfinished update, a SrtTrail.txt, OneDrive-marked files).
   The check took about a second, finding the files of both 18 to 24 s; 8 of 8 files were byte for byte the same after copying, two of them OneDrive files Windows itself refused to open, and nothing was written outside the stick and the chosen drive.
+  The same again from the real stick, with the files copied onto it.
 - Never tried: a start in a real recovery environment or from a Setup stick, a drive locked with BitLocker, a SATA drive's health (`ata_smart`), Windows 10, a PC that really doesn't start.
