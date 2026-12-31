@@ -49,7 +49,7 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - AMD's 600 and 800 series chipsets (Promontory 21): RigWise can't read their temperature yet (looked up on 2026-12-31; the maintainer wants the reading).
   The sensor sits behind the chipset's USB controllers (1022:43F7, 43F9, 43FA, 43FC, 43FD; one per chipset chip, so an X670E has two), and Linux's `prom21-xhci` driver and its documentation describe how it is read.
   PawnIO loads signed modules only, and the newest release (0.2.12) has none for it: `AMDProm21Thermal` is an open pull request (namazso/PawnIO.Modules, number 129) that nobody has tried on hardware so far.
-  A read isn't a pure read: a selector goes into an index register of the working USB controller and the old value comes back afterwards, so the maintainer has to approve that write before RigWise uses it.
+  A read isn't a pure read: a selector goes into an index register of the working USB controller and the old value comes back afterwards, which the maintainer approved on 2026-12-31: exactly that (save the index, write the temperature's selector 0x0001E520, read, put the old index back), under `Global\Access_PCI`, through a signed module; anything beyond it needs a new yes.
   °C = raw × 0.9066 − 78.624 was worked out from HWiNFO's values, not published by AMD; on the 7700X HWiNFO's 59.2 and 60.1 °C are exactly raw 152 and 153 (2026-12-31).
   When it comes: rows without “first” and “second” chipset, because nobody confirmed the order, and nothing read from a controller that sleeps.
 - Not used: LpcACPIEC (only raw port I/O on 0x62 / 0x66, the EC transaction is left to the caller and would race Windows' own EC driver).
