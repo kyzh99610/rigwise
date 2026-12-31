@@ -127,9 +127,20 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   It ran without a CPU temperature, because low-level reading was still suspended there, and awake for 2 h 3 min without a freeze: one start, which settles nothing; the sleeps and wakes are still to come.
 - With those two modules (to the afternoon of 12-27) no freeze in about 4 hours awake: two starts and two wakes from S3 (08:11, 15:01) all got past the first 21 minutes, no WHEA event; too few to conclude anything.
   The log ends at 15:28:17 on 12-27: the power was cut while it slept (Kernel-Power 41 with SleepInProgress 4), which is no freeze.
-- Since the start at 21:21:11 on 12-30, counted anew from there: the four Kingston modules are back at 5600 (AMD names 3600 for four of them), the RTX 4060 Ti is back (Gen4 x8, with the display) beside the Arc B580 and the processor's graphics; board, BIOS 0013T and drive are the same.
+- Since the start at 21:21:11 on 12-30, counted anew from there: the four Kingston modules are back at 5600 (AMD names 3600 for four of them), and the RTX 4060 Ti is back in the first slot (Gen4 x8, with the display) beside the Arc B580, now on its riser in the second slot (chipset, Gen4 x4), and the processor's graphics.
+  The settings look like the BIOS's defaults again (0013T): PPT 200 W, TDC 160 A, 95 °C, the SSD at Gen5 x4; the cooler is a ROG Ryujin II 360 now, and Windows runs its power saver plan.
   Every freeze so far came with those four modules.
   The owner turned fast startup off on 12-27 and hibernation on 12-30; S3 sleep is still there.
+
+## Three makers' graphics at once (installed 0.10.0, looked at only, 2026-12-30, 21:38 to 21:45)
+
+- Hardware page: RTX 4060 Ti, Arc B580 and the processor's graphics once each, with the right name, memory, driver and link, and the display under the 4060 Ti.
+- Beside HWiNFO, idle for about half a minute: temperatures and clocks of all three the same; the B580's chip 5.9 W beside 6.2 W.
+  Its card power couldn't be judged: 16.9 W beside 9.2 W, HWiNFO's own jumped to 260 W, and RigWise's highest values (chip 118.3 W, card 30.0 W) don't fit each other; cause open.
+- Without a display the B580 goes to D3 when idle, about 1 s after a reading.
+  Then `ctlPowerTelemetryGet` still returns success with every item's `supported` 0 (structure versions 0 and 1, 11 readings in a row), `igcl::live` counts that as an answer, and the card's rows go from 11 to 2 without a word; `ctlInit` wakes the card, so opening the library again is no way out.
+- Driver page: one row per maker, nothing older and nothing twice; the B580's audio package 32.0.101.8509 is no longer listed (9261 runs), and there is no clean-up of a removed card.
+- The power cut during sleep on 12-27 isn't in the list of unexpected restarts, and low-level reading was paused after it all the same.
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
   Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
 - No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
