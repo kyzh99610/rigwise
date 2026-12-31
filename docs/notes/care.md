@@ -245,6 +245,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   After a quick format of the stick, the deep search brought back 12 of 12 photos in 12.6 minutes, but no text file and none of the files without a known start.
   Drive C (read only): 44,488 files in 18 s.
   In the real window: list, search, filter, saving nine files, and stopping a deep search of a 2 TB drive (0.2 s).
+- Tried on the 7700X (2026-12-31) with the installed 0.11.0 in its real window: a virtual disk of 600 MB with NTFS on an NVMe drive, 10 of 10 deleted files (35 MB, two with Chinese names) found in under a second and saved with the same SHA-256, the one file that wasn't deleted not listed and unchanged.
 - Never tried: a hard disk, a drive with real read errors, Windows 10.
 
 ## Data recovery: drives Windows doesn't open, and lost partitions (undel_parts.rs)
