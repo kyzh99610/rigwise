@@ -362,8 +362,9 @@ fn study(w: &mut Installed, unread: &mut Vec<String>) -> Vec<Finding> {
             "pending",
             Weight::Warn,
             tr!("有一次 Windows 更新没装完"),
-            tr!("Windows 里还留着没做完的更新（pending.xml）。装完更新就开不了机，常常是这个原因。"),
-            &[uninstall_updates(), tr!("不行再试“系统还原”")],
+            tr!("Windows 里还留着没做完的更新（pending.xml）。平时还能开机的话，它多半只是在等重启；装完更新就开不了机的话，常常就是它。"),
+            // a PC that still starts has it too, while an update waits for the restart: starting it comes first
+            &[tr!("先正常开机一次，让它接着装完；能开机，下面两条就不用做"), uninstall_updates(), tr!("不行再试“系统还原”")],
         ));
     }
     let log = events(&dir);
@@ -840,13 +841,9 @@ fn of_events(xml: &str, zone: &Zone) -> Vec<Finding> {
     }
     let r = crate::hw::parse_kp41(&of(&["Microsoft-Windows-Kernel-Power"]).concat(), false);
     if r.n > 0 {
-        out.push(finding(
-            "restarts",
-            Weight::Note,
-            tr!("最近一个月有 {n} 次没有正常关机", n = r.n),
-            tr!("其中 {bs} 次先出现了蓝屏，最近一次在 {time}。", bs = r.bsod, time = r.last.map(|t| zone.text(t.timestamp())).unwrap_or_default()),
-            &[],
-        ));
+        let time = r.last.map(|t| zone.text(t.timestamp())).unwrap_or_default();
+        let detail = if r.bsod == 0 { tr!("都没有蓝屏，最近一次在 {time}。可能是死机，也可能是断电。", time) } else { tr!("其中 {bs} 次先出现了蓝屏，最近一次在 {time}。", bs = r.bsod, time) };
+        out.push(finding("restarts", Weight::Note, tr!("最近一个月有 {n} 次没有正常关机", n = r.n), detail, &[]));
     }
     out
 }

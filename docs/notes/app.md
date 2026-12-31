@@ -257,7 +257,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   `build.rs` therefore links `pdh.dll` and `msi.dll` with /DELAYLOAD, and a normal start loads both from System32 before anything else (`load_delayed`), as before.
   `scripts/imports.mjs` reads the finished exe's import table and fails `npm run release` when it needs a library that isn't in the list; every function the exe imports was looked up in that WinRE's libraries as well.
 - Fonts: WinRE has no Chinese, Japanese or Korean font in `Windows\Fonts`, only the boot menu's in `Windows\Boot\Fonts`; `face_for` loads the fitting one for its own process, the other languages get Tahoma.
-  The test `the_recovery_environment_has_the_letters` checks every sign of every text there; a missing font means English.
+  Those fonts hold only pictures of their signs, at 24 and 30 pixels, and no outlines (`glyf` 68 bytes): at any other height Windows measures the text and draws nothing, Latin letters included.
+  So the window takes the nearer of the two (`PICTURES`), whatever the screen; every other font follows the screen's height.
+  Latin letters are as wide as Chinese ones there, that is how these fonts are made.
+  The tests `the_recovery_environment_has_the_letters` and `boot_fonts_are_drawn` draw every sign of every text and look whether something shows; a missing or empty font means English.
+  What Windows draws by itself uses its own font, which has no such signs: the title is English then, and questions are windows of RigWise's own (`dialog`), not MessageBox.
+  `RIGWISE_BOOT_FONT=1024x768` (debug builds) gives the window these fonts and that screen size in a normal Windows.
   Names of folders in another script than the window's language may show as boxes there; the copies keep their right names.
 - The window is plain Win32 with standard controls, because nothing else is there: the result as text, 保存报告, 复制文件…, 重新检查.
 - Registry: the dead Windows' hives are read by `regf.rs` from the files, not loaded with RegLoadKey, which would replay their logs and write to the drive.
@@ -279,9 +284,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The check took about a second, finding the files of both 18 to 24 s; 8 of 8 files were byte for byte the same after copying, two of them OneDrive files Windows itself refused to open, and nothing was written outside the stick and the chosen drive.
   The same again from the real stick, with the files copied onto it.
 - First start in a real recovery environment (9950X on the Colorful bench, WinRE 10.0.26100.10247, started by the owner with the stick, 2026-12-31): it opened, had administrator rights, checked in about a second and wrote its report to the stick.
-  Nothing could be read in the window, though: the boot menu's Chinese, Japanese and Korean fonts hold only pictures of their signs, at 24 and 30 pixels, and no outlines (`glyf` 68 bytes); at every other size GDI measures the text and draws nothing, Latin letters included.
-  The window took its size from the screen's height, and `the_recovery_environment_has_the_letters` only asks whether a font has the signs, not whether anything is drawn; drawing them on the 13900KS shows the same.
-  The title bar shows boxes for Chinese, because Windows draws it in its own font; its message boxes will too.
+  Nothing could be read in the window of 0.11.1, though: it took the font's height from the screen, and the test only asked whether the font has the signs, not whether anything is drawn (“Fonts” above).
   With the text gone, 存一份报告 seemed to do nothing, and the owner pressed it four times.
+  Changed after 0.11.1 and looked at on the 13900KS with the same fonts, off the screen: Chinese at 1920 x 1080, Traditional Chinese at 800 x 600, Japanese at 1024 x 768, Korean at 3840 x 2160 and German, each with a report, the question before copying (no copies nothing) and 8 files copied from a virtual disk; not yet in a recovery environment again.
+- `pending.xml` alone doesn't say that an update went wrong: a Windows that only waits for a restart has it too, so the first advice is to start it normally once, and uninstalling the update comes after that (the bench still starts and had the warning, 2026-12-31).
   WinRE takes the hardware clock for its own time zone: the times it shows are right, but UTC is an hour off when the PC's zone is another one, and so are the times of the files on the stick.
 - Never tried: copying files in a real recovery environment, a start from a Setup stick, a drive locked with BitLocker, a SATA drive's health (`ata_smart`), Windows 10, a PC that really doesn't start.

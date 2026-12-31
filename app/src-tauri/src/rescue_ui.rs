@@ -1,9 +1,11 @@
 //! The rescue mode's window (rescue.rs), made of Windows' own controls: the recovery environment has no WebView2.
 //!
 //! It has no Chinese, Japanese or Korean font either, but those of the boot menu lie in `Windows\Boot\Fonts`. They
-//! are loaded for this process only. When a language can't be shown, the window speaks English.
+//! are loaded for this process only and can be drawn in two heights only (`PICTURES`). What Windows itself draws, the
+//! title bar and its message boxes, has only boxes for such signs: the title is English then, and questions get a
+//! window of their own (`dialog`). When a language can't be shown, the window speaks English.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -36,6 +38,11 @@ const BACK: usize = 109;
 const LABEL_WHAT: usize = 110;
 const LABEL_WHERE: usize = 111;
 const HEAD: usize = 112;
+/// in a question's own window
+const SAID: usize = 113;
+/// IDOK and IDCANCEL: what the Enter and the Esc key send
+const YES: usize = 1;
+const NO: usize = 2;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum Page {
@@ -98,9 +105,50 @@ fn font(face: &str, height: i32) -> HFONT {
     unsafe { CreateFontW(-height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, &HSTRING::from(face)) }
 }
 
-/// Whether the font really is there and has every sign of `text`.
-fn shows(face: &str, text: &str) -> bool {
-    missing(face, text).is_some_and(|m| m.is_empty())
+/// The boot menu's fonts hold only pictures of their signs, in these heights, and no outlines. At any other height
+/// Windows measures their text and draws nothing at all: the whole window was empty in the first real recovery
+/// environment (9950X on the Colorful bench, 2026-12-31).
+const PICTURES: [i32; 2] = [24, 30];
+
+/// The height the boot menu's fonts can be drawn in that is nearest to the wanted one.
+fn drawable(height: i32) -> i32 {
+    PICTURES.into_iter().min_by_key(|p| (p - height).abs()).unwrap_or(height)
+}
+
+/// Whether the font really is there, has every sign of `text` and draws it in this height.
+fn shows(face: &str, height: i32, text: &str) -> bool {
+    missing(face, text).is_some_and(|m| m.is_empty()) && blank(face, height, text).is_empty()
+}
+
+/// The signs of `text` that leave nothing on the screen in this height.
+fn blank(face: &str, height: i32, text: &str) -> String {
+    let side = height * 2;
+    let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, ..Default::default() };
+    let info = BITMAPINFO { bmiHeader: head, ..Default::default() };
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let Ok(picture) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return text.into();
+        };
+        let f = font(face, height);
+        let old = (SelectObject(dc, picture.into()), SelectObject(dc, f.into()));
+        let gone = text.chars().filter(|c| {
+            let _ = PatBlt(dc, 0, 0, side, side, WHITENESS);
+            let _ = TextOutW(dc, height / 4, height / 4, c.encode_utf16(&mut [0; 2]));
+            let _ = GdiFlush();
+            let seen = std::slice::from_raw_parts(bits as *const u32, (side * side) as usize).iter().any(|p| p & 0xFF_FFFF != 0xFF_FFFF);
+            !c.is_whitespace() && !seen
+        });
+        let gone = gone.collect();
+        SelectObject(dc, old.0);
+        SelectObject(dc, old.1);
+        let _ = DeleteObject(f.into());
+        let _ = DeleteObject(picture.into());
+        let _ = DeleteDC(dc);
+        gone
+    }
 }
 
 /// The signs of `text` the font doesn't have; None: there is no such font.
@@ -122,17 +170,26 @@ fn missing(face: &str, text: &str) -> Option<String> {
     }
 }
 
-/// The font for the language in use; None: this Windows can't show it.
-fn face_for(lang: &str, sample: &str) -> Option<&'static str> {
+/// For a test in a normal Windows: a screen of this size ("1024x768") with nothing but the recovery environment's fonts.
+fn as_there() -> Option<(i32, i32)> {
+    let v = std::env::var("RIGWISE_BOOT_FONT").ok().filter(|_| cfg!(debug_assertions))?;
+    let (w, h) = v.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// The font for the language in use and its height, `height` where the font leaves the choice; None: this Windows
+/// can't show the language.
+fn face_for(lang: &str, height: i32, sample: &str) -> Option<(&'static str, i32)> {
     let Some((_, usual, boot)) = FONTS.iter().find(|f| f.0 == lang) else {
         // the recovery environment has Segoe UI only in bold
-        return shows("Tahoma", sample).then_some("Tahoma");
+        return shows("Tahoma", height, sample).then_some(("Tahoma", height));
     };
-    if shows(usual, sample) {
-        return Some(usual);
+    if as_there().is_none() && shows(usual, height, sample) {
+        return Some((usual, height));
     }
     load(boot);
-    shows(boot, sample).then_some(*boot)
+    let height = drawable(height);
+    shows(boot, height, sample).then_some((*boot, height))
 }
 
 /// A font of the boot menu, for this process only. The number of fonts loaded.
@@ -142,19 +199,25 @@ fn load(boot: &str) -> i32 {
 
 // ------------------------------------------------------------------ the window
 
+fn title_in(lang: &str) -> String {
+    let key = tk!("机灵 RigWise {version}，救援模式");
+    crate::i18n::lookup(lang, key).unwrap_or(key).replace("{version}", env!("CARGO_PKG_VERSION"))
+}
+
 /// Shows the window and comes back when it is closed.
 pub fn run() -> windows::core::Result<()> {
+    let _ = unsafe { SetProcessDPIAware() };
+    let (sw, sh) = as_there().unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) });
+    // the recovery environment doesn't scale: on a 4K screen its letters would be tiny
+    let wanted = (sh / 58).clamp(15, 40);
     let sample = || [tr!("查出来的问题"), tr!("只看不改：检查不会动这台电脑上的任何东西。"), tr!("看不到电脑里的硬盘")].concat();
-    let face = face_for(crate::i18n::current(), &sample()).unwrap_or_else(|| {
+    let (face, size) = face_for(crate::i18n::current(), wanted, &sample()).unwrap_or_else(|| {
         log(&format!("rescue: no font for {}, English instead", crate::i18n::current()));
         crate::i18n::apply("en");
-        "Tahoma"
+        ("Tahoma", wanted)
     });
+    log(&format!("rescue: screen {sw} x {sh}, {face}, {size} pixels"));
     unsafe {
-        let _ = SetProcessDPIAware();
-        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        // the recovery environment doesn't scale: on a 4K screen its letters would be tiny
-        let size = (sh / 58).clamp(15, 40);
         let (w, h) = ((size * 66).min(sw * 96 / 100), (size * 48).min(sh * 90 / 100));
         let module = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
@@ -167,8 +230,11 @@ pub fn run() -> windows::core::Result<()> {
             ..Default::default()
         };
         RegisterClassW(&class);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_dialog), lpszClassName: w!("RigWiseRescueBox"), ..class });
         state(|s| (s.font, s.unit) = (font(face, size), size));
-        let title = HSTRING::from(tr!("机灵 RigWise {version}，救援模式", version = env!("CARGO_PKG_VERSION")));
+        // Windows writes the title in its own font, which has no such signs where the boot menu's are needed
+        let title = if FONTS.iter().any(|f| f.2 == face) { title_in("en") } else { title_in(crate::i18n::current()) };
+        let title = HSTRING::from(title);
         // a test window stays off the screen of whoever works at the PC
         let hidden = hidden();
         let (x, y, more) = if hidden { (-20000, 0, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) } else { ((sw - w) / 2, (sh - h) / 2, WINDOW_EX_STYLE(0)) };
@@ -357,16 +423,91 @@ fn hidden() -> bool {
     cfg!(debug_assertions) && std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_some()
 }
 
-fn message(me: HWND, text: &str, kind: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-    if hidden() {
-        println!("{text}");
-        return IDYES;
-    }
-    unsafe { MessageBoxW(Some(me), &HSTRING::from(text), &HSTRING::from(tr!("机灵 RigWise")), kind) }
+fn tell(me: HWND, text: &str) {
+    dialog(me, text, &[(YES, tr!("确定"))]);
 }
 
 fn ask(me: HWND, text: &str) -> bool {
-    message(me, text, MB_YESNO | MB_ICONQUESTION) == IDYES
+    dialog(me, text, &[(YES, tr!("是")), (NO, tr!("否"))]) == YES
+}
+
+/// A window like Windows' own message box, but in this window's font. Comes back with the button's number; Esc and
+/// the X are `NO`.
+fn dialog(me: HWND, text: &str, buttons: &[(usize, String)]) -> usize {
+    // two can be open at once: files are done while the question is there whether to stop. So each has its own answer
+    let answer = Cell::new(0usize);
+    let (u, font) = state(|s| (s.unit, s.font));
+    let (gap, tall) = (u, u * 3 / 2 + u * 2 / 3);
+    unsafe {
+        let mut over = RECT::default();
+        let _ = GetWindowRect(me, &mut over);
+        let mut r = RECT { right: (u * 36).min((over.right - over.left) * 9 / 10), ..Default::default() };
+        let dc = GetDC(Some(me));
+        let old = SelectObject(dc, font.into());
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(dc, &mut wide, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(dc, old);
+        ReleaseDC(Some(me), dc);
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        // room for the buttons under a short text; a little more than measured, a static text breaks its lines itself
+        let (w, h) = (r.right.max(u * 16) + u / 2, r.bottom + u / 4);
+        let mut all = RECT { left: 0, top: 0, right: w + 2 * gap, bottom: h + tall + 3 * gap };
+        let _ = AdjustWindowRectEx(&mut all, style, false, WS_EX_DLGMODALFRAME);
+        let (aw, ah) = (all.right - all.left, all.bottom - all.top);
+        let (x, y) = ((over.left + over.right - aw) / 2, (over.top + over.bottom - ah) / 2);
+        let module = GetModuleHandleW(None).ok().map(Into::into);
+        let more = if hidden() { WS_EX_DLGMODALFRAME | WS_EX_NOACTIVATE } else { WS_EX_DLGMODALFRAME };
+        let Ok(it) = CreateWindowExW(more, w!("RigWiseRescueBox"), w!("RigWise"), style, x, y, aw, ah, Some(me), None, module, None) else { return NO };
+        SetWindowLongPtrW(it, GWLP_USERDATA, &answer as *const Cell<usize> as isize);
+        let part = |class: PCWSTR, text: &str, style: WINDOW_STYLE, id: usize, x: i32, y: i32, w: i32, h: i32| {
+            let c = CreateWindowExW(WINDOW_EX_STYLE(0), class, &HSTRING::from(text), WS_CHILD | WS_VISIBLE | style, x, y, w, h, Some(it), Some(HMENU(id as *mut _)), None, None).unwrap_or_default();
+            SendMessageW(c, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(0)));
+        };
+        // SS_NOPREFIX: a folder may have an & in its name
+        part(w!("STATIC"), text, WINDOW_STYLE(0x80), SAID, gap, gap, w, h);
+        let each = u * 6;
+        for (i, (id, text)) in buttons.iter().enumerate() {
+            let left = gap + w - (buttons.len() - i) as i32 * (each + gap) + gap;
+            part(w!("BUTTON"), text, WS_TABSTOP | WINDOW_STYLE(if i == 0 { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON } as u32), *id, left, h + 2 * gap, each, tall);
+        }
+        let was_off = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(me, false).as_bool();
+        let _ = ShowWindow(it, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if !hidden() {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(item(it, buttons[0].0)));
+        }
+        let mut m = MSG::default();
+        while answer.get() == 0 && IsWindow(Some(it)).as_bool() {
+            if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                // the program ends: the loop below this one has to hear of it too
+                PostQuitMessage(m.wParam.0 as i32);
+                break;
+            }
+            if !IsDialogMessageW(it, &m).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        // before the box goes, else another program's window comes to the front
+        if !was_off {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(me, true);
+        }
+        let _ = DestroyWindow(it);
+    }
+    if answer.get() == 0 { NO } else { answer.get() }
+}
+
+unsafe extern "system" fn on_dialog(it: HWND, kind: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    let said = match kind {
+        WM_COMMAND if a.0 >> 16 & 0xFFFF == 0 && matches!(a.0 & 0xFFFF, YES | NO) => a.0 & 0xFFFF,
+        WM_CLOSE => NO,
+        WM_CTLCOLORSTATIC => return unsafe { on_message(it, kind, a, b) },
+        _ => return unsafe { DefWindowProcW(it, kind, a, b) },
+    };
+    // `dialog` waits until the box is gone, so its answer is still there
+    if let Some(answer) = unsafe { (GetWindowLongPtrW(it, GWLP_USERDATA) as *const Cell<usize>).as_ref() } {
+        answer.set(said);
+    }
+    LRESULT(0)
 }
 
 fn leave(me: HWND) {
@@ -416,14 +557,11 @@ fn arrived(me: HWND, d: Done) {
             state(|s| s.files = Some(Arc::new(f)));
         }
         Done::Copied(r) => {
-            let (text, icon) = match r {
-                Ok(t) => (t, MB_ICONINFORMATION),
-                Err(e) => (e, MB_ICONWARNING),
-            };
+            let text = r.unwrap_or_else(|e| e);
             say(me, STATUS, text.lines().next().unwrap_or_default());
             show(me);
             fill_places(me);
-            message(me, &text, MB_OK | icon);
+            tell(me, &text);
             return;
         }
     }
@@ -552,8 +690,30 @@ mod tests {
             let mut signs: Vec<char> = keys.iter().flat_map(|k| crate::i18n::lookup(lang, k).map_or(k.as_str(), |s| s).chars()).chain("■→°/0123456789".chars()).filter(|c| !c.is_control()).collect();
             signs.sort();
             signs.dedup();
-            let gone = missing(face, &signs.iter().collect::<String>()).unwrap_or_else(|| panic!("no font {face}"));
+            let signs: String = signs.iter().collect();
+            let gone = missing(face, &signs).unwrap_or_else(|| panic!("no font {face}"));
             assert_eq!(gone, "", "{lang} in {face}");
+            // having a sign isn't enough: the boot menu's fonts draw nothing in most heights
+            for height in if face == "Tahoma" { vec![15, 18, 24, 37, 40] } else { PICTURES.to_vec() } {
+                assert_eq!(blank(face, height, &signs), "", "{lang} in {face}, {height} pixels");
+            }
+        }
+    }
+
+    /// Whatever the screen: the boot menu's fonts are used in a height they can be drawn in, and only there.
+    #[test]
+    fn boot_fonts_are_drawn() {
+        assert_eq!([0, 15, 18, 24, 26, 28, 37, 40].map(drawable), [24, 24, 24, 24, 24, 30, 30, 30]);
+        for (lang, _, boot) in FONTS {
+            if load(boot) == 0 {
+                continue;
+            }
+            let sample = crate::i18n::lookup(lang, "没找到可以复制的文件。").unwrap_or("没找到可以复制的文件。");
+            for screen in [600, 768, 900, 1080, 1200, 1440, 1600, 2160, 4320] {
+                assert!(shows(boot, drawable((screen / 58).clamp(15, 40)), sample), "{lang}, a screen {screen} pixels high");
+            }
+            // 1080 and 2160 pixels, as 0.11.1 did it
+            assert!(!shows(boot, 18, sample) && !shows(boot, 37, sample), "{lang}: this Windows' {boot} has more than two heights");
         }
     }
 }
