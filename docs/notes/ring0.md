@@ -218,6 +218,8 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
   A test run before the app's first start after a crash still isn't stopped, as only the app judges the marker.
 - On the 7950X3D (2026-12-17) two elevated test runs had left their files at 00:59 and 01:07, the PC hung at 10:04 with RigWise idle and ring 0 already off, and the next start blamed "PawnIO in use since 00:59";
   `live_crash_guard` replays that against the real System log, `live_crash_guard_heartbeat` shows `last` moving with the calls.
+- A power cut leaves the same record as a hang, so the reads pause after it too: on the Colorful bench after one during sleep (2026-12-27), and a hang on waking up looks the same, so that stays.
+  The text therefore speaks of the last shutdown, not of a freeze, and names a power cut as a reason to turn the reads on again.
 - A test run takes its file away itself when it ends without a crash (`mark_active`, test `a_test_run_takes_its_marker_away`, since 2026-12-24): `live_ring0_open` had left four on the 9800X3D / X870E Taichi OCF.
 
 ## Diagnostics

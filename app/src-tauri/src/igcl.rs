@@ -284,6 +284,10 @@ struct Card {
     /// the telemetry version this driver takes
     version: u8,
     last: Option<(Instant, Counters)>,
+    /// see `CardLive::known`
+    known: Vec<&'static str>,
+    /// bytes of its own memory, for the row's name while the card sleeps
+    total: Option<u64>,
 }
 
 // The raw pointers are only used while holding the mutex.
@@ -306,14 +310,29 @@ impl Counters {
         Counters { seconds: in_unit(&t.time, SECONDS), gpu_joules: joules(&t.gpu_energy), card_joules: joules(&t.card_energy), busy: in_unit(&t.busy, SECONDS) }
     }
 
-    /// (load in %, chip in W, whole card in W) since `before`. None without two readings, when a counter
-    /// started again, or for a span so short or long that the number says nothing about now.
-    fn since(&self, before: &Counters) -> (Option<f64>, Option<f64>, Option<f64>) {
-        let Some(dt) = self.seconds.zip(before.seconds).map(|(a, b)| a - b).filter(|d| (0.2..=30.0).contains(d)) else { return (None, None, None) };
+    /// Load and power since `before`. None without two readings, when a counter started again, or for a
+    /// span so short or long that the number says nothing about now.
+    /// The B580's counter for the chip jumps while the card idles: 90 W for three seconds at 31 °C and 3 %
+    /// load, with the whole card at 21 W (driver 32.0.101.9261, 2026-12-30). A chip can't take more than its
+    /// card, so its number is left out then. In the last moment before the card sleeps both stand nearly
+    /// still (0.4 and 0.1 W), which is no reading either.
+    fn since(&self, before: &Counters) -> Rates {
+        let Some(dt) = self.seconds.zip(before.seconds).map(|(a, b)| a - b).filter(|d| (0.2..=30.0).contains(d)) else { return Rates::default() };
         let rate = |a: Option<f64>, b: Option<f64>| a.zip(b).map(|(a, b)| (a - b) / dt).filter(|r| *r >= 0.0);
-        let watts = |a, b| rate(a, b).filter(|w| *w < 2000.0);
-        (rate(self.busy, before.busy).map(|r| (r * 100.0).min(100.0)), watts(self.gpu_joules, before.gpu_joules), watts(self.card_joules, before.card_joules))
+        let watts = |a, b| rate(a, b).filter(|w| (0.5..2000.0).contains(w));
+        let (chip, card) = (watts(self.gpu_joules, before.gpu_joules), watts(self.card_joules, before.card_joules));
+        let odd = chip.zip(card).is_some_and(|(chip, card)| chip > card);
+        Rates { load: rate(self.busy, before.busy).map(|r| (r * 100.0).min(100.0)), chip: chip.filter(|_| !odd), card, odd }
     }
+}
+
+/// Percent and watts, and whether the chip's watts were left out for being above the card's.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+struct Rates {
+    load: Option<f64>,
+    chip: Option<f64>,
+    card: Option<f64>,
+    odd: bool,
 }
 
 enum Slot {
@@ -432,6 +451,8 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
                 power_limit,
                 version: version.unwrap_or(0),
                 last: None,
+                known: vec![],
+                total: None,
             });
         }
         if cards.is_empty() {
@@ -519,6 +540,13 @@ fn reading(l: &Lib, c: &Card) -> Option<Telemetry> {
     (unsafe { (l.telemetry)(c.h, &mut t) } == OK).then_some(t)
 }
 
+/// An idle card without a display goes to sleep (D3) about a second after a reading. The driver still
+/// answers without an error then, only that the card has none of the items (B580, 32.0.101.9261, 2026-12-30).
+/// `ctlInit` would wake it, so the library isn't opened again for this.
+fn asleep(t: &Telemetry) -> bool {
+    [&t.time, &t.gpu_energy, &t.gpu_voltage, &t.gpu_clock, &t.gpu_temp, &t.busy, &t.vram_clock, &t.vram_temp, &t.card_energy].iter().all(|i| i.supported == 0)
+}
+
 /// Every Intel card's readings. Load and power need two readings, so the first has neither.
 /// Integrated graphics are left out: nobody has compared what this library says about them yet.
 pub fn live() -> Vec<CardLive> {
@@ -534,7 +562,15 @@ pub fn live() -> Vec<CardLive> {
                     v.mem_total = Some(s.total);
                 }
             }
+            v.mem_total = v.mem_total.or(c.total);
             let t = reading(l, c);
+            // an empty answer is one: the driver under the library is still there
+            answered |= t.is_some();
+            v.asleep = t.as_ref().is_some_and(asleep);
+            let t = t.filter(|_| !v.asleep);
+            if v.asleep {
+                v.mem_used = None;
+            }
             if let Some(t) = &t {
                 let sane = |x: Option<f64>| x.filter(|c| *c > 0.0 && *c < 150.0);
                 v.temp = sane(in_unit(&t.gpu_temp, CELSIUS));
@@ -546,13 +582,17 @@ pub fn live() -> Vec<CardLive> {
                 v.fan_rpm = t.fans.iter().filter_map(|f| in_unit(f, RPM)).reduce(f64::max).map(|x| x.round() as u32);
             }
             let now = t.map(|t| Counters::of(&t));
-            answered |= now.is_some();
             let c = &mut l.cards[i];
+            c.total = v.mem_total;
+            if v.asleep {
+                c.last = None; // no power or load over the time it slept
+            }
             if let Some(n) = now {
                 // the driver answers with the same numbers within 50 ms: keep the older reading then
                 match &c.last {
                     Some((at, before)) if at.elapsed().as_secs() < 30 => {
-                        (v.util, v.power, v.board_power) = n.since(before);
+                        let r = n.since(before);
+                        (v.util, v.power, v.board_power, v.odd_power) = (r.load, r.chip, r.card, r.odd);
                         if v.util.is_some() || v.power.is_some() || v.board_power.is_some() || n.seconds.zip(before.seconds).is_none_or(|(a, b)| a < b) {
                             c.last = Some((Instant::now(), n));
                         }
@@ -560,6 +600,26 @@ pub fn live() -> Vec<CardLive> {
                     _ => c.last = Some((Instant::now(), n)),
                 }
             }
+            // load and power need a second reading: their rows are there from the first one on
+            let has = [
+                ("temp", v.temp.is_some()),
+                ("mtemp", v.mem_temp.is_some()),
+                ("vrtemp", v.vr_temp.is_some()),
+                ("util", now.is_some_and(|n| n.busy.is_some())),
+                ("clk", v.clock_gpu.is_some()),
+                ("mclk", v.clock_mem.is_some()),
+                ("vram", v.mem_used.is_some()),
+                ("tbp", now.is_some_and(|n| n.card_joules.is_some())),
+                ("pwr", now.is_some_and(|n| n.gpu_joules.is_some())),
+                ("fan", v.fan_rpm.is_some()),
+                ("volt", v.voltage.is_some()),
+            ];
+            for (end, _) in has.into_iter().filter(|(_, yes)| *yes) {
+                if !c.known.contains(&end) {
+                    c.known.push(end);
+                }
+            }
+            v.known = c.known.clone();
             out.push(v);
         }
         l.silent = if answered || out.is_empty() { 0 } else { l.silent + 1 };
@@ -685,13 +745,35 @@ mod tests {
     #[test]
     fn power_and_load_from_counters() {
         let c = |s: f64, g: f64, b: f64, u: f64| Counters { seconds: Some(s), gpu_joules: Some(g), card_joules: Some(b), busy: Some(u) };
-        assert_eq!(c(11.0, 130.0, 260.0, 5.25).since(&c(10.0, 100.0, 200.0, 5.0)), (Some(25.0), Some(30.0), Some(60.0)));
+        let r = |load, chip, card, odd| Rates { load, chip, card, odd };
+        assert_eq!(c(11.0, 130.0, 260.0, 5.25).since(&c(10.0, 100.0, 200.0, 5.0)), r(Some(25.0), Some(30.0), Some(60.0), false));
         // the same reading again, a counter that started over, a gap of minutes
-        assert_eq!(c(10.0, 100.0, 200.0, 5.0).since(&c(10.0, 100.0, 200.0, 5.0)), (None, None, None));
-        assert_eq!(c(11.0, 1.0, 260.0, 5.0).since(&c(10.0, 100.0, 200.0, 5.0)), (Some(0.0), None, Some(60.0)));
-        assert_eq!(c(400.0, 1.0, 260.0, 5.0).since(&c(10.0, 100.0, 200.0, 5.0)), (None, None, None));
+        assert_eq!(c(10.0, 100.0, 200.0, 5.0).since(&c(10.0, 100.0, 200.0, 5.0)), Rates::default());
+        assert_eq!(c(11.0, 1.0, 260.0, 5.0).since(&c(10.0, 100.0, 200.0, 5.0)), r(Some(0.0), None, Some(60.0), false));
+        assert_eq!(c(400.0, 1.0, 260.0, 5.0).since(&c(10.0, 100.0, 200.0, 5.0)), Rates::default());
         let none = Counters { gpu_joules: None, ..c(11.0, 0.0, 260.0, 5.0) };
-        assert_eq!(none.since(&c(10.0, 100.0, 200.0, 5.0)).1, None);
+        assert_eq!(none.since(&c(10.0, 100.0, 200.0, 5.0)).chip, None);
+    }
+
+    /// The idle B580's own numbers (32.0.101.9261, 2026-12-30): its chip's counter jumps past the card's, and
+    /// both stand still in the last 0.2 s before it sleeps.
+    #[test]
+    fn the_chip_never_takes_more_than_its_card() {
+        let c = |s: f64, g: f64, b: f64, u: f64| Counters { seconds: Some(s), gpu_joules: Some(g), card_joules: Some(b), busy: Some(u) };
+        let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 0.1);
+        let jump = c(1602.722697, 53607.373169, 14504.126953, 2.777207).since(&c(1601.721236, 53517.609863, 14482.782227, 2.746081));
+        assert!(jump.odd && jump.chip.is_none() && near(jump.card, 21.3) && near(jump.load, 3.1), "{jump:?}");
+        let calm = c(1606.723569, 53795.056946, 14571.065247, 2.901543).since(&c(1605.723788, 53789.101074, 14558.893188, 2.870607));
+        assert!(!calm.odd && near(calm.chip, 5.96) && near(calm.card, 12.17), "{calm:?}");
+        let last = c(1592.089997, 53487.012329, 14404.687439, 2.653725).since(&c(1591.888024, 53486.929688, 14404.662537, 2.653513));
+        assert!((last.chip, last.card, last.odd) == (None, None, false) && last.load.is_some(), "{last:?}");
+    }
+
+    #[test]
+    fn an_answer_without_items_is_a_sleeping_card() {
+        assert!(asleep(&Telemetry { size: size::<Telemetry>(), version: 1, ..Default::default() }));
+        let time = Item { supported: 1, unit: SECONDS, kind: 9, value: 1572.1f64.to_bits() };
+        assert!(!asleep(&Telemetry { time, ..Default::default() }));
     }
 
     /// Everything the library gives for this PC's Intel cards, raw and as RigWise takes it:

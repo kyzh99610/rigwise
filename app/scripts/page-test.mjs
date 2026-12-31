@@ -1365,7 +1365,7 @@ const CASES = {
     const a = structuredClone(FINE);
     a.scan_wipe = [
       disk("old", { programs: 2, parts: [part("efi"), part("reserved"), part("windows", { letter: "E:", label: "Old", fs: "NTFS", size: 5e11, used: 2e11, top: ["Users", "Windows"], more: 3 }), part("recovery")] }),
-      disk("usb", { number: 2, bus: "USB", removable: true, thorough: "not_nvme", parts: [part("data", { letter: "F:", fs: "", size: 6e10 })] }),
+      disk("usb", { number: 2, bus: "USB", removable: true, thorough: "not_nvme", size: 128e9, parts: [part("data", { letter: "F:", fs: "", size: 6e10 })] }),
       disk("mine", { number: 0, block: "SAMPLE REASON" }),
     ];
     a.wipe_disk = { ok: true, messages: ["SAMPLE DONE"] };
@@ -1383,6 +1383,9 @@ const CASES = {
     await list();
     const page = await text();
     for (const s of ["Disk old", "装着一个 Windows", "有 2 个程序装在这块硬盘上", "Users、Windows 等 5 项", "Windows 读不出里面有什么", "SAMPLE REASON", "小分区一共占着"]) if (!page.includes(s)) out.push(`the page doesn't say: ${s}`);
+    // what no partition holds: 11 GB of the old disk, 63 GB of the stick
+    const free = await js(`[...document.querySelectorAll("#main .panel.wipe")].map((x) => x.innerText.match(/还有 (.+?) 没有分区/)?.[1] ?? "").join("|")`);
+    if (free.replace(/\s/g, " ") !== "10.99 GB|63.33 GB") out.push(`without a partition: ${free}`);
     const offered = await js(`[...document.querySelectorAll('#main [data-act="wipe-disk"]')].map((x) => x.dataset.id).join()`);
     if (offered !== "old,usb") out.push(`offered: ${offered}`);
 
@@ -1713,6 +1716,39 @@ const CASES = {
       if (text.includes("主板总线正被") !== wanted.length > 0) out.push(`${name}: the note is ${wanted.length ? "missing" : "there"}`);
       if (text.includes("可以先退出") !== name.includes("minutes")) out.push(`${name}: closing the program is advised at the wrong time`);
       if (text.includes("总线被占用") !== tile) out.push(`${name}: the CPU temperature's tile says "${tile ? "" : "总线被占用"}" wrongly`);
+    }
+  },
+
+  /** a graphics card that sleeps gives no readings: its rows stay, empty, and the page says why. A chip that
+   *  would take more than its whole card shows no power */
+  async asleep(out) {
+    const row = (end, label, unit, value, note = "") => ({ ...structuredClone(FULL.sensors_latest.readings[0]), key: `arc0_${end}`, group: "显卡 · Sample Arc", label, unit, value, min: 5, max: 40, avg: 20, note, throttle: null });
+    const card = (more) => ({ key: "arc0", vendor: "Intel", name: "Sample Arc", integrated: false, util: 3, temp: 31, hotspot: null, clock_gpu: 400, clock_mem: 2375, power: null, board_power: 21, fan_rpm: null, voltage: 770, voltage_idle: false,
+      mem_used: 1e9, mem_total: 12e9, mem_temp: 32, vr_temp: null, power_limit: null, mem_shared: null, asleep: false, odd_power: true, known: ["temp", "util", "clk", "mclk", "vram", "tbp", "pwr", "volt", "mtemp"], ...more });
+    const off = { asleep: true, odd_power: false, util: null, temp: null, clock_gpu: null, clock_mem: null, board_power: null, voltage: null, mem_used: null, mem_temp: null };
+    for (const [name, sleeps] of [["awake", false], ["asleep", true]]) {
+      const a = structuredClone(FINE);
+      const v = (x) => (sleeps ? null : x);
+      a.sensors_latest = { ...structuredClone(FULL.sensors_latest), gpus: [], engines: [], cards: [card(sleeps ? off : {})],
+        readings: [row("temp", "ROW TEMP", "°C", v(31)), row("util", "ROW LOAD", "%", v(3)), row("tbp", "ROW CARD", "W", v(21)), row("pwr", "ROW CHIP", "W", null, sleeps ? "" : "NOTE CHIP")] };
+      await open(a);
+      await go("monitor");
+      const tab = (id) => js(`(async () => { document.querySelector('#main [data-act="mon-tab"][data-id="${id}"]').click(); __fire("sensors", __answers.sensors_latest); await new Promise((r) => setTimeout(r, 80)); return document.querySelector("#main").innerText; })()`);
+      const WHY = "这张显卡在休眠省电";
+      const table = await tab("overview");
+      for (const x of ["ROW TEMP", "ROW LOAD", "ROW CARD", "ROW CHIP"]) if (!table.includes(x)) out.push(`${name}: ${x} is gone from the table`);
+      if (table.includes(WHY) !== sleeps) out.push(`${name}: the table ${sleeps ? "doesn't say" : "says"} that the card sleeps`);
+      const tiles = await js(`[...document.querySelectorAll("#main .dtile")].map((x) => x.innerText.split("\\n").map((s) => s.trim()).filter(Boolean).join(" ")).filter((x) => x.startsWith("显卡")).join("; ")`);
+      if (tiles !== (sleeps ? "显卡占用 休眠中; 显卡温度 休眠中" : "显卡占用 3%; 显卡温度 31 °C")) out.push(`${name}: the tiles say ${tiles}`);
+      const page = await tab("gpu");
+      for (const x of ["整卡功耗", "芯片功耗", "显存温度", "核心电压"]) if (!page.includes(x)) out.push(`${name}: ${x} is gone from the card`);
+      if (page.includes(WHY) !== sleeps) out.push(`${name}: the card ${sleeps ? "doesn't say" : "says"} that it sleeps`);
+      if (page.includes("驱动给的数比整张卡的还高") === sleeps) out.push(`${name}: why the chip has no power is ${sleeps ? "said" : "missing"}`);
+      if (/null|NaN|undefined/.test(table + page)) out.push(`${name}: a value without a number shows as such`);
+      if (process.env.RIGWISE_SHOTS) for (const id of ["gpu", "overview"]) {
+        await tab(id);
+        fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `${name}-${id}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      }
     }
   },
 

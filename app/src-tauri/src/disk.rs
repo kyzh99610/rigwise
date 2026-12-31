@@ -1120,6 +1120,11 @@ fn property_temp(index: i64) -> Option<i64> {
     (t > -40 && t < 150).then_some(t)
 }
 
+/// It runs the newest firmware the maker's list has: nothing to pick on the tool page.
+fn newest(fw: &Option<crate::ssdfw::Guide>) -> bool {
+    fw.as_ref().is_some_and(|g| g.steps.is_empty())
+}
+
 pub fn scan(rep: &Reporter) -> DiskScan {
     let mut out = DiskScan { admin: util::is_admin(), ..Default::default() };
     rep.send("disks", "run", &tr!("正在读取硬盘列表…"));
@@ -1327,8 +1332,8 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             });
         }
         // a USB stick or an enclosure takes no firmware tool, whatever name it gives
-        d.tool = tool_for(&d.model).filter(|_| !(d.usb && crate::ssdfw::is_teamgroup(&d.model)));
         d.fw = if d.usb { None } else { crate::ssdfw::guide(&d.model, &d.firmware) };
+        d.tool = tool_for(&d.model).filter(|_| !(d.usb && crate::ssdfw::is_teamgroup(&d.model)) && !newest(&d.fw));
         if let Some(t) = d.tool.as_mut() {
             fill_tool_app(t, installed.get_or_insert_with(crate::apps::installed_apps));
         }
@@ -1388,6 +1393,15 @@ pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_tool_page_for_the_newest_firmware() {
+        let g = |fw: &str| crate::ssdfw::guide("T-FORCE TM8FFS002T", fw);
+        assert!(super::newest(&g("050g05E7")));
+        assert!(g("050g020U").is_some() && !super::newest(&g("050g020U")));
+        // a drive the list doesn't know keeps the link
+        assert!(!super::newest(&g("made up")) && !super::newest(&crate::ssdfw::guide("Samsung SSD 980 PRO 2TB", "5B2QGXA7")));
+    }
+
     /// A stick or a card has no health data: neither the reader's "passed" at 0 °C nor Windows'
     /// "Healthy" makes it healthy. What does say something still counts.
     #[test]

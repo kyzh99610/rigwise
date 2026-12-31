@@ -146,6 +146,12 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   Intel's licence lets the header be used "solely for use on Intel platforms", so it isn't in the repository.
 - A value counts only in the unit expected for it, and a counter that stands at 0 isn't taken for one: the B580 (driver 32.0.101.6252) says it has the whole card's energy and gives 0 J for ever, so no whole-card power is shown.
 - Power and load are the growth of the energy and activity counters over their own time stamp; the first reading after opening has neither.
+  The chip's counter jumps on an idle B580, up to 86–90 W beside the card's 21 W (driver 32.0.101.9261, Colorful bench, 2026-12-30): a chip can't take more than its card, so such a value is left out (`odd_power`), counts for no highest value, and the row says why.
+  Below 0.5 W no power is shown: in the last moment before the card sleeps the time runs on and the energies stand still.
+- Without a display an idle card goes to sleep (D3) about 1 s after a reading; the driver then answers with success and no value at all (same bench, same day).
+  Up to 0.10.0 its rows vanished without a word; since then they stay, empty (`CardLive.known`: the readings the card has given so far), and the monitor and the tray panel say that the card sleeps (`asleep`).
+  The library is never opened again for a sleeping card, because `ctlInit` wakes it.
+  The fix is tested on made-up readings only (page test `asleep`, 13900KS); the bench with the B580 is to look at it.
 - The card has a PCIe switch of its own (8086:E2FF / E2F0), and Windows records Gen1 x1 for the chip behind it: the slot link, its maximum and Resizable BAR come from `igcl::bus`, found by PCI bus number.
 - Integrated Intel graphics are left out of the live readings until somebody has compared them, and the library isn't even started without an Intel graphics card in the PC (`has_card`, told from the device names, without asking the driver; looked at again with the usual one-minute retry, so a new card is found).
   Beside a card they keep their place in the list (`card_key`) but are asked for nothing after the driver has called them integrated.

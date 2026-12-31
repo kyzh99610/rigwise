@@ -1761,6 +1761,21 @@ impl Sampler {
         out.push(Reading { key: key.into(), group: group.into(), label: label.into(), unit: unit.into(), value: f64::NAN, min, max, avg, note: note.into(), throttle: None });
     }
 
+    /// One row of a graphics card (`end`: the end of its key). A row the card has had before stays without a
+    /// value while the card sleeps or its driver gives none.
+    #[allow(clippy::too_many_arguments)]
+    fn push_card(&mut self, out: &mut Vec<Reading>, gpu: &adlx::CardLive, end: &str, group: &str, label: &str, unit: &str, value: Option<f64>, note: &str) {
+        let key = format!("{}_{end}", gpu.key);
+        match value {
+            Some(x) => self.push(out, &key, group, label, unit, x, note),
+            None if gpu.known.contains(&end) => {
+                let note = if end == "pwr" && gpu.odd_power { tr!("驱动给的数比整张卡的还高，不可信，不显示") } else { String::new() };
+                self.push_blank(out, &key, group, label, unit, &note);
+            }
+            None => {}
+        }
+    }
+
     /// Context switches and system calls per second, and the threads waiting for a processor (NaN = no
     /// reading). For these counters Windows lists every process and thread of the PC, 8 ms each time
     /// with 550 processes (13900KS, 2026-12-22), so they are read only while somebody wants them.
@@ -2184,60 +2199,48 @@ impl Sampler {
             }
         }
         for gpu in cards.iter_mut() {
-            gpu.fan_rpm = gpu.fan_rpm.and_then(|x| card_fan(&mut CARD_FANS.lock().unwrap_or_else(|e| e.into_inner()), crate::hw::is_laptop(), &gpu.key, x));
+            let (mut fans, laptop) = (CARD_FANS.lock().unwrap_or_else(|e| e.into_inner()), crate::hw::is_laptop());
+            gpu.fan_rpm = gpu.fan_rpm.and_then(|x| card_fan(&mut fans, laptop, &gpu.key, x));
+            if laptop && !fans.contains(&gpu.key) {
+                gpu.known.retain(|k| *k != "fan");
+            }
         }
         for gpu in &cards {
             let g = tr!("显卡 · {name}", name = gpu.name);
             let k = &gpu.key;
-            if let Some(x) = gpu.temp {
-                self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x, "");
-            }
+            self.push_card(&mut r, gpu, "temp", &g, &tr!("核心温度"), "°C", gpu.temp, "");
             if let Some(x) = gpu.hotspot {
                 self.push(&mut r, &format!("{k}_hot"), &g, &tr!("热点温度"), "°C", x, &tr!("芯片上最热的一点，通常比核心温度高 10–20 °C"));
             }
-            if let Some(x) = gpu.mem_temp {
-                self.push(&mut r, &format!("{k}_mtemp"), &g, &tr!("显存温度"), "°C", x, &tr!("显存颗粒里最热的一颗"));
-            }
-            if let Some(x) = gpu.vr_temp {
-                self.push(&mut r, &format!("{k}_vrtemp"), &g, &tr!("供电模块温度"), "°C", x, "");
-            }
-            if let Some(x) = gpu.util {
-                self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
-            }
-            if let Some(x) = gpu.clock_gpu {
-                let note = if x == 0 { tr!("空闲时关闭") } else { String::new() };
-                self.push(&mut r, &format!("{k}_clk"), &g, &tr!("核心频率"), "MHz", x as f64, &note);
-            }
-            if let Some(x) = gpu.clock_mem {
-                let l = if gpu.integrated { tr!("内存频率") } else { tr!("显存频率") };
-                self.push(&mut r, &format!("{k}_mclk"), &g, &l, "MHz", x as f64, "");
-            }
-            if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                self.push(&mut r, &format!("{k}_vram"), &g, &vram_label(gpu.integrated, gbf(t as f64)), "GB", gbf(u as f64), "");
+            self.push_card(&mut r, gpu, "mtemp", &g, &tr!("显存温度"), "°C", gpu.mem_temp, &tr!("显存颗粒里最热的一颗"));
+            self.push_card(&mut r, gpu, "vrtemp", &g, &tr!("供电模块温度"), "°C", gpu.vr_temp, "");
+            self.push_card(&mut r, gpu, "util", &g, &tr!("占用"), "%", gpu.util, "");
+            let note = if gpu.clock_gpu == Some(0) { tr!("空闲时关闭") } else { String::new() };
+            self.push_card(&mut r, gpu, "clk", &g, &tr!("核心频率"), "MHz", gpu.clock_gpu.map(f64::from), &note);
+            let l = if gpu.integrated { tr!("内存频率") } else { tr!("显存频率") };
+            self.push_card(&mut r, gpu, "mclk", &g, &l, "MHz", gpu.clock_mem.map(f64::from), "");
+            if let Some(t) = gpu.mem_total {
+                self.push_card(&mut r, gpu, "vram", &g, &vram_label(gpu.integrated, gbf(t as f64)), "GB", gpu.mem_used.map(|u| gbf(u as f64)), "");
             }
             // a discrete card only spills into system memory when its own is full: shown for APUs
             if let Some(u) = gpu.mem_shared.filter(|_| gpu.integrated) {
                 self.push(&mut r, &format!("{k}_shared"), &g, &tr!("共享 GPU 内存"), "GB", gbf(u as f64), &tr!("核显从系统内存里借用的部分，和任务管理器里显示的一致"));
             }
-            if let Some(x) = gpu.board_power {
-                self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
-            }
-            if let Some(x) = gpu.power {
+            self.push_card(&mut r, gpu, "tbp", &g, &tr!("整卡功耗"), "W", gpu.board_power, "");
+            if gpu.power.is_some() || gpu.known.contains(&"pwr") {
                 // on an APU the driver reports the whole chip, so it rises with CPU-only load too: the 8700G's
                 // matched HWiNFO's CPU PPT, the 5980HX's the SMU's core + SoC rails, 7.5 W below RAPL / STAPM
                 let (l, n) = if gpu.integrated { (tr!("APU 功耗"), tr!("AMD 显卡驱动报告的整颗 APU（CPU + 核显）的功耗，CPU 忙时也会涨。各代算法不同：有的和“CPU 封装功耗”差不多，有的只算核心和 SoC 两路供电，会低几瓦到十来瓦")) } else { (tr!("芯片功耗"), String::new()) };
-                self.push(&mut r, &format!("{k}_pwr"), &g, &l, "W", x, &n);
+                self.push_card(&mut r, gpu, "pwr", &g, &l, "W", gpu.power, &n);
             }
-            if let Some(x) = gpu.fan_rpm {
-                let note = if x == 0 { tr!("低温停转") } else { String::new() };
-                self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "rpm", x as f64, &note);
-            }
+            let note = if gpu.fan_rpm == Some(0) { tr!("低温停转") } else { String::new() };
+            self.push_card(&mut r, gpu, "fan", &g, &tr!("风扇"), "rpm", gpu.fan_rpm.map(f64::from), &note);
             // the row stays while the card idles: it used to show for a second now and then, and each first
             // time cut a recording in two (9800X3D, RX 9070 XT, 2026-12-24)
             let note = if gpu.vendor == "AMD" { tr!("空闲时驱动给的数不准，不显示") } else { String::new() };
             if let Some(x) = gpu.voltage {
                 self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, &note);
-            } else if gpu.voltage_idle {
+            } else if gpu.voltage_idle || gpu.known.contains(&"volt") {
                 self.push_blank(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", &note);
             }
         }
@@ -2318,10 +2321,10 @@ impl Sampler {
             }
             let card = snap.cards.iter().find(|a| same_gpu(&a.name, &e.name));
             let g = tr!("显卡 · {name}", name = e.name);
-            if !card.is_some_and(|a| a.util.is_some()) {
+            if !card.is_some_and(|a| a.util.is_some() || a.known.contains(&"util")) {
                 self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
             }
-            if e.dedicated_used > 0 && !card.is_some_and(|a| a.mem_used.is_some()) {
+            if e.dedicated_used > 0 && !card.is_some_and(|a| a.mem_used.is_some() || a.known.contains(&"vram")) {
                 self.push(&mut r, &format!("engm_{}", e.name), &g, &tr!("显存占用"), "GB", gbf(e.dedicated_used as f64), "");
             }
         }
@@ -2802,6 +2805,29 @@ fn vram_label(integrated: bool, total_gb: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sleeping_card_keeps_its_rows() {
+        use crate::adlx::CardLive;
+        let mut s = super::Sampler::new(Default::default());
+        let mut row = |gpu: &CardLive, end: &str, v: Option<f64>| {
+            let mut out = vec![];
+            s.push_card(&mut out, gpu, end, "g", "l", "W", v, "note");
+            out.pop()
+        };
+        let awake = CardLive { key: "arc0".into(), known: vec!["temp", "pwr"], ..Default::default() };
+        assert_eq!(row(&awake, "temp", Some(31.0)).unwrap().value, 31.0);
+        // asleep: the row is there without a value and keeps its highest one
+        let r = row(&CardLive { asleep: true, ..awake.clone() }, "temp", None).unwrap();
+        assert!(r.value.is_nan() && r.max == 31.0 && r.note.is_empty() && r.key == "arc0_temp");
+        // what the card never gave has no row
+        assert!(row(&awake, "fan", None).is_none());
+        // a chip's power left out says why, the other rows don't
+        let odd = CardLive { odd_power: true, ..awake.clone() };
+        let r = row(&odd, "pwr", None).unwrap();
+        assert!(r.value.is_nan() && r.max.is_nan() && !r.note.is_empty() && r.note != "note");
+        assert!(row(&odd, "temp", None).unwrap().note.is_empty());
+    }
+
     /// Known monitoring programs by exe name (as `procs::exe_names` gives them), each named once.
     #[test]
     fn bus_users_by_exe() {

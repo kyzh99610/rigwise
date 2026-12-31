@@ -3291,6 +3291,8 @@ function wipeHtml(): string {
   h += "</div>";
   for (const d of can) {
     const small = d.parts.filter(smallPart).reduce((n, p) => n + p.size, 0);
+    // what no partition holds, beyond the gaps every disk has at its start and end
+    const free = d.size - d.parts.reduce((n, p) => n + p.size, 0);
     const warn = [d.parts.some((p) => p.kind === "windows") ? t("这块硬盘上装着一个 Windows，清空后它就没了。") : "", d.programs ? t("这台电脑上有 {n} 个程序装在这块硬盘上，清空后它们就打不开了。", { n: d.programs }) : ""].filter(Boolean);
     h += `<div class="panel disk wipe"><div class="disk-head"><div class="grow"><div class="big">${esc(wipeName(d))}</div>${d.inside ? `<div class="meta">${esc(t("装在 USB 硬盘盒 {model} 里", { model: d.model }))}</div>` : ""}
         <div class="chips">${[d.bus, fmtSize(d.size), t("磁盘 {n}", { n: d.number })].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div></div>
@@ -3301,6 +3303,7 @@ function wipeHtml(): string {
           <td class="nowrap">${fmtSize(p.size)}</td><td class="nowrap">${p.used == null ? "—" : fmtSize(p.used)}</td><td class="wipe-top">${esc(partContent(p) || t("Windows 自己用的小分区"))}</td></tr>`)
         .join("")}</table></div>` : `<div class="meta">${esc(t("这块硬盘上现在没有分区。"))}</div>`}
       ${small && d.parts.length > 1 ? `<div class="meta">${esc(t("小分区一共占着 {size}，清空后会并回来。", { size: fmtSize(small) }))}</div>` : ""}
+      ${d.parts.length && free >= 1024 ** 3 ? `<div class="meta">${esc(t("还有 {size} 没有分区，现在用不上，清空后也能用了。", { size: fmtSize(free) }))}</div>` : ""}
       ${d.serial ? `<div class="meta muted">${esc(t("序列号 {serial}", { serial: d.serial }))}</div>` : ""}</div>`;
   }
   if (not.length) h += `<div class="panel"><div class="name">${esc(t("不能清空的"))}</div>${not.map((d) => `<div class="tool"><div class="grow"><div>${esc(wipeName(d))} · ${fmtSize(d.size)}</div><div class="meta">${esc(d.block)}</div></div></div>`).join("")}</div>`;
@@ -7327,6 +7330,8 @@ type CardLive = {
   key: string; vendor: string; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
   clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; voltage_idle: boolean; mem_used: number | null; mem_total: number | null;
   mem_temp: number | null; vr_temp: number | null; power_limit: number | null; mem_shared: number | null;
+  /** it sleeps and gives no readings; its chip's power was left out; the readings it has given so far */
+  asleep: boolean; odd_power: boolean; known: string[];
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
 type SysCounts = { processes: number | null; threads: number | null; handles: number | null; context_switches: number | null; system_calls: number | null; uptime: string };
@@ -8012,6 +8017,7 @@ function memRing0(r: Ring0Hw) {
 }
 
 // ---------------------------------------------------------------- live monitor
+const ASLEEP = () => t("这张显卡在休眠省电，所以现在没有读数。有程序用到它时会自己醒来。");
 function readingValue(r: Reading, v: number | null) {
   if (r.key.endsWith("_lim")) return esc(r.note);
   if (v == null) return "—";
@@ -8021,7 +8027,7 @@ function readingValue(r: Reading, v: number | null) {
 
 /** Last 60 s of the headline readings, for the sparklines on top of the sensor table (null = not measured). */
 const HIST = new Map<string, (number | null)[]>();
-const DASH_KEYS = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd)\d+_(util|temp|pwr))$/;
+const DASH_KEYS = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd|arc)\d+_(util|temp|pwr))$/;
 function remember(s: Snapshot) {
   for (const r of s.readings) {
     if (!DASH_KEYS.test(r.key)) continue;
@@ -8112,12 +8118,13 @@ function monDash(s: Snapshot) {
   const drives = (name: string) => H.hw?.displays?.some((d) => !d.indirect && sameGpu(d.gpu, name)) ?? false;
   const others = s.cards.some((a) => !a.integrated) || s.gpus.length ? [...s.cards.filter((a) => !a.integrated), ...s.cards.filter((a) => a.integrated && drives(a.name))] : s.cards;
   // up to four cards (a multi-GPU workstation); identical cards arrive numbered " #1", " #2" … by slot
-  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...others.map((a) => ({ key: a.key, name: a.name }))].slice(0, 4);
+  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name, asleep: false })), ...others.map((a) => ({ key: a.key, name: a.name, asleep: a.asleep }))].slice(0, 4);
   for (const c of cards) {
     const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
     const short = cards.length > 1 ? gpuShort(c.name) : t("显卡");
-    if (gu) tiles.push(tile(gu.key, t("{gpu}占用", { gpu: short }), `${fx(gu.value, 0)}%`, 100));
-    if (gt) tiles.push(tile(gt.key, t("{gpu}温度", { gpu: short }), `${fx(gt.value, 0)} °C`, 100, (gt.value ?? 0) >= 85));
+    const val = (v: number | null, unit: string) => (v != null ? `${fx(v, 0)}${unit}` : c.asleep ? `<span class="muted small">${esc(t("休眠中"))}</span>` : "—");
+    if (gu) tiles.push(tile(gu.key, t("{gpu}占用", { gpu: short }), val(gu.value, "%"), 100));
+    if (gt) tiles.push(tile(gt.key, t("{gpu}温度", { gpu: short }), val(gt.value, " °C"), 100, (gt.value ?? 0) >= 85));
   }
   const ranges: [MonRange, string][] = [[60, t("{n} 分钟", { n: 1 })], [600, t("{n} 分钟", { n: 10 })], [86400, t("{n} 小时", { n: 24 })]];
   const notes = [
@@ -8137,7 +8144,8 @@ function monOverview(s: Snapshot) {
   }
   let h = `${monDash(s)}${countersNote(s)}${busNote(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
   for (const [g, rs] of groups) {
-    h += `<tr class="grp-row"><td colspan="5">${esc(g)}</td></tr>`;
+    const asleep = s.cards.some((a) => a.asleep && rs[0].key.startsWith(`${a.key}_`));
+    h += `<tr class="grp-row"><td colspan="5">${esc(g)}${asleep ? `<div class="meta">${esc(ASLEEP())}</div>` : ""}</td></tr>`;
     for (const r of rs) {
       const lim = r.key.endsWith("_lim");
       // a sentence, not a number: across the value columns, else it squeezes the names (English, 1280 px)
@@ -8330,19 +8338,21 @@ function monGpu(s: Snapshot) {
   // the card in the slot before the processor's own graphics
   for (const a of [...s.cards].sort((x, y) => Number(x.integrated) - Number(y.integrated))) {
     const c = a.clock_gpu;
-    h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
+    // a reading it has given before keeps its place while there is none
+    const had = (end: string, v: number | null) => v != null || a.known.includes(end);
+    h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div>${a.asleep ? `<div class="meta">${esc(ASLEEP())}</div>` : ""}<div class="metrics">
       ${metric(t("占用"), a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
       ${metric(t("核心温度"), a.temp != null ? `${fx(a.temp, 0)} °C` : "—", a.hotspot != null ? `<div class="meta">${esc(t("热点 {n}°C", { n: fx(a.hotspot, 0) }))}</div>` : "")}
       ${metric(t("核心频率"), c != null ? `${fx(c)} MHz` : "—", c === 0 ? `<div class="meta">${esc(t("空闲时关闭"))}</div>` : "")}
       ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
       ${a.integrated && a.mem_shared != null ? metric(t("共享 GPU 内存"), fmtSize(a.mem_shared), `<div class="meta">${esc(t("从系统内存借用"))}</div>`) : ""}
-      ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)} °C`) : ""}
-      ${a.vr_temp != null ? metric(t("供电模块温度"), `${fx(a.vr_temp, 0)} °C`) : ""}
-      ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
-      ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : a.power_limit ? `<div class="meta">${esc(t("功耗墙 {n} W", { n: fx(a.power_limit) }))}</div>` : "") : ""}
-      ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
-      ${a.voltage != null || a.voltage_idle ? metric(t("核心电压"), a.voltage != null ? `${fx(a.voltage / 1000, 3)} V` : "—", a.vendor === "AMD" ? `<div class="meta">${esc(t("空闲时驱动给的数不准，不显示"))}</div>` : "") : ""}
+      ${had("mtemp", a.mem_temp) ? metric(t("显存温度"), a.mem_temp != null ? `${fx(a.mem_temp, 0)} °C` : "—") : ""}
+      ${had("vrtemp", a.vr_temp) ? metric(t("供电模块温度"), a.vr_temp != null ? `${fx(a.vr_temp, 0)} °C` : "—") : ""}
+      ${had("tbp", a.board_power) ? metric(t("整卡功耗"), a.board_power != null ? `${fx(a.board_power, 0)} W` : "—") : ""}
+      ${had("pwr", a.power) ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), a.power != null ? `${fx(a.power, 0)} W` : "—", a.odd_power ? `<div class="meta">${esc(t("驱动给的数比整张卡的还高，不可信，不显示"))}</div>` : a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : a.power_limit ? `<div class="meta">${esc(t("功耗墙 {n} W", { n: fx(a.power_limit) }))}</div>` : "") : ""}
+      ${had("fan", a.fan_rpm) ? metric(t("风扇"), a.fan_rpm != null ? `${fx(a.fan_rpm)} rpm` : "—", a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
+      ${had("volt", a.voltage) || a.voltage_idle ? metric(t("核心电压"), a.voltage != null ? `${fx(a.voltage / 1000, 3)} V` : "—", a.vendor === "AMD" ? `<div class="meta">${esc(t("空闲时驱动给的数不准，不显示"))}</div>` : "") : ""}
     </div></div>`;
   }
   for (const e of s.engines) {

@@ -13,7 +13,7 @@ type Reading = { key: string; label: string; unit: string; value: number; min: n
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; temp: number | null };
 type NetIo = { name: string; label?: string; recv: number; sent: number; link: number };
 type NvLive = { index: number; name: string; mem_used: number | null; mem_total: number | null };
-type CardLive = { key: string; name: string; integrated: boolean; power: number | null; mem_used: number | null; mem_total: number | null };
+type CardLive = { key: string; name: string; integrated: boolean; power: number | null; mem_used: number | null; mem_total: number | null; asleep: boolean };
 type GpuEngines = { name: string; usage: number; dedicated_used: number; npu: boolean };
 type Snapshot = {
   seconds: number; readings: Reading[]; mem: { total: number }; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; cards: CardLive[];
@@ -32,7 +32,7 @@ const esc = (v: unknown) =>
 const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ? "—" : num(v, d));
 const GB = 1073741824;
 /** the readings the backend keeps curves for (sensors.rs `kept`) */
-const CURVE = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd)-?\d+_(util|temp|pwr|tbp|vram)|disk-?\d+_(act|r|w)|eng_.+|npu_.+|net_.+_[rs])$/;
+const CURVE = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd|arc)-?\d+_(util|temp|pwr|tbp|vram)|disk-?\d+_(act|r|w)|eng_.+|npu_.+|net_.+_[rs])$/;
 
 function rate(b: number) {
   return b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : `${fx(b)} B/s`;
@@ -148,7 +148,8 @@ function rows(s: Snapshot): Row[] {
     const te = rd(`${k}_temp`);
     // an APU's "power" is the whole chip: it is shown on the CPU row instead
     const p = a.integrated ? undefined : rd(`${k}_tbp`) ?? rd(`${k}_pwr`);
-    gpus.push({ cls: "c-gpu", name: gpuShort(a.name), value: u ? `${fx(u.value)}%` : "", sub: sub(te && `${fx(te.value)} °C`, p && `${fx(p.value)} W`, vram(a.mem_used, a.mem_total)), series: [u ? H(u.key) : []], top: 100, hot: !!te && te.value >= 90 });
+    // a sleeping card's rows are there without a value
+    gpus.push({ cls: "c-gpu", name: gpuShort(a.name), value: u?.value != null ? `${fx(u.value)}%` : "", sub: a.asleep ? t("休眠中") : sub(te?.value != null && `${fx(te.value)} °C`, p?.value != null && `${fx(p.value)} W`, vram(a.mem_used, a.mem_total)), series: [u ? H(u.key) : []], top: 100, hot: te?.value != null && te.value >= 90 });
   }
   for (const e of s.engines) {
     if (e.npu || s.gpus.some((g) => sameGpu(g.name, e.name)) || s.cards.some((a) => sameGpu(a.name, e.name))) continue;
@@ -196,7 +197,7 @@ function render() {
   const peaks: string[] = [];
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   if (ct) peaks.push(`CPU ${fx(ct.max)} °C`);
-  const gt = s.gpus.map((g) => rd(`gpu${g.index}_temp`)).concat(s.cards.filter((a) => !a.integrated).map((a) => rd(`${a.key}_temp`))).find((x) => x);
+  const gt = s.gpus.map((g) => rd(`gpu${g.index}_temp`)).concat(s.cards.filter((a) => !a.integrated).map((a) => rd(`${a.key}_temp`))).find((x) => x?.max != null);
   if (gt) peaks.push(`${t("显卡")} ${fx(gt.max)} °C`);
   const foot: string[] = [];
   if (peaks.length && s.seconds >= 60) foot.push(t("{time}内最高温度：{list}", { time: duration(s.seconds), list: peaks.join(" · ") }));

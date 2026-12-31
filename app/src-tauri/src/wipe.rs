@@ -409,6 +409,11 @@ fn refused(d: &Row, parts: &[&Row]) -> Option<String> {
     })
 }
 
+/// The name with the maker's in it, as the disk page has it too; `Model` alone is only the product's on a stick.
+fn name_of(d: &Row) -> String {
+    Some(text(d, "FriendlyName")).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| text(d, "Model"))
+}
+
 fn key_of(d: &Row, parts: &[&Row]) -> String {
     let mut k: Vec<String> = ["Path", "UniqueId", "SerialNumber", "Size", "PartitionStyle", "Guid", "Signature"].iter().map(|x| text(d, x)).collect();
     k.extend(parts.iter().map(|p| format!("{}+{}:{}{}", text(p, "Offset"), text(p, "Size"), guid(&text(p, "GptType")), text(p, "MbrType"))));
@@ -477,7 +482,8 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
         out.push(WipeDisk {
             key: format!("{}|{}", key_of(d, &rows), made.join(",")),
             number: number_,
-            model: Some(text(d, "Model")).filter(|m| !m.is_empty()).unwrap_or_else(|| text(d, "FriendlyName")),
+            // with the maker's name, as the disk page calls it: a stick's "Model" may be only "ProductCode"
+            model: name_of(d),
             inside: String::new(),
             serial: text(d, "SerialNumber"),
             bus: bus_name(bus),
@@ -591,6 +597,28 @@ struct Clear {
 fn clear(w: &WMIConnection, d: &WipeDisk) -> Result<(), String> {
     may_wipe(d.bus_type)?;
     call::<DiskPath>(w, &d.object, "Clear", Clear { RemoveData: true, RemoveOEM: true })
+}
+
+/// Writes an empty partition table. A stick or card that has none (its file system begins at the first byte, or
+/// nothing is on it) is one partition from the first byte to the last for Windows: `Clear` empties it and
+/// leaves that as it was, and no partition can be made beside it (16 GB stick, 13900KS, 2026-12-30).
+fn new_table(d: &WipeDisk) -> Result<(), String> {
+    use windows::Win32::System::Ioctl::{IOCTL_DISK_CREATE_DISK, IOCTL_DISK_UPDATE_PROPERTIES};
+    may_wipe(d.bus_type)?;
+    let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.message())?.to_u128().to_le_bytes();
+    // CREATE_DISK: MBR (0) and its signature, or GPT (1), the disk's GUID and room for 128 partitions
+    let mut input = [0u8; 24];
+    if layout(d.removable, d.size).0 == 1 {
+        input[4..8].copy_from_slice(&id[..4]);
+    } else {
+        input[0] = 1;
+        input[4..20].copy_from_slice(&id);
+        input[20] = 128;
+    }
+    let f = open(&d.path, true).map_err(|e| e.to_string())?;
+    control(&f, IOCTL_DISK_CREATE_DISK, &input, 0).map_err(|e| e.message())?;
+    let _ = control(&f, IOCTL_DISK_UPDATE_PROPERTIES, &[], 0);
+    Ok(())
 }
 
 /// Locks every volume of the disk, which Windows refuses while a file on it is open, then dismounts it.
@@ -898,20 +926,30 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
             Err(e)
         };
     }
-    // what Windows says about the disk now, not what the call answered
+    // what Windows says about the disk now, not what the call answered: whether the whole disk is shown as one
+    // partition from its first byte on (`new_table`), None while there is a real one
     let mut seen = None;
-    let gone = wait_for(15, || {
-        seen = None;
-        let t = ask(&w).ok()?;
-        let row = t.disks.iter().find(|r| text(r, "Path") == d.path)?;
-        let n = t.parts.iter().filter(|p| number(p, "DiskNumber") == number(row, "Number")).count();
-        seen = Some(n);
-        (n == 0).then_some(())
-    });
+    let mut left = |secs| {
+        wait_for(secs, || {
+            seen = None;
+            let t = ask(&w).ok()?;
+            let row = t.disks.iter().find(|r| text(r, "Path") == d.path)?;
+            let at: Vec<u64> = t.parts.iter().filter(|p| number(p, "DiskNumber") == number(row, "Number")).map(|p| number(p, "Offset")).collect();
+            seen = Some(at.len());
+            at.iter().all(|x| *x == 0).then_some(!at.is_empty())
+        })
+    };
+    let mut gone = left(15);
     if kept(table.as_deref(), head(&d).as_deref()) {
         log(&format!("  {name}: the partition table on the disk is unchanged"));
         letters_back(&d);
         return Err(tr!("Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。"));
+    }
+    if gone == Some(true) {
+        let empty = head(&d).is_some_and(|h| h.iter().all(|x| *x == 0));
+        let made = if empty { new_table(&d) } else { Err("its start isn't empty".into()) };
+        log(&format!("  {name}: Windows shows the whole disk as one partition; a new partition table: {made:?}"));
+        gone = made.ok().and_then(|_| left(15)).filter(|whole| !whole);
     }
     if gone.is_none() && seen.is_none() {
         return unclear(tr!("⚠ Windows 说已经清空，但之后没能再读到这块硬盘，没法确认结果。请把它重新插好，再查看一遍。"));
@@ -971,9 +1009,9 @@ mod tests {
         }
         assert!(wipe_rule(true, false, FILE_BACKED).is_ok() && wipe_rule(true, false, VIRTUAL).is_ok());
         let source = include_str!("wipe.rs").split("#[cfg(test)]").next().unwrap();
-        for f in ["fn clear(", "fn erase("] {
+        for f in ["fn clear(", "fn erase(", "fn new_table("] {
             let body = source.split_once(f).unwrap().1.split_once("\n}").unwrap().0;
-            let (guard, act) = (body.find("may_wipe(d.bus_type)?;").unwrap(), body.find("\"Clear\"").or(body.find("control(&f, IOCTL")).unwrap());
+            let (guard, act) = (body.find("may_wipe(d.bus_type)?;").unwrap(), body.find("\"Clear\"").or(body.find("control(&f, IOCTL_")).unwrap());
             assert!(guard < act, "{f}");
         }
         assert_eq!((source.matches("\"Clear\"").count(), source.matches("control(&f, IOCTL_STORAGE_REINITIALIZE_MEDIA").count()), (1, 1));
@@ -1112,6 +1150,12 @@ mod tests {
         for other in [key_of(&disk("two", 100), &[&a]), key_of(&disk("one", 101), &[&a]), key_of(&disk("one", 100), &[&a, &b]), key_of(&disk("one", 100), &[&b]), key_of(&disk("one", 100), &[])] {
             assert_ne!(key, other);
         }
+    }
+
+    #[test]
+    fn a_stick_has_one_name_on_every_page() {
+        let d = |friendly: &str| row(&[("FriendlyName", Variant::String(friendly.into())), ("Model", Variant::String("ProductCode".into()))]);
+        assert_eq!((name_of(&d("VendorCo ProductCode")).as_str(), name_of(&d(" ")).as_str()), ("VendorCo ProductCode", "ProductCode"));
     }
 
     #[test]

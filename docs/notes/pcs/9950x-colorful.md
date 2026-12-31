@@ -142,6 +142,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   In the last 0.2 s before the card sleeps the time runs on and both energies nearly stand still, which would read as 0 W.
 - Without a display the B580 goes to D3 when idle, about 1 s after a reading.
   Then `ctlPowerTelemetryGet` still returns success with every item's `supported` 0 (structure versions 0 and 1, 11 readings in a row), `igcl::live` counts that as an answer, and the card's rows go from 11 to 2 without a word; `ctlInit` wakes the card, so opening the library again is no way out.
+  Both are changed since (`igcl.rs` in [hardware.md](../hardware.md)), and are to be looked at here again with that version.
 - Driver page: one row per maker, nothing older and nothing twice; the B580's audio package 32.0.101.8509 is no longer listed (9261 runs), and there is no clean-up of a removed card.
 - The power cut during sleep on 12-27 isn't in the list of unexpected restarts, and low-level reading was paused after it all the same.
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.

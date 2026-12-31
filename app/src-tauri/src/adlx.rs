@@ -343,6 +343,12 @@ pub struct CardLive {
     pub power_limit: Option<f64>,
     /// bytes of system memory the GPU uses (Task Manager's "shared GPU memory")
     pub mem_shared: Option<u64>,
+    /// the card sleeps (D3) and gives no readings until something uses it (Intel)
+    pub asleep: bool,
+    /// the driver's power for the chip was above the whole card's, so `power` is left out (Intel)
+    pub odd_power: bool,
+    /// the ends of the keys of all readings it has given so far: these rows stay when it gives none (Intel)
+    pub known: Vec<&'static str>,
 }
 
 #[allow(dead_code)]

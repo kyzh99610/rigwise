@@ -201,6 +201,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - smartctl gets 45 s for a drive in one mode, and a drive that uses them up isn't asked in the other modes.
 - TEAMGROUP's SSDs have a firmware guide on their card (`ssdfw.rs`, 2026-12-26): the maker has one tool per product and starting version, so a GE PRO on 050g020U needs three of them in order, and rows of its GC PRO and GA PRO name the same versions.
   The card names and links only the tool that fits now; the later ones show as version numbers without a link, until a rescan finds the new firmware.
+  A drive on the newest version of that list has no link to the tool page (`disk::newest`): there is nothing to pick there (GE PRO on 050g05E7, Colorful bench, 2026-12-30).
   The list is built in, with the day it was read (`CHECKED`): the page's schema.org list gave names and files, the folder names inside the zips the models (read by range requests, without downloading the packages).
   It isn't read live, because the maker's HTML pages aren't parsed (CLAUDE.md) and the site's robots.txt closes /api/; so a new tool needs a new entry, and the card says when the list was checked.
   RigWise opens the file in the browser and never runs it.
@@ -266,6 +267,11 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - A drive gets one NTFS volume on GPT; a stick or card up to 2 TB gets exFAT on MBR, which cameras read.
   The new volume gets the letter the drive had, else the next free one (before 2026-12-30 always the next free one: H: came back as F:), and only after the format: Explorer asks to format a drive that shows up without a file system.
   An empty stick or card counts as set up (MBR) for Windows, so `Initialize` is called only when the partition style is 0.
+- A stick or card without a partition table (its file system begins at the first byte, or nothing Windows knows is on it) is one partition from the first byte to the last for Windows, and stays that after `Clear`, which empties it:
+  up to 0.10.0 the wipe then said that partitions were still there, and left the drive without a volume (16 GB stick, 13900KS, 2026-12-30).
+  When only that partition is left and the first 64 KB read as zeros, `new_table` writes an empty partition table (IOCTL_DISK_CREATE_DISK), after which the volume can be made.
+  Tried on that stick without anything on it and with exFAT from the first byte on: 11 and 10 s, one empty exFAT volume with the old letter.
+- The list says how much of a drive no partition holds, from 1 GB on, and names a drive as the disk page does, with its maker (`name_of`; `Model` alone is only the product's name on a stick).
 - Every volume is locked first (FSCTL_LOCK_VOLUME, 8 s of tries) and dismounted only once all locks are had; when one is refused, nothing has changed.
 - After `Clear` the partition list is read again; the page says what that shows, not what the call returned.
   The first 64 KB are also read from the disk itself before and after (`kept`): a defective 2 TB microSD card, which takes every write and stores none, answered `Clear` without an error on the 13900KS (2026-12-28), and its partition table and 60 of 60 places read before were unchanged.
