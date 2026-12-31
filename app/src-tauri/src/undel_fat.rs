@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::undelete::{dos_time, u16_at, u32_at, u64_at, utf16, Bits, Body, Lost, Run, Source};
+use crate::undelete::{dos_time, read_most, u16_at, u32_at, u64_at, utf16, Bits, Body, Lost, Run, Source};
 
 enum Root {
     Cluster(u32),
@@ -166,8 +166,8 @@ impl Volume<'_> {
         let mut out = vec![];
         for (at, len) in places {
             let mut b = vec![0u8; *len as usize];
-            if at.is_none_or(|at| self.src.read(at, &mut b).is_err()) {
-                b.fill(0);
+            if let Some(at) = at {
+                read_most(self.src, *at, &mut b, 4096);
             }
             out.extend(b);
         }

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::undelete::{stopped, u16_at, u32_at, Bits, Body, Lost, Source};
+use crate::undelete::{read_most, stopped, u16_at, u32_at, Bits, Body, Lost, Source};
 
 const BLOCK: usize = 4 << 20;
 /// longer than any single photo; a video or an archive may be as long as the free space after it
@@ -326,6 +326,30 @@ fn measure(src: &dyn Source, at: u64, head: &[u8], most: u64) -> Option<Told> {
     kind(head)?(&mut Reader::new(src, at, most))
 }
 
+/// The ending that fits a file's content.
+pub fn ending(src: &dyn Source, at: u64, len: u64) -> Option<String> {
+    let mut b = vec![0u8; len.min(16) as usize];
+    src.read(at, &mut b).ok()?;
+    b.resize(16, 0);
+    if let Some(t) = measure(src, at, &b, len) {
+        return Some(t.1.into());
+    }
+    // it goes on somewhere else, so only its beginning can tell
+    let kind = match &b[..] {
+        [0xFF, 0xD8, 0xFF, ..] => "jpg",
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => "wav",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'A', b'V', b'I', ..] => "avi",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'q', b't', ..] => "mov",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', ..] => "heic",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "mp4",
+        [b'%', b'P', b'D', b'F', ..] => "pdf",
+        [b'P', b'K', 3, 4, ..] => "zip",
+        _ => return None,
+    };
+    Some(kind.into())
+}
+
 /// Goes through all space no living file uses. `known`: where files begin that were found by name.
 pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn FnMut(u64, u64) -> bool) -> Vec<Lost> {
     let mut out: Vec<Lost> = vec![];
@@ -333,7 +357,7 @@ pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn 
     let grain = used.cluster.min(4096);
     let spans = used.spans();
     let all: u64 = spans.iter().map(|s| s.1).sum();
-    let (mut done, mut buf) = (0, vec![0u8; BLOCK]);
+    let (mut done, mut dead, mut buf) = (0, 0, vec![0u8; BLOCK]);
     for (start, len) in spans {
         let mut off = 0;
         while off < len {
@@ -341,7 +365,14 @@ pub fn find(src: &dyn Source, used: &Bits, known: &HashSet<u64>, step: &mut dyn 
             let block = &mut buf[..n as usize];
             // the end of the file that was found last
             let mut next = 0;
-            if src.read(start + off, block).is_ok() {
+            // around bad places, unless nothing at all can be read any more
+            let lost = read_most(src, start + off, block, if dead < 4 { 64 << 10 } else { BLOCK });
+            dead = if lost == n { dead + 1 } else { 0 };
+            if dead == 256 {
+                src.missed(all - done - n);
+                return out;
+            }
+            if lost < n {
                 let mut at = 0;
                 while at + 16 <= n {
                     let head = &block[at as usize..][..16];

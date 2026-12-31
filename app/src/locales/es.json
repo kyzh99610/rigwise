@@ -5229,5 +5229,8 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "删除时正被别的程序打开着，原来的名字找不回来": "Estaba abierto en otro programa al eliminarse; su nombre original no se puede recuperar",
+  "这个盘一点也读不出来。它可能坏了，也可能刚被拔掉。": "No se puede leer nada en esta unidad. Puede que esté dañada o que se acabe de desconectar.",
+  "有 {size} 的地方读不出来，那里的文件没法找。这个盘可能快坏了，先把还在的重要文件拷到别的盘。": "No se pudieron leer {size}, así que los archivos de esa zona no se pueden encontrar. Puede que la unidad esté fallando: copie primero a otra unidad los archivos importantes que aún contiene."
 }

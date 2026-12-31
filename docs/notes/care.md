@@ -214,6 +214,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - NTFS: the records in the file table stay until another file gets them, with name, folder, times and the places of the content.
   A file that went through the recycle bin has lost its name there; the `$I…` file beside it still tells the old name and folder, also when both are deleted.
   Compressed and encrypted files are counted and named as such, not recovered.
+- A file that another program has open while it is deleted (an antivirus program, the search index, a preview) is moved by Windows to `$Extend\$Deleted` under a number, and its name and folder are gone from the record.
+  At first these were hidden among what Windows and programs throw away: on the 13900KS all 16 test files vanished that way once (2026-12-30).
+  They are listed as the user's now, numbered, with the ending their content tells (`held`); drive C has a few hundred of them.
 - exFAT keeps the entry and the chain of a deleted file, so files in several pieces come back too.
 - FAT32 wipes the chain, and Windows also wipes the upper half of the first cluster's number: the file is taken to lie in one piece, and of the places it may begin at the one is taken where such a file begins (`Lost::maybe`).
   A file that lay in several pieces comes back wrong, so the page says that about every FAT drive.
@@ -225,13 +228,15 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   So the page says before the search that little is left on an SSD, and afterwards that no other program can bring it back either.
 - The copies go into a new folder; every folder made there is held open without delete sharing until the end, and names are cleaned, so that a name on the searched drive can't lead anywhere else.
   The log holds numbers only, no names of files.
+- Places that can't be read are read around, down to 4 KB (64 KB in the deep search), and the page says how much that was; when nothing at all can be read, it says that instead of "nothing found" (`read_most`, checked with made-up volumes only).
+- A drive locked with BitLocker says so and isn't searched: Windows answers its first read with 0x80310000 (FVE_E_LOCKED_VOLUME).
 - Damaged drives are what this is used on, so no number on the volume is taken for granted: pieces must lie inside the volume, chains that lead back into themselves end, and nothing asks for more memory than the volume can fill.
   `a_damaged_volume_does_no_harm` changes random bytes on a small NTFS and a small exFAT volume; 250,000 rounds on each found one crash (a cluster size beyond any limit in the boot sector), fixed.
-- Tried on the 13900KS (2026-12-30), files put there, deleted, found and compared byte by byte: a 16 GB stick with exFAT 16 of 16 and 17 of 17, NTFS on an SSD in a USB enclosure 16 of 16 (also through the emptied recycle bin), the stick as FAT32 14 of 16 (the two files in several pieces came back wrong and were marked).
+- Tried on the 13900KS (2026-12-30), files put there, deleted, found and compared byte by byte: a 16 GB stick with exFAT 16 of 16 and 17 of 17, NTFS on an SSD in a USB enclosure 16 of 16 (also through the emptied recycle bin, and on the same SSD unlocked with BitLocker), the stick as FAT32 14 of 16 (the two files in several pieces came back wrong and were marked).
   After a quick format of the stick, the deep search brought back 12 of 12 photos in 12.6 minutes, but no text file and none of the files without a known start.
   Drive C (read only): 44,488 files in 18 s.
   In the real window: list, search, filter, saving nine files, and stopping a deep search of a 2 TB drive (0.2 s).
-- Never tried: a hard disk, a drive with BitLocker, a drive with real read errors, Windows 10.
+- Never tried: a hard disk, a drive with real read errors, Windows 10.
 
 ## Moving to a new drive (moving.rs)
 

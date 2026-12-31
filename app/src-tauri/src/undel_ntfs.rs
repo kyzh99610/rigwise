@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::undelete::{filetime, u16_at, u32_at, u64_at, utf16, Body, Bits, Lost, Run, Source};
+use crate::undelete::{filetime, read_most, u16_at, u32_at, u64_at, utf16, Body, Bits, Lost, Run, Source};
 
 const DATA: u32 = 0x80;
 const ROOT: u64 = 5;
@@ -285,7 +285,7 @@ pub fn deleted(src: &dyn Source, step: &mut dyn FnMut(u64, u64) -> bool) -> Opti
         }
         while off < *len {
             let n = (*len - off).min(buf.len() as u64) as usize;
-            let read = at.is_some_and(|a| src.read(a + off, &mut buf[..n]).is_ok());
+            let read = at.is_some_and(|a| read_most(src, a + off, &mut buf[..n], 4096) < n as u64);
             for r in buf[..n].chunks_exact_mut(rec) {
                 number += 1;
                 if !read || !fixup(r) {
@@ -414,6 +414,16 @@ fn resolve(f: &mut Lost, mut parent: u64, folders: &HashMap<u64, Folder>, bin: &
         parent = d.parent;
     }
     way.reverse();
+    // Windows deletes a file that another program has open by moving it there, under a number: antivirus programs
+    // and the search index hold files open all the time
+    if way.len() >= 2 && way[0] == "$Extend" && way[1] == "$Deleted" {
+        if way.len() == 2 {
+            (f.held, f.nameless) = (true, true);
+            way.clear();
+        } else {
+            way.splice(..3, ["…".to_string()]); // its folder went that way
+        }
+    }
     f.folder = way.join("\\");
 }
 
@@ -482,10 +492,15 @@ pub mod tests {
         // a file in so many pieces that the list of them goes on in the second part of the table
         put(12, record(0, 2, 0, &[inside(0x20, &[0; 32]), called("long.bin", 5, 5), outside(0, 3000, &[0x11, 2, 48, 0])]));
         put(17, record(0, 2, 12, &[outside(2, 0, &[0x11, 1, 52, 0])]));
+        // two that were open when they were deleted
+        put(13, record(3, 1, 0, &[called("$Extend", 5, 5)]));
+        put(14, record(3, 1, 0, &[called("$Deleted", 13, 1)]));
+        put(18, record(0, 2, 0, &[called("00120000000000122B2F9C1A", 14, 1), inside(DATA, b"a note")]));
+        put(19, record(0, 2, 0, &[called("00130000000000132B2F9C1B", 14, 1), outside(0, 900, &[0x11, 1, 56, 0])]));
         for c in (0..20).chain(24..28).chain([30]) {
             d[30 * C + c / 8] |= 1 << (c % 8);
         }
-        for (c, b) in [(40, &[0xFF, 0xD8, 0xFF, 0xE0][..]), (41, b"x"), (44, b"y"), (48, b"long"), (52, b"end")] {
+        for (c, b) in [(40, &[0xFF, 0xD8, 0xFF, 0xE0][..]), (41, b"x"), (44, b"y"), (48, b"long"), (52, b"end"), (56, b"\x89PNG\r\n\x1a\n")] {
             d[c * C..][..b.len()].copy_from_slice(b);
         }
         d
@@ -503,6 +518,8 @@ pub mod tests {
                 ("sea.jpg", "Trip", 2500, false, Body::Runs(vec![at(40, 2), at(44, 1)])),
                 ("NOTE.TXT", "", 5, false, Body::Inline(b"small".to_vec())),
                 ("long.bin", "", 3000, false, Body::Runs(vec![at(48, 2), at(52, 1)])),
+                ("00120000000000122B2F9C1A", "", 6, false, Body::Inline(b"a note".to_vec())),
+                ("00130000000000132B2F9C1B", "", 900, false, Body::Runs(vec![at(56, 1)])),
             ]
         );
         let used = bits(&d).unwrap();

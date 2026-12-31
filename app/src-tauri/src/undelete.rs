@@ -36,6 +36,44 @@ const TASK_ITEM: &str = "undelete";
 pub trait Source {
     fn read(&self, at: u64, buf: &mut [u8]) -> std::io::Result<()>;
     fn size(&self) -> u64;
+    /// So many bytes couldn't be read: whoever counts them can say so.
+    fn missed(&self, _bytes: u64) {}
+}
+
+/// Reads around the places that can't be read, down to pieces of `least` bytes; those stay zeros. The answer is
+/// how many bytes that were.
+pub fn read_most(src: &dyn Source, at: u64, buf: &mut [u8], least: usize) -> u64 {
+    if src.read(at, buf).is_ok() {
+        return 0;
+    }
+    if buf.len() <= least || stopped() {
+        buf.fill(0);
+        src.missed(buf.len() as u64);
+        return buf.len() as u64;
+    }
+    let half = (buf.len() / 2).next_multiple_of(least);
+    let (a, b) = buf.split_at_mut(half);
+    read_most(src, at, a, least) + read_most(src, at + half as u64, b, least)
+}
+
+/// Counts what couldn't be read.
+struct Counted<'a> {
+    src: &'a dyn Source,
+    missed: std::cell::Cell<u64>,
+}
+
+impl Source for Counted<'_> {
+    fn read(&self, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.src.read(at, buf)
+    }
+
+    fn size(&self) -> u64 {
+        self.src.size()
+    }
+
+    fn missed(&self, bytes: u64) {
+        self.missed.set(self.missed.get() + bytes);
+    }
 }
 
 impl Source for Vec<u8> {
@@ -170,8 +208,10 @@ pub struct Lost {
     pub packed: bool,
     /// the list of its pieces has an end missing
     pub cut: bool,
-    /// found by its content
+    /// found by its content, or `held`
     pub nameless: bool,
+    /// NTFS: another program had it open when it was deleted, so Windows took its name and folder away first
+    pub held: bool,
     /// FAT32: the places it may begin at
     pub maybe: Vec<u64>,
     /// NTFS: its folder's record, until the name of the folder is known
@@ -322,6 +362,21 @@ fn look(f: &mut Lost, src: &dyn Source) {
     }
 }
 
+/// Files that lost their names get numbers, with the ending their content tells.
+fn give_names(files: &mut [Lost], src: &dyn Source) {
+    for (n, f) in files.iter_mut().filter(|f| f.nameless && f.state != State::Gone).enumerate() {
+        let ext = if f.held {
+            match &f.body {
+                Body::Inline(b) => undel_raw::ending(b, 0, b.len() as u64),
+                Body::Runs(p) => p.first().and_then(|p| undel_raw::ending(src, p.0?, p.1.min(f.size))),
+            }
+        } else {
+            f.name.rsplit_once('.').map(|x| x.1.to_string())
+        };
+        f.name = format!("{:06}{}", n + 1, ext.map(|e| format!(".{e}")).unwrap_or_default());
+    }
+}
+
 /// Two deleted files that lay in the same place: only the one deleted later can still be there. By the times the
 /// entries give, which is the best there is to go by.
 fn doubt_the_older(files: &mut [Lost]) {
@@ -430,8 +485,10 @@ pub fn drives() -> Vec<Drive> {
             "NTFS" | "FAT32" | "exFAT" | "FAT" => {}
             "" | "RAW" => {
                 d.raw = true;
+                const LOCKED: i32 = 0x8031_0000_u32 as i32; // FVE_E_LOCKED_VOLUME
                 let mut b = [0u8; 512];
-                if Volume::open(&id).and_then(|v| v.read(0, &mut b)).is_ok() && &b[3..11] == b"-FVE-FS-" {
+                let r = Volume::open(&id).and_then(|v| v.read(0, &mut b));
+                if &b[3..11] == b"-FVE-FS-" || r.is_err_and(|e| e.raw_os_error() == Some(LOCKED)) {
                     d.block = tr!("它被 BitLocker 锁着。先在“此电脑”里双击它，输入密码解锁，再回来重新查看。");
                 }
             }
@@ -489,6 +546,7 @@ pub struct Summary {
 /// Everything the file system still knows, and with `deep` what lies in free space besides.
 fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -> Result<(Vec<Lost>, Summary), String> {
     CANCEL.store(false, Ordering::Relaxed);
+    let src = &Counted { src, missed: Default::default() };
     let mut sum = Summary::default();
     let mut last = Instant::now();
     let mut show = |text: String, done: u64, all: u64| {
@@ -551,7 +609,15 @@ fn search(src: &dyn Source, raw_size: Option<u64>, deep: bool, rep: &Reporter) -
         more.iter_mut().for_each(|f| f.state = State::Good);
         files.extend(more);
     }
-    sum.stopped = CANCEL.load(Ordering::Relaxed);
+    sum.stopped = stopped();
+    let missed = src.missed.get();
+    if missed > 0 && !sum.stopped {
+        if raw_size.is_some_and(|size| missed >= size / 100 * 99) {
+            return Err(tr!("这个盘一点也读不出来。它可能坏了，也可能刚被拔掉。"));
+        }
+        sum.notes.push(tr!("有 {size} 的地方读不出来，那里的文件没法找。这个盘可能快坏了，先把还在的重要文件拷到别的盘。", size = fmt_size(missed)));
+    }
+    give_names(&mut files, src);
     sum.packed = files.iter().filter(|f| f.packed).count();
     sum.gone = files.iter().filter(|f| f.state == State::Gone && !f.packed).count();
     files.retain(|f| f.state != State::Gone);
@@ -620,6 +686,7 @@ pub struct Row {
     pub state: State,
     pub binned: bool,
     pub nameless: bool,
+    pub held: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -650,7 +717,7 @@ fn pick(files: &[Lost], f: &Filter) -> Listed {
     ids.sort_by_key(|i| (std::cmp::Reverse(files[*i].when), *i));
     let row = |id: usize| {
         let x = &files[id];
-        Row { id, name: x.name.clone(), folder: x.folder.clone(), size: x.size, when: x.when, state: x.state, binned: x.binned, nameless: x.nameless }
+        Row { id, name: x.name.clone(), folder: x.folder.clone(), size: x.size, when: x.when, state: x.state, binned: x.binned, nameless: x.nameless, held: x.held }
     };
     Listed { rows: ids.iter().take(ROWS).map(|i| row(*i)).collect(), all: ids.iter().map(|i| (*i, files[*i].size)).collect(), by_programs }
 }
@@ -730,10 +797,7 @@ fn copy(f: &Lost, src: &dyn Source, to: &mut dyn Write, tick: &mut dyn FnMut(u64
             let b = &mut buf[..n];
             match at {
                 Some(at) if done < f.written => {
-                    if src.read(at + off, b).is_err() {
-                        b.fill(0);
-                        whole = false;
-                    }
+                    whole &= read_most(src, at + off, b, SECTOR as usize) == 0;
                     let real = (f.written - done).min(n as u64) as usize;
                     b[real..].fill(0);
                 }
@@ -924,6 +988,48 @@ mod tests {
             }
             assert!(read > 1000, "{read}");
         }
+    }
+
+    /// A volume with a place that can't be read.
+    struct Worn(Vec<u8>, std::ops::Range<u64>);
+
+    impl Source for Worn {
+        fn read(&self, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if at < self.1.end && at + buf.len() as u64 > self.1.start {
+                return Err(std::io::ErrorKind::Other.into());
+            }
+            self.0.read(at, buf)
+        }
+
+        fn size(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_said() {
+        let rep = Reporter::silent("test");
+        let names = |r: &(Vec<Lost>, Summary)| r.0.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let ntfs = crate::undel_ntfs::tests::volume();
+        let r = search(&ntfs, None, false, &rep).unwrap();
+        assert_eq!((names(&r), r.1.notes.len()), (["sea.jpg", "NOTE.TXT", "long.bin", "000001", "000002.png"].map(String::from).to_vec(), 0));
+        assert!(r.0.iter().all(|f| f.held == f.nameless && (!f.held || f.folder.is_empty())), "{:?}", r.0);
+        // the second half of the table: the rest of long.bin is described there
+        let r = search(&Worn(ntfs, 24 * 1024..28 * 1024), None, false, &rep).unwrap();
+        assert_eq!((names(&r).len(), r.1.notes.len()), (3, 1));
+        assert!(r.0.iter().any(|f| f.name == "long.bin" && f.state == State::Part));
+        // a drive without a format: a photo beside a bad place, and one that can't be read at all
+        let mut d = vec![0u8; 1 << 20];
+        let photo = crate::undel_raw::tests::samples().remove(0);
+        d[8192..][..photo.len()].copy_from_slice(&photo);
+        let r = search(&Worn(d.clone(), 300_000..310_000), Some(d.len() as u64), false, &rep).unwrap();
+        assert_eq!((names(&r), r.1.notes.len()), (vec!["000001.jpg".to_string()], 1));
+        assert!(search(&Worn(d.clone(), 0..d.len() as u64), Some(d.len() as u64), false, &rep).is_err());
+        // a copy loses only the bad place
+        let mut out = vec![];
+        let f = Lost { size: 1 << 20, written: 1 << 20, body: Body::Runs(vec![(Some(0), 1 << 20)]), ..Default::default() };
+        assert!(!copy(&f, &Worn(vec![7; 1 << 20], 500_000..500_001), &mut out, &mut |_| true).unwrap());
+        assert_eq!((out.len(), out.iter().filter(|b| **b == 0).count()), (1 << 20, 4096));
     }
 
     #[test]

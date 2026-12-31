@@ -1437,7 +1437,7 @@ const CASES = {
       drive("vol-x", { letter: "", label: "No letter" }), drive("G:", { block: "SAMPLE REASON" }),
     ];
     a.undelete_scan = { found: 5, gone: 12, packed: 2, stopped: false, notes: ["SAMPLE NOTE"] };
-    const rows = [row(0), row(1, { state: "part", binned: true }), row(2, { state: "unsure", folder: "" }), row(3, { nameless: true, when: null, folder: "" })];
+    const rows = [row(0), row(1, { state: "part", binned: true }), row(2, { state: "unsure", folder: "" }), row(3, { nameless: true, when: null, folder: "" }), row(4, { nameless: true, held: true, folder: "" })];
     a.undelete_list = { rows, all: [...rows.map((r) => [r.id, r.size]), [9, 1e9]], by_programs: 7 };
     a.undelete_save = { saved: 4, doubtful: 1, failed: 1, folder: "F:\\SAMPLE FOLDER", errors: ["SAMPLE ERROR"], stopped: false };
     const part = () => js(`document.querySelector("#main").innerText`);
@@ -1456,7 +1456,7 @@ const CASES = {
     same("offered", await js(`[...document.querySelectorAll('#main [data-act="und-scan"], #main [data-act="und-deep"]')].map((x) => x.dataset.act.slice(4) + x.dataset.id).join()`), "scanC:,deepC:,scanE:,deepE:,deepF:,scanvol-x,deepvol-x");
     await find("und-scan", "E:");
     same("the search was asked for", await args("undelete_scan"), [{ id: "E:", deep: false }]);
-    await has("the result", "找到 5 个", "另有 12 个只剩名字", "压缩或加密", "SAMPLE NOTE", "Photo 0.jpg", "Pictures\\Trip", "多半完好", "缺了一部分", "从回收站清空的", "可能不完整", "最上层的文件夹", "原来的名字找不回来", "这里只列出最新的 4 个，一共 5 个", "（7 个）");
+    await has("the result", "找到 5 个", "另有 12 个只剩名字", "压缩或加密", "SAMPLE NOTE", "Photo 0.jpg", "Pictures\\Trip", "多半完好", "缺了一部分", "从回收站清空的", "可能不完整", "最上层的文件夹", "正被别的程序打开着", "原来的名字找不回来", "这里只列出最新的 5 个，一共 6 个", "（7 个）");
     // never back onto the same drive, nor onto one Windows can't read
     same("targets", await js(`[...document.querySelectorAll("#und-to option")].map((x) => x.value).join()`), "C:,G:");
     const save = `document.querySelector('#main [data-act="und-save"]')`;
@@ -1471,7 +1471,7 @@ const CASES = {
     same("the filter", (await args("undelete_list")).at(-1), { filter: { text: "trip", kind: "photo", programs: true } });
     // everything that was found, those beyond the rows shown too
     await does('[data-act="und-save"]', `__calls.includes("undelete_save") && !document.querySelector("#und-list input[disabled]")`);
-    same("saved", await args("undelete_save"), [{ ids: [2, 3, 9], letter: "C:" }]);
+    same("saved", await args("undelete_save"), [{ ids: [2, 3, 4, 9], letter: "C:" }]);
     await has("after saving", "保存了 4 个文件", "SAMPLE FOLDER", "其中 1 个可能不完整", "SAMPLE ERROR");
     await does('[data-act="und-show"]', `__calls.includes("undelete_show")`);
 

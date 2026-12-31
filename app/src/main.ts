@@ -214,7 +214,7 @@ type Wiped = { ok: boolean; messages: string[] };
 /** 找回误删的文件 (undelete.rs) */
 type UndDrive = { id: string; letter: string; label: string; fs: string; size: number; free: number; removable: boolean; system: boolean; trim: boolean | null; block: string; raw: boolean };
 type UndSummary = { found: number; gone: number; packed: number; stopped: boolean; notes: string[] };
-type UndRow = { id: number; name: string; folder: string; size: number; when: number | null; state: "good" | "part" | "unsure"; binned: boolean; nameless: boolean };
+type UndRow = { id: number; name: string; folder: string; size: number; when: number | null; state: "good" | "part" | "unsure"; binned: boolean; nameless: boolean; held: boolean };
 type UndList = { rows: UndRow[]; all: [number, number][]; by_programs: number };
 /** 搬到新硬盘 (moving.rs) */
 type MoveTarget = { name: string; bus: string; size: number; fits: "yes" | "smaller" | "no" | "unknown"; full: boolean; tool: { label: string; url: string; note: string } | null; why: string };
@@ -3124,7 +3124,7 @@ function undListHtml(): string {
   if (!l.rows.length) return `${h}<div class="panel empty">${esc(t("没有符合的文件"))}</div>`;
   h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("文件"))}</th><th class="nowrap">${esc(t("大小"))}</th><th class="nowrap">${esc(t("时间"))}</th><th class="nowrap">${esc(t("还剩多少"))}</th></tr>${l.rows
     .map((r) => {
-      const where = r.nameless ? t("按内容找到的，原来的名字找不回来") : [r.folder || t("最上层的文件夹"), r.binned ? t("从回收站清空的") : ""].filter(Boolean).join(" · ");
+      const where = r.held ? t("删除时正被别的程序打开着，原来的名字找不回来") : r.nameless ? t("按内容找到的，原来的名字找不回来") : [r.folder || t("最上层的文件夹"), r.binned ? t("从回收站清空的") : ""].filter(Boolean).join(" · ");
       return `<tr><td class="chk"><input type="checkbox" data-sel="undelete" data-id="${r.id}" aria-label="${esc(r.name)}" ${S.undSel.has(String(r.id)) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td class="und-name"><div class="name">${esc(r.name)}</div><div class="meta">${esc(where)}</div></td><td class="nowrap">${fmtSize(r.size)}</td><td class="nowrap">${wallTime(r.when)}</td>
         <td class="nowrap"><span class="tag ${UND_STATE[r.state][0]}">${esc(t(UND_STATE[r.state][1]))}</span></td></tr>`;
