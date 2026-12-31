@@ -1387,6 +1387,7 @@ mod tests {
             let file = format!("{}\\try.txt", new.letter);
             std::fs::write(&file, "works").unwrap();
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "works");
+            std::fs::remove_file(&file).unwrap();
         }
         assert!(wipe(&d.key, true, false, false, &Reporter::silent("test")).is_err(), "the old key no longer fits");
     }
