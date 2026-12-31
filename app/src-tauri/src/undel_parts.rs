@@ -429,7 +429,7 @@ pub mod tests {
             seed ^= seed << 17;
             (seed % n as u64) as usize
         };
-        for _ in 0..600 {
+        for _ in 0..std::env::var("RIGWISE_FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(600) {
             let mut d = whole.clone();
             for _ in 0..=next(8) {
                 let at = (places[next(places.len())] + next(9)).saturating_sub(4);

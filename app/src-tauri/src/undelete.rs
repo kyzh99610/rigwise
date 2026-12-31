@@ -1373,8 +1373,10 @@ mod tests {
 
     /// Sticks and cards come here because something is wrong with them: whatever stands on one, the search ends
     /// soon, without a crash and without asking for more memory than there is.
+    /// RIGWISE_FUZZ=<rounds> tries more of them (200000 take minutes).
     #[test]
     fn a_damaged_volume_does_no_harm() {
+        let rounds = std::env::var("RIGWISE_FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(4000);
         use crate::undel_fat::tests::{exfat, set, unused};
         let names = [set("Folder", 8, 512, true, true), unused(set("two.bin", 20, 600, false, false)), unused(set("sea.jpg", 14, 1000, true, false))].concat();
         let mut card = exfat(names, unused(set("inside.txt", 12, 10, true, false)));
@@ -1397,7 +1399,7 @@ mod tests {
             // where something stands at all: a change among zeros mostly tells nothing
             let places: Vec<usize> = (0..whole.len()).filter(|i| whole[*i] != 0).collect();
             let mut read = 0;
-            for _ in 0..4000 {
+            for _ in 0..rounds {
                 let mut d = whole.clone();
                 for _ in 0..=next(6) {
                     let at = (places[next(places.len())] + next(9)).saturating_sub(4).min(d.len() - 1);
@@ -1412,6 +1414,13 @@ mod tests {
                     if let Body::Runs(p) = &f.body {
                         assert!(p.iter().all(|(at, n)| at.is_none_or(|a| a + n <= whole.len() as u64)), "{f:?}");
                     }
+                    assert!(f.unit <= 1 << 26, "{f:?}");
+                    // saving stops when it is told to, however long the file claims to be
+                    let mut steps = 0;
+                    let _ = copy(&f, &d, &mut std::io::sink(), &mut |_| {
+                        steps += 1;
+                        steps < 20
+                    });
                 }
             }
             assert!(read > 1000, "{read}");
