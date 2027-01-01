@@ -622,6 +622,13 @@ fn find_blockers(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str) -
     crate::blockers::find(&u.id, &machine, &user, &crate::blockers::msix_prefix(msix_family).into_iter().collect::<Vec<_>>())
 }
 
+/// `find_blockers` for a result the user sees, whose 关闭这些程序并重试 may close them.
+fn name_blockers(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str) -> Vec<crate::blockers::Blocker> {
+    let found = find_blockers(u, arp, msix_family);
+    crate::blockers::note_shown(&u.id, &found);
+    found
+}
+
 /// The folders the installed version's running programs are looked for in (blockers.rs):
 /// (machine-wide, per-user). The uninstall entry's folder counts as the app's own for services
 /// only when the entry is machine-wide: a per-user entry can be written by any program of the
@@ -658,6 +665,11 @@ fn extra_in_use_dirs(id: &str) -> Vec<PathBuf> {
         }
         _ => vec![],
     }
+}
+
+/// Whether the app's installer refuses to run while another program has one of its files loaded.
+fn refuses_loaded(id: &str) -> bool {
+    !extra_in_use_dirs(id).is_empty()
 }
 
 /// The key names of a publisher's uninstall entries, hidden ones too ("nvidia": "NVIDIA Corporation"). None
@@ -3393,7 +3405,9 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let before = crate::blockers::own_programs(&machine, &user);
         let was_open = crate::blockers::take_closed_for_retry(&u.id);
         let autostart = crate::startup::snapshot();
-        let stopped = if close.is_empty() { vec![] } else { close_running(u, arp, &p.msix_family, close, rep) };
+        // the retry: the installer has just refused because of the programs the user was shown
+        let loaders = was_open || refuses_loaded(&u.id);
+        let stopped = if close.is_empty() { vec![] } else { close_running(u, arp, &p.msix_family, close, loaders, rep) };
         let mut r = install_inner(u, arp, s, rep, p, &mut stop_batch);
         r.checks.splice(0..0, stopped);
         if r.ok && r.blockers.is_empty() && !was_open {
@@ -3411,15 +3425,22 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     };
     // services blockers.rs stopped for this retry run again, whatever the outcome
     r.checks.extend(crate::blockers::restart_services(&u.id));
+    let closed = crate::blockers::left_closed(&u.id);
+    if !closed.is_empty() {
+        r.checks.push(tr!("⚠ 占着它文件的别的软件也关掉了：{names}。机灵不会自动重新打开，要用的时候请自己打开", names = crate::blockers::folded(closed)));
+    }
     (r, stop_batch)
 }
 
 /// The installed version's programs that are running now: an installer closes them without
 /// asking (Windows Installer's Restart Manager does in silent mode: Node.js 26.15.1 ended every
-/// node.exe on the 13900KS, 2026-12-17), so the window names them before an update starts.
+/// node.exe on the 13900KS, 2026-12-17), so the window names them before an update starts. Remembers
+/// which other programs are among them (blockers::note_shown).
 pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate::blockers::Blocker> {
     let (machine, user) = in_use_dirs(u, arp);
-    crate::blockers::search(&machine, &user, &[])
+    let found = crate::blockers::search(&machine, &user, &[]);
+    crate::blockers::note_shown(&u.id, &found);
+    found
 }
 
 /// Startup items the update switched on, for the result and the log.
@@ -3438,8 +3459,12 @@ fn note_autostart(r: &mut ItemResult, before: &crate::startup::Scan) {
 /// programs with windows were left to the installer, and one that doesn't close them (HWiNFO's, exit
 /// code 5, on the 7700X and the 13900KS) failed at the first try although the user had said yes. A
 /// program that only loaded one of the app's files is somebody else's: it is named beforehand,
-/// because Windows Installer may close it, but not ended here. Neither is a program the dialog
-/// didn't name (`named`): a game started from Steam's folder while other apps were downloading.
+/// because Windows Installer may close it, but ended here only with `loaders`: when the installer
+/// can't do with it (`refuses_loaded`) or has just failed because of it. Until 0.11.6 it was never
+/// ended here, so OBS Studio failed at every first try although the user had said yes, and again at
+/// the retry when the program had come back while the installer was downloaded (Ollama's server on
+/// the 7950X3D, 2027-01-01). Never ended is a program the dialog didn't name (`named`): a game
+/// started from Steam's folder while other apps were downloading.
 ///
 /// The services too: an installer that removes its service itself may race the service's process.
 /// NZXT CAM 4.75.4's uninstaller, which the 4.76.9 installer runs first, deletes CAMService with
@@ -3448,8 +3473,8 @@ fn note_autostart(r: &mut ItemResult, before: &crate::startup::Scan) {
 /// which fails for the service that is now gone (BD790i, 2026-12-18). `install` starts the stopped
 /// services again afterwards, unless the new version's installer already did or removed them
 /// (blockers::restart_services). Check lines for the result.
-fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, named: &[String], rep: &Reporter) -> Vec<String> {
-    let own = agreed(find_blockers(u, arp, msix_family), named);
+fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, named: &[String], loaders: bool, rep: &Reporter) -> Vec<String> {
+    let own = agreed(find_blockers(u, arp, msix_family), named, |b| loaders && crate::blockers::was_shown(&u.id, b));
     if own.is_empty() {
         return vec![];
     }
@@ -3463,10 +3488,11 @@ fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, n
     out
 }
 
-/// The app's own programs among those the user was asked about: by exe name, because the dialog shows
-/// a window's title, which changes.
-fn agreed(running: Vec<crate::blockers::Blocker>, named: &[String]) -> Vec<crate::blockers::Blocker> {
-    running.into_iter().filter(|b| b.own() && named.iter().any(|n| n.eq_ignore_ascii_case(&b.exe))).collect()
+/// The app's own programs among those the user was asked about, by exe name, because the dialog shows
+/// a window's title, which changes; of the others, which only loaded one of its files, those `other`
+/// says yes to.
+fn agreed(running: Vec<crate::blockers::Blocker>, named: &[String], other: impl Fn(&crate::blockers::Blocker) -> bool) -> Vec<crate::blockers::Blocker> {
+    running.into_iter().filter(|b| named.iter().any(|n| n.eq_ignore_ascii_case(&b.exe)) && (b.own() || other(b))).collect()
 }
 
 /// An app package (MSIX) whose new version is on the PC already: Windows switches to it once nothing
@@ -4126,7 +4152,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
         let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
-        res.blockers = find_blockers(u, arp, &msix_family);
+        res.blockers = name_blockers(u, arp, &msix_family);
         note_waiting(u, if res.blockers.is_empty() { "" } else { &msix_family }, signed_by.as_ref());
         let newer = msix_newer_present(&u.available, started.elapsed() + Duration::from_secs(60));
         res.message = if let Some((package, have)) = newer {
@@ -4202,7 +4228,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
-                res.blockers = find_blockers(u, arp, &msix_family);
+                res.blockers = name_blockers(u, arp, &msix_family);
                 note_waiting(u, if res.blockers.is_empty() { "" } else { &msix_family }, signed_by.as_ref());
                 // the installer from an address without a version ran to the end and the program
                 // kept its version: what it serves is what is already here (see `UnchangedApp`).
@@ -5328,8 +5354,15 @@ mod tests {
         let b = |exe: &str, label: &str, loader: bool| crate::blockers::Blocker { pid: 9, created: 1, exe: exe.into(), service: String::new(), label: label.into(), loader };
         let running = || vec![b("steam.exe", "Friends List", false), b("steamwebhelper.exe", "steamwebhelper.exe", false), b("eldenring.exe", "ELDEN RING", false), b("explorer.exe", "explorer.exe", true)];
         let named = ["Steam.exe", "steamwebhelper.exe", "explorer.exe"].map(String::from);
-        assert_eq!(agreed(running(), &named).iter().map(|b| b.exe.as_str()).collect::<Vec<_>>(), ["steam.exe", "steamwebhelper.exe"]);
-        assert!(agreed(running(), &[]).is_empty());
+        assert_eq!(agreed(running(), &named, |_| false).iter().map(|b| b.exe.as_str()).collect::<Vec<_>>(), ["steam.exe", "steamwebhelper.exe"]);
+        assert!(agreed(running(), &[], |_| true).is_empty());
+        // OBS Studio's installer can't do with a program that loaded its game-capture hook
+        let obs = || vec![b("ollama app.exe", "ollama app.exe", true), b("ollama.exe", "ollama.exe", true), b("game.exe", "Game", true)];
+        let named = ["ollama app.exe", "ollama.exe"].map(String::from);
+        assert!(agreed(obs(), &named, |_| false).is_empty());
+        assert_eq!(agreed(obs(), &named, |b| b.label != "ollama.exe").iter().map(|b| b.exe.as_str()).collect::<Vec<_>>(), ["ollama app.exe"]);
+        assert_eq!(agreed(obs(), &named, |_| true).iter().map(|b| b.exe.as_str()).collect::<Vec<_>>(), ["ollama app.exe", "ollama.exe"]);
+        assert!(refuses_loaded("OBSProject.OBSStudio") && !refuses_loaded("Valve.Steam"));
     }
 
     /// The scan's queries start side by side, and none may find another one refreshing winget's

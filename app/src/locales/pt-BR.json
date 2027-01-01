@@ -2434,6 +2434,7 @@
   "{id}：更新后开机启动打开了：{list}": "{id}: itens de inicialização ativados desde a atualização: {list}",
   "正在关闭它正在运行的程序（{names}），关好再安装…": "Fechando os programas em execução ({names}) antes de instalar…",
   "✔ 安装前已关闭：{names}": "✔ Fechados antes de instalar: {names}",
+  "⚠ 占着它文件的别的软件也关掉了：{names}。机灵不会自动重新打开，要用的时候请自己打开": "⚠ Outros programas que usavam os arquivos dele também foram fechados: {names}. O RigWise não os abre de novo; abra-os você mesmo quando precisar",
   "⚠ 安装前没能关闭：{why}": "⚠ Não foi possível fechar antes de instalar: {why}",
   "{id}：新版本 {v} 已经在这台电脑上，旧版本的程序退出后直接换上，不用再下载": "{id}: a versão nova {v} já está neste PC e assume sem novo download assim que os programas da versão antiga fecharem",
   "正在换上已经下载好的新版本 {v}…": "Mudando para a versão nova {v}, que já foi baixada…",

@@ -32,7 +32,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   a copy the old app finishes downloading during the install is only named in the result (7950X3D, 2026-12-19: Ollama 0.40.25 installed by RigWise, then installed again by the tray's Restart to update).
 - A hash mismatch on a Squirrel app (`InstalledApp.squirrel`) adds that opening the app gets the new version: WeMod's maker replaced the file at its unversioned address on 12-17; opened through Explorer (normal rights) it downloaded and applied 12.81.0 by itself, and its entry is now named Wand.
 - After 关闭并更新 the app's own programs and services are closed right before its installer runs (`apps::close_running`, blockers.rs `close` on what `find` offered), and the services started again afterwards; one the installer removed is reported, not counted as a failure.
-  A program that only loaded one of the app's files is left alone (`Blocker.loader`), and so is one whose exe the dialog hadn't named (`apps::agreed`): a game started from Steam's folder while other apps were downloading would have been ended.
+  A program whose exe the dialog hadn't named is left alone (`apps::agreed`): a game started from Steam's folder while other apps were downloading would have been ended.
+  So is a program that only loaded one of the app's files (`Blocker.loader`), except when the app's installer refuses because of it (`apps::refuses_loaded`: OBS Studio) or has just failed because of it (关闭这些程序并重试).
+  Then it must also be the very program file the user was shown (`blockers::note_shown` / `was_shown`), not only the same exe name: another python.exe may have loaded the file since.
+  Until 0.11.6 such a program was never closed here although the dialog had named it and the user had agreed, so OBS Studio failed at every first try.
   停止 pressed while they are being closed keeps the installer from starting.
 - Until 0.8.30 only the services were stopped and windows were left to the installer, and HWiNFO's doesn't close its program (exit code 5 at the first try, 7700X and 13900KS, 2026-12-21 / 23).
 - Stopping the service first did not fix NZXT CAM 4.75.4 → 4.76.9 (electron-builder NSIS): its installer runs the old uninstaller (`old-uninstaller.exe`, which starts `service.exe uninstall`) five times and fails with exit code 2 whether CAMService was running or stopped first;
@@ -199,6 +202,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Blocked updates: `blockers.rs`.
 - When an update fails with files in use, or ends with the old version still showing, the result row lists the old version's running programs (processes that run from or load a DLL from the install folder;
   for an MSIX package every process under `WindowsApps\<name>_`, from the manifest's PackageFamilyName), with services named through the service manager.
+- With a program that only loaded a file, the list also names the one that started it from the same folder (`blockers::keeper`), which is closed first, under its window's title because it may be the program somebody works in;
+  a service, Windows' own processes, Explorer and anything in Windows' folders are never listed as one, and then the update fails again with the program named.
+  On the 7950X3D (2027-01-01, 0.11.6) "ollama app.exe" started the ollama.exe that RigWise had ended again after 1.2 s, and that one had OBS's hook loaded 3 s after the end, while the OBS installer, downloaded again and checked, looked 10 s after it: the retry could never work.
+  With Ollama's tray program closed first, the installed 0.11.6 updated OBS 33.0.3 → 33.1.0 in 28 s.
+- RigWise doesn't open such a program again and says so in the result (`blockers::left_closed`), unless it runs by then.
+- OBS's Vulkan layer has a switch of its own (`disable_environment` in `obs-vulkan64.json`): an Ollama server started with `DISABLE_VULKAN_OBS_CAPTURE=1` didn't load the hook, one started without it at the same time did (7950X3D, 2027-01-01).
 - "关闭这些程序并重试" (one confirm dialog listing them) stops services through the SCM, sends WM_CLOSE to windows, ends what is still running after 10 s (`procs::kill`, critical-process deny list;
   Explorer is never offered), then runs that update again; `update_one` and the window (`restart_blocked_services` after the retry) start the stopped services again whatever the outcome.
 - A service that doesn't stop (the SCM refuses because others depend on it, or it is still shutting down after 20 s) is never ended by force, since it wouldn't be started again: its row says so; a blocker whose process can't be opened or read counts as unknown, not as closed.

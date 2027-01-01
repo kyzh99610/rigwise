@@ -48,8 +48,9 @@ pub struct Blocker {
     /// What the user sees: the service's display name, a window title, or the exe name.
     pub label: String,
     /// It runs from somewhere else and only loaded a file of the app (a shell extension, OBS's game
-    /// capture hook): somebody else's program. `close` ends it like the others when the user agreed;
-    /// `own` leaves it out of what is closed before the first try.
+    /// capture hook), or it is the program that keeps such a one running (`keeper`): somebody else's
+    /// program. `close` ends it like the others when the user agreed; `own` tells it apart, because
+    /// most installers get along with it and then it is left alone (apps.rs `agreed`).
     #[serde(default)]
     pub loader: bool,
 }
@@ -69,6 +70,12 @@ pub struct CloseReport {
 
 /// Services stopped for an update, started again when that app's update is over: (app id, service).
 static STOPPED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// Other programs closed because they had one of an app's files loaded, named in that update's result
+/// (`left_closed`): (app id, exe, label).
+static ENDED: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+/// The program files of the other programs (`Blocker.loader`) a question or a result last named, per
+/// app id (`note_shown`).
+static SHOWN: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
 /// What `find` last offered per app id. The window sends its list back to `close`, which acts only
 /// on entries found here: the elevated app never stops a service or ends a process just because a
 /// page script named it.
@@ -130,6 +137,38 @@ pub fn find(app: &str, machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes
     found
 }
 
+/// The process that started `pid` from its own folder and still runs: a tray program such as
+/// "ollama app.exe", which starts its ollama.exe again within a second or so of its end. Closing
+/// only the one that loaded the file would have it loaded again before the installer looks.
+/// `path`: a process's program file, `made`: when it was created. A parent made after its child is
+/// another program that was given the number since. Windows' own folders hold programs that have
+/// nothing to do with each other (cmd.exe and what a script runs).
+fn keeper(pid: u32, procs: &[(u32, u32, String)], path: impl Fn(u32) -> String, made: impl Fn(u32) -> Option<u64>) -> Option<(u32, String)> {
+    let folder = |p: u32| path(p).to_lowercase().rsplit_once('\\').map(|(d, _)| d.to_string());
+    let parent = procs.iter().find(|(p, ..)| *p == pid)?.1;
+    let (_, _, exe) = procs.iter().find(|(p, ..)| *p == parent && *p != pid && *p > 4)?;
+    let own = folder(pid)?;
+    let windows = util::env("SystemRoot").to_lowercase();
+    let shared = windows.is_empty() || own == windows || own.starts_with(&format!("{windows}\\"));
+    (!shared && Some(own) == folder(parent) && made(parent)? <= made(pid)?).then(|| (parent, exe.clone()))
+}
+
+/// Remember which other programs the user is shown for `app`'s update, by program file: only these
+/// may be closed for it later (`was_shown`), also when they have a new process number by then.
+pub fn note_shown(app: &str, list: &[Blocker]) {
+    let paths = list.iter().filter(|b| b.loader).map(|b| crate::procs::image_path(b.pid).to_lowercase()).filter(|p| !p.is_empty()).collect();
+    let mut s = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    s.retain(|(a, _)| a != app);
+    s.push((app.to_string(), paths));
+}
+
+/// Whether the user was shown this program file for `app`'s update. An exe name alone wouldn't do:
+/// another python.exe may have loaded the file since. What can't be read wasn't shown.
+pub fn was_shown(app: &str, b: &Blocker) -> bool {
+    let path = crate::procs::image_path(b.pid).to_lowercase();
+    !path.is_empty() && SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(a, l)| a == app && l.contains(&path))
+}
+
 /// `find` without remembering the list for `close`: what is running now, to name before an update.
 pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[String]) -> Vec<Blocker> {
     let (mut machine, user) = folder_prefixes(machine_dirs, user_dirs);
@@ -143,6 +182,7 @@ pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[Strin
         let session = session_of(me);
         let services = service_pids();
         let wins = top_windows();
+        let title = |pid: u32, exe: &str| wins.iter().find(|(p, _, t)| *p == pid && !t.trim().is_empty()).map_or_else(|| exe.to_string(), |(_, _, t)| t.trim().to_string());
         for (pid, _, exe) in &procs {
             let pid = *pid;
             if pid <= 4 || pid == me || mine.contains(&pid) || untouchable(&exe.to_lowercase()) {
@@ -162,12 +202,20 @@ pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[Strin
             let Some(created) = created(pid) else { continue };
             let (service, label) = match service {
                 Some((name, display)) => (name.clone(), if display.is_empty() { name.clone() } else { display.clone() }),
-                None => {
-                    let title = wins.iter().find(|(p, _, t)| *p == pid && !t.trim().is_empty()).map(|(_, _, t)| t.trim().to_string());
-                    (String::new(), title.unwrap_or_else(|| exe.clone()))
-                }
+                None => (String::new(), title(pid, exe)),
             };
             found.push(Blocker { pid, created, exe: exe.clone(), service, label, loader: !(in_machine || in_user) });
+        }
+        // what would start a program that only loaded a file again goes first, so it is ended first
+        for pid in found.iter().filter(|b| b.loader && b.service.is_empty()).map(|b| b.pid).collect::<Vec<_>>() {
+            let Some((k, exe)) = keeper(pid, &procs, crate::procs::image_path, created) else { continue };
+            let skip = k == me || mine.contains(&k) || untouchable(&exe.to_lowercase()) || services.contains_key(&k) || session_of(k) != session;
+            if skip || found.iter().any(|b| b.pid == k) {
+                continue;
+            }
+            let Some(created) = created(k) else { continue };
+            // by its window's title: it may be the program somebody works in
+            found.insert(0, Blocker { pid: k, created, label: title(k, &exe), exe, service: String::new(), loader: true });
         }
     }
     found
@@ -401,7 +449,33 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
         util::log(&tr!("{app}：{name} 已经不在运行了", app, name = b.label));
         rep.closed.push(b.label.clone());
     }
+    let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    for (b, _) in alive.iter().filter(|(b, _)| b.loader && rep.closed.contains(&b.label)) {
+        ended.push((app.to_string(), b.exe.clone(), b.label.clone()));
+    }
     rep
+}
+
+/// The other programs `close` ended for `app`'s update that don't run now: RigWise doesn't start
+/// them again, so the result says so. Forgotten once named.
+pub fn left_closed(app: &str) -> Vec<String> {
+    let mine: Vec<(String, String, String)> = {
+        let mut e = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+        let (mine, rest): (Vec<_>, Vec<_>) = e.drain(..).partition(|(a, ..)| a == app);
+        *e = rest;
+        mine
+    };
+    if mine.is_empty() {
+        return vec![];
+    }
+    let now = processes();
+    let mut out: Vec<String> = vec![];
+    for (_, exe, label) in mine {
+        if !out.contains(&label) && !now.iter().any(|(_, _, n)| n.eq_ignore_ascii_case(&exe)) {
+            out.push(label);
+        }
+    }
+    out
 }
 
 /// A blocker as the result text names it.
@@ -719,11 +793,135 @@ mod tests {
         assert!(super::ended(&b, None, super::Instant::now() + super::Duration::from_secs(5)));
     }
 
+    /// The two programs of `live_keeper`, run from hard links to this test program: "keeper" starts
+    /// its server again 200 ms after each end, "server" loads the DLL. They end by themselves.
+    #[test]
+    #[ignore]
+    fn stand_in() {
+        let Some(dll) = std::env::var_os("RIGWISE_STAND_IN") else { return };
+        let me = std::env::current_exe().unwrap();
+        let until = super::Instant::now() + super::Duration::from_secs(60);
+        if me.ends_with("server.exe") {
+            unsafe { windows::Win32::System::LibraryLoader::LoadLibraryW(&super::HSTRING::from(dll.as_os_str())) }.unwrap();
+            std::thread::sleep(super::Duration::from_secs(60));
+            return;
+        }
+        while super::Instant::now() < until {
+            let _ = std::process::Command::new(me.with_file_name("server.exe")).args(["blockers::tests::stand_in", "--exact", "--ignored"]).stdout(std::process::Stdio::null()).status();
+            std::thread::sleep(super::Duration::from_millis(200));
+        }
+    }
+
+    /// Ollama and OBS Studio with stand-ins: a program that starts its server again, which has a file
+    /// of the app loaded. Both are found, the one that restarts it first, and neither comes back.
+    #[test]
+    #[ignore]
+    fn live_keeper() {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::temp_dir().join(format!("rigwise-keeper-{}", std::process::id()));
+        let (app, other) = (root.join("app"), root.join("other"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let dll = app.join("hook.dll");
+        std::fs::copy(format!("{}\\System32\\version.dll", crate::util::env("SystemRoot")), &dll).unwrap();
+        for n in ["keeper.exe", "server.exe"] {
+            let (me, to) = (std::env::current_exe().unwrap(), other.join(n));
+            std::fs::hard_link(&me, &to).or_else(|_| std::fs::copy(&me, &to).map(|_| ())).unwrap();
+        }
+        // through a shell that ends: what this process started itself is never offered
+        let mut c = std::process::Command::new("cmd.exe");
+        c.raw_arg("/c start \"\" /b keeper.exe blockers::tests::stand_in --exact --ignored").current_dir(&other).env("RIGWISE_STAND_IN", &dll).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000);
+        c.status().unwrap();
+        let names = |l: &[super::Blocker]| l.iter().map(|b| (b.exe.to_lowercase(), b.loader)).collect::<Vec<_>>();
+        let dirs = [app.clone()];
+        let both = [("keeper.exe".to_string(), true), ("server.exe".to_string(), true)];
+        let wait = |want: bool| (0..100).any(|_| (names(&super::search(&dirs, &[], &[])) == both) == want || { std::thread::sleep(super::Duration::from_millis(100)); false });
+        assert!(wait(true), "{:?}", super::search(&dirs, &[], &[]));
+        // the server alone comes back, as Ollama's did
+        let server = super::search(&dirs, &[], &[]).into_iter().find(|b| b.exe == "server.exe").unwrap();
+        super::note_shown("test.keeper", &[server.clone()]);
+        crate::procs::kill(server.pid, "server.exe").unwrap();
+        std::thread::sleep(super::Duration::from_secs(2));
+        let found = super::find("test.keeper", &dirs, &[], &[]);
+        assert_eq!(names(&found), both);
+        assert_ne!(found[1].pid, server.pid);
+        // the new process is the same program; the one that started it wasn't shown yet
+        assert_eq!(found.iter().map(|b| super::was_shown("test.keeper", b)).collect::<Vec<_>>(), [false, true]);
+        let t = super::Instant::now();
+        let rep = super::close("test.keeper", &found);
+        println!("closed {:?}, failed {:?} in {:.1} s", rep.closed, rep.failed, t.elapsed().as_secs_f64());
+        assert!(rep.failed.is_empty());
+        std::thread::sleep(super::Duration::from_secs(3));
+        assert!(super::search(&dirs, &[], &[]).is_empty());
+        assert_eq!(super::left_closed("test.keeper"), ["keeper.exe", "server.exe"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What keeps an OBS Studio update out right now (reads only).
+    #[test]
+    #[ignore]
+    fn live_obs_hook() {
+        for b in super::search(&[crate::util::env("ProgramData").into(), crate::util::env("APPDATA").into()].map(|d: std::path::PathBuf| d.join("obs-studio-hook")), &[], &[]) {
+            println!("{} {} loader={} started {}", b.pid, b.exe, b.loader, b.created);
+        }
+    }
+
+    /// Another program closed for an update is named once, unless it runs again by then.
+    #[test]
+    fn a_closed_program_of_somebody_else_is_named() {
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let row = |exe: &str, label: &str| ("test.left".to_string(), exe.to_string(), label.to_string());
+        super::ENDED.lock().unwrap().extend([row("not-running-here.exe", "Ollama"), row("not-running-here.exe", "Ollama"), row(&me, "back again")]);
+        assert!(super::left_closed("test.other").is_empty());
+        assert_eq!(super::left_closed("test.left"), ["Ollama"]);
+        assert!(super::left_closed("test.left").is_empty());
+    }
+
     #[test]
     fn repeated_names_are_folded() {
         let list = ["ChatGPT.exe", "codex.exe", "ChatGPT.exe", "ChatGPT.exe"].map(String::from);
         assert_eq!(super::folded(list).replace(['、', ',', ' '], ""), "ChatGPT.exe×3codex.exe");
         assert_eq!(super::folded(vec![]), "");
+    }
+
+    /// Ollama's tray program starts its server again; a shell or a script elsewhere doesn't count.
+    #[test]
+    fn a_tray_program_that_restarts_its_server_is_found() {
+        let procs: Vec<(u32, u32, String)> = [(5, 1, "explorer.exe"), (10, 5, "ollama app.exe"), (11, 10, "ollama.exe"), (20, 5, "python.exe"), (21, 20, "ollama.exe"), (31, 30, "ollama.exe"), (41, 10, "ollama.exe")]
+            .map(|(p, q, n)| (p, q, n.to_string()))
+            .to_vec();
+        let path = |p: u32| match p {
+            5 => "C:\\Windows\\explorer.exe".to_string(),
+            20 => "D:\\dev\\python.exe".to_string(),
+            10 => "C:\\Apps\\Ollama\\ollama app.exe".to_string(),
+            _ => "C:\\apps\\ollama\\ollama.exe".to_string(),
+        };
+        // 41 is older than 10: its real parent has ended and the number was given away since
+        let made = |p: u32| Some(if p == 41 { 3 } else { p as u64 });
+        let k = |pid: u32| super::keeper(pid, &procs, path, made);
+        assert_eq!(k(11), Some((10, "ollama app.exe".to_string())));
+        for other in [5, 10, 21, 31, 41, 99] {
+            assert_eq!(k(other), None, "{other}");
+        }
+        assert_eq!(super::keeper(11, &procs, |_| String::new(), made), None);
+        // a shell and what it runs are both in System32
+        let windows = crate::util::env("SystemRoot");
+        assert_eq!(super::keeper(11, &procs, |p| format!("{windows}\\System32\\{p}.exe"), made), None);
+    }
+
+    /// Another program is closed only when this very program file was shown for this app.
+    #[test]
+    fn only_a_shown_program_file_counts() {
+        let b = |pid: u32, loader: bool| super::Blocker { pid, created: 1, exe: "python.exe".into(), service: String::new(), label: "python.exe".into(), loader };
+        let me = std::process::id();
+        assert!(!super::was_shown("test.shown", &b(me, true)));
+        super::note_shown("test.shown", &[b(me, true)]);
+        assert!(super::was_shown("test.shown", &b(me, true)) && !super::was_shown("test.other", &b(me, true)));
+        // a process that can't be read or has ended
+        assert!(!super::was_shown("test.shown", &b(u32::MAX - 3, true)));
+        // the next list replaces it
+        super::note_shown("test.shown", &[b(me, false)]);
+        assert!(!super::was_shown("test.shown", &b(me, true)));
     }
 
     /// What the window sends back for a list made before `loader` existed still fits.
