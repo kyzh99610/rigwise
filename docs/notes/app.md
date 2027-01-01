@@ -28,6 +28,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   So an update takes about 4 s longer than before.
   Rehearsed in a hidden debug copy with a stand-in for the installer (13900KS, 2027-01-01): RigWise quits 4 s after the installer's start and the installer goes on; with the file taken away meanwhile, or the installer ended by itself, the window stays and says so; at the next start it tells a block (found in Defender's real history) from another failure.
   Not tried: a real block with this code, since it needs a file that an antivirus detects.
+  The installer of 0.11.7 wasn't blocked: a fresh copy marked as downloaded passed on the 13900KS before publishing, and the COLORFUL X870E went from 0.11.5 to it the same day, where Defender's cloud was asked about the installer and the new RigWise.exe and objected to neither.
 - A step the connection ended (the lookup, the signature, the installer) is tried again after 3, 8 and 20 s (`updater::patiently`, not while a version waits for 重启并更新; the installer goes on where it was, `drivers::fetch`), and the next check comes after 30 minutes instead of 6 h (0.8.31).
   Not checked: a self-update during a real loss of the connection.
 - When GitHub answers that the release page doesn't exist (404), that is an error on the page, not “already the newest version”.
