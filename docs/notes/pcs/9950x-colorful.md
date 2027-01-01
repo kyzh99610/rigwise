@@ -90,8 +90,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 | Last write | Started again | Going on | Files being written | RigWise's low-level reading | Graphics card | BIOS changed so far |
 |---|---|---|---|---|---|---|
 | 12-24, after 00:33 | 00:37:11 | not known | not known | RigWise wasn't on the PC yet | RTX 4060 Ti | not known |
-| 12-24 10:24:22 | 11:24:39 | idle, screen off | no | closed | RTX 4060 Ti | not known |
-| 12-24 23:24:57 | 23:31:22 | NVIDIA's driver being installed; the power was cut, maybe only a black screen | yes | on (0.8.33) | RTX 4060 Ti | not known |
+| 12-24 10:24:22 | 11:24:39 | idle, screen off | no | closed | RTX 4060 Ti | not known; most likely stock limits (PPT 200 W) |
+| 12-24 23:24:57 | 23:31:22 | NVIDIA's driver being installed; the power was cut, maybe only a black screen | yes | on (0.8.33) | RTX 4060 Ti | stock limits (PPT 200 W) |
 | 12-25 02:00:34 | 02:03:01 | a git push, just after tests | yes | closed | RTX 4060 Ti | 65 W Eco, 85 °C limit |
 | 12-25 11:01:17 | 11:02:41 | small files, a file unpacked, after a compile | yes | on (0.8.35) | RTX 4060 Ti | and Typical Current Idle |
 | 12-25 11:09:29 | 11:09:48 | compiling | yes | closed | RTX 4060 Ti | the same |
@@ -130,6 +130,11 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - Since the start at 21:21:11 on 12-30, counted anew from there: the four Kingston modules are back at 5600 (AMD names 3600 for four of them), and the RTX 4060 Ti is back in the first slot (Gen4 x8, with the display) beside the Arc B580, now on its riser in the second slot (chipset, Gen4 x4), and the processor's graphics.
   The settings look like the BIOS's defaults again (0013T): PPT 200 W, TDC 160 A, 95 °C, the SSD at Gen5 x4; the cooler is a ROG Ryujin II 360 now, and Windows runs its power saver plan.
   Every freeze so far came with those four modules.
+  In that rebuild the owner went from 65 W Eco with an 85 °C limit to the board's "PBO MODE 1" and its medium load boost; the limits still read as stock, so what that mode changes can't be read.
+- The power limits at the freezes, from RigWise's saved low-level readings (put together by the bench's own session, 2027-01-01): 200 W / 160 A / 225 A at all five readings of 12-24 from 12:08 to 18:47, 88 W / 75 A / 150 A from 12-25 00:02 to 12-27, 200 W again since 12-30 21:38.
+  So seven of the eight sure freezes came with the 65 W Eco limit on, and the first most likely without it: Eco can't be the only cause, but may be a large part.
+  With Eco the package was read at 74 to 87 W, close to its limit; with 200 W up to 111 W.
+  From 12-30 21:21 to 2027-01-01 11:54, about 37 hours awake, there was no freeze, WHEA event or blue screen; a wake after a long sleep hasn't been tried since.
   The owner turned fast startup off on 12-27 and hibernation on 12-30; S3 sleep is still there.
 
 ## Three makers' graphics at once (installed 0.10.0, looked at only, 2026-12-30, 21:38 to 21:45)
