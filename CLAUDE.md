@@ -139,7 +139,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `defender.rs` | `safety.md` | a scan starts only on a click; see the safety rules |
 | `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `storestart.rs` `repair.rs` `disk.rs` `ssdfw.rs` `wipe.rs` `undelete.rs` `undel_*.rs` `imaging.rs` `moving.rs` | `care.md` | never cookies, history or passwords; no real disk is ever wiped in a test; startup items are turned off, never deleted |
 | `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `nvasic.rs` `adlx.rs` `igcl.rs` `gddr.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
-| `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
+| `sensors.rs` `power.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |
 | `main.ts` `styles.css` `i18n.ts` `feedback.rs`, page tests | `window.md` | the 简洁 sidebar stays at five entries |
 | `lib.rs` `startup_guard.rs` `elevation.rs` `instance.rs` `settings.rs` `updater.rs` `util.rs` `system.rs` `crashlog.rs` `crashfiles.rs` `portable.rs` `rescue.rs` `rescue_ui.rs` `regf.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |

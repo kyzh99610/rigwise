@@ -12,6 +12,7 @@
   --disk: #1a9d5b;
   --net: #d9771f;
   --npu: #c026d3;
+  --pwr: #b7791f;
   color-scheme: light;
   font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   font-size: 13px;
@@ -31,6 +32,7 @@
   --disk: #34c77b;
   --net: #f59e4b;
   --npu: #e879f9;
+  --pwr: #facc15;
   color-scheme: dark;
 }
 :root:lang(ja) { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo UI", sans-serif; }
@@ -63,3 +65,4 @@ html, body { margin: 0; padding: 0; overflow: hidden; user-select: none; cursor:
 .c-disk { --c: var(--disk); }
 .c-net { --c: var(--net); }
 .c-npu { --c: var(--npu); }
+.c-pwr { --c: var(--pwr); }

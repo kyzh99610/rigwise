@@ -247,3 +247,10 @@ Also checked there: Colorful's download page (`bios.md`), AMD's null driver for 
 - It also warned that a Windows update wasn't finished (`pending.xml`), although this Windows starts: a false alarm.
   Windows had removed an optional feature at 01:27 and left the rest for the restart; the file was written in the shutdown at 16:05 and deleted in the normal start at 16:12, with result 0 (the bench's own session, from the CBS log).
 - Second start at 16:59 and 17:03 with the changed window (test build after 0.11.1): all text readable, no update warning any more, the other findings the same, the SSD at 51 °C and 61 hours; 12 pictures copied to the stick, the same as the originals by SHA-256 (the bench's own session); Windows started normally afterwards, without a new improper shutdown or WHEA entry.
+
+## Power readings (2027-01-01, read-only)
+
+- Windows' energy meter: package 77.5–154.5 W with a program working, each core, no instance for memory or graphics.
+- The four memory modules' PMICs measure current: 1.8–2.9 W a module (`ring0.md`).
+- B580, driver 32.0.101.9261: whole card 67–71 W from its energy counter, chip 45–47 W, at 27–29 % load.
+- The NCT6796D-S gives voltages only.

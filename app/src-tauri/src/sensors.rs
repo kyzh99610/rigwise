@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{adlx, asusfan, clock, disk, gbtfan, msr, nvml, pdh, procs, ring0, sharedmem, smu, spd, superio, system, util};
+use crate::{adlx, asusfan, clock, disk, gbtfan, msr, nvml, pdh, power, procs, ring0, sharedmem, smu, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -172,6 +172,8 @@ pub struct Snapshot {
     pub bus_known: bool,
     /// measuring goes on in the background (setting `background_monitor`)
     pub background: bool,
+    /// the parts whose power is measured, and their sum
+    pub power: power::Power,
 }
 
 // ------------------------------------------------------------------ control
@@ -182,6 +184,8 @@ pub struct Snapshot {
 /// disk plugged in) start the next part file (`…_2.csv`) with every column so far plus the new
 /// ones, instead of being dropped.
 struct CsvLog {
+    /// only the readings in watts
+    power: bool,
     /// the first part's path; later parts add `_2`, `_3` … before `.csv`
     first: PathBuf,
     part: u32,
@@ -197,8 +201,8 @@ struct CsvLog {
 const CSV_SETTLE: usize = 5;
 
 impl CsvLog {
-    fn new(path: PathBuf, file: File) -> CsvLog {
-        CsvLog { first: path.clone(), part: 1, path, file, cols: vec![], names: HashMap::new(), early: vec![] }
+    fn new(path: PathBuf, file: File, power: bool) -> CsvLog {
+        CsvLog { power, first: path.clone(), part: 1, path, file, cols: vec![], names: HashMap::new(), early: vec![] }
     }
 
     fn part_path(first: &Path, part: u32) -> PathBuf {
@@ -251,6 +255,16 @@ impl CsvLog {
 
     /// Write one sample taken at `time`; a new part when it has readings the header doesn't.
     fn write(&mut self, time: &str, readings: &[Reading]) -> std::io::Result<()> {
+        let watts: Vec<Reading>;
+        let readings = if self.power {
+            watts = readings.iter().filter(|r| r.unit == "W").cloned().collect();
+            if watts.is_empty() {
+                return Ok(());
+            }
+            &watts
+        } else {
+            readings
+        };
         if self.cols.is_empty() {
             self.early.push((time.to_string(), readings.to_vec()));
             return if self.early.len() >= CSV_SETTLE { self.settle() } else { Ok(()) };
@@ -437,8 +451,8 @@ pub fn finish_log() {
     }
 }
 
-/// Start (Some path) or stop (None) logging to CSV.
-pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
+/// Start (the file's path) or stop logging to CSV; `power`: only the readings in watts.
+pub fn set_logging(app: &AppHandle, on: bool, power: bool) -> Result<String, String> {
     if !on {
         // taken out of the lock before the file is written
         let Some(mut log) = ctl(|c| c.log.take()) else { return Ok(String::new()) };
@@ -447,11 +461,11 @@ pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
     }
     let dir = util::sub_dir("sensor-logs");
     // the file name in the window's language: no path separators or other characters Windows refuses
-    let stem: String = tr!("监控记录").chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let stem: String = if power { tr!("功率记录") } else { tr!("监控记录") }.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
     let path = dir.join(format!("{stem}_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S")));
     let file = File::create(&path).map_err(|e| tr!("创建记录文件失败：{e}", e))?;
     ctl(|c| {
-        c.log = Some(CsvLog::new(path.clone(), file));
+        c.log = Some(CsvLog::new(path.clone(), file, power));
         c.log_error.clear();
     });
     start(app);
@@ -554,6 +568,11 @@ pub fn recent_cpu_load() -> Option<f64> {
     recent(&["cpu_util"]).or_else(|| recent(&["cpu_total"]))
 }
 
+/// The power of the parts that can be measured together, in the last sample if it is at most 5 s old.
+pub fn recent_power() -> Option<f64> {
+    recent(&["pwr_sum"])
+}
+
 /// The first of `keys` in the last sample, if that sample is at most 5 s old.
 fn recent(keys: &[&str]) -> Option<f64> {
     let l = LATEST.lock().ok()?;
@@ -590,7 +609,7 @@ fn kept(key: &str) -> bool {
     let indexed = |prefix: &str, ends: &[&str]| {
         key.strip_prefix(prefix).and_then(|r| r.split_once('_')).is_some_and(|(n, s)| n.parse::<i64>().is_ok() && ends.contains(&s))
     };
-    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used" | "bat_pct" | "bat_w")
+    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "pwr_sum" | "mem_used" | "bat_pct" | "bat_w")
         || indexed("gpu", &["util", "temp", "pwr", "vram"])
         || indexed("amd", &["util", "temp", "pwr", "tbp", "vram"])
         || indexed("arc", &["util", "temp", "pwr", "tbp", "vram"])
@@ -1340,6 +1359,7 @@ struct Sampler {
     /// the graphics energy counter has moved: integrated graphics switched off in the BIOS keep it at 0
     /// (13900KS with its UHD 770 off), and then there is no 核显功耗 row
     gt_seen: bool,
+    power: power::Meter,
 }
 
 /// Laptop fans that the maker's firmware reports through WMI: their tachometers sit in the
@@ -1625,6 +1645,7 @@ impl Sampler {
             no_counters_logged: false,
             last_batteries: vec![],
             gt_seen: false,
+            power: Default::default(),
         }
     }
 
@@ -1720,7 +1741,13 @@ impl Sampler {
         ] {
             add(self, &format!("smu_{k}_v"), v, "V", rail.volts, if k == "vdd" { svi.clone() } else { String::new() });
             add(self, &format!("smu_{k}_a"), a, "A", rail.amps, String::new());
-            add(self, &format!("smu_{k}_w"), w, "W", rail.watts, String::new());
+            // the table's own power where it has one: the SVI2 core voltage is an average over time, so at idle
+            // volts x amps comes out up to 30 % below it (5980HX, 2027-01-01)
+            let (watts, note) = match (rail.watts, rail.volts, rail.amps) {
+                (None, Some(v), Some(a)) => (Some(v * a), tr!("电压 × 电流算出来的，空闲时会偏低")),
+                (w, ..) => (w, String::new()),
+            };
+            add(self, &format!("smu_{k}_w"), w, "W", watts, note);
             add(self, &format!("smu_{k}_t"), t, "°C", rail.vrm_temp, String::new());
         }
         add(self, "smu_fclk", tr!("Infinity Fabric 频率 (FCLK)"), "MHz", n.fclk, String::new());
@@ -2515,6 +2542,10 @@ impl Sampler {
                         self.push(&mut r, &format!("dimm_{id}_{key}"), &tr!("内存"), &tr!("内存条 {slot} {rail} 电压", slot, rail), "V", v, "");
                     }
                 }
+                if let Some(w) = p.watts {
+                    let note = tr!("电压 × 电流，由内存条自己的供电芯片测量，误差大约 1 W");
+                    self.push(&mut r, &format!("dimm_{id}_w"), &tr!("内存"), &tr!("内存条 {slot} 功耗", slot), "W", w, &note);
+                }
             }
         }
         // a run of samples in which another program held a bus lock: once readings are left out, say
@@ -2543,8 +2574,30 @@ impl Sampler {
         if ask.procs {
             snap.procs = Some(self.tracker.sample());
         }
+        // without the graphics card (a laptop's background samples don't wake it) there is no sum
+        if !skip_gpu {
+            snap.power = self.power.add(&r, &snap.gpus, &snap.cards, Instant::now());
+            self.push_power(&mut r, &mut snap.power);
+        }
         snap.readings = r;
         snap
+    }
+
+    /// The sum as a reading of its own, first in the list.
+    fn push_power(&mut self, r: &mut Vec<Reading>, p: &mut power::Power) {
+        let (key, unit) = ("pwr_sum", "W");
+        if p.total.is_none() && !self.stats.contains_key(key) {
+            return;
+        }
+        let names: Vec<&str> = p.parts.iter().filter(|x| x.watts.is_some()).map(|x| x.name.as_str()).collect();
+        let note = tr!("只含能测到的部件：{list}", list = names.join(&tr!("、")));
+        let mut one = vec![];
+        match p.total {
+            Some(w) => self.push(&mut one, key, &tr!("功率"), &tr!("能测到的部件合计"), unit, w, &note),
+            None => self.push_blank(&mut one, key, &tr!("功率"), &tr!("能测到的部件合计"), unit, &tr!("有部件暂时没给出功率，等它恢复")),
+        }
+        (p.max, p.avg) = (Some(one[0].max), Some(one[0].avg));
+        r.splice(0..0, one);
     }
 }
 
@@ -2743,6 +2796,7 @@ fn run(app: AppHandle) {
         }
         if ctl(|c| std::mem::take(&mut c.reset)) {
             s.stats.clear();
+            s.power.reset();
             s.start = Instant::now();
         }
         // where the readings go: the monitor page, the stress tests' page
@@ -3027,6 +3081,26 @@ mod tests {
 
     /// The header waits for the first samples; a reading that turns up after that starts a second
     /// part with every column so far plus the new one; nothing is dropped, also when stopped early.
+    /// The power log holds the readings in watts only, and nothing until there is one.
+    #[test]
+    fn power_log_has_only_watts() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("rigwise_power_log_{}.csv", std::process::id()));
+        let r = |key: &str, unit: &str, value: f64| Reading { key: key.into(), label: key.into(), unit: unit.into(), value, ..Default::default() };
+        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap(), true);
+        log.write("t0", &[r("cpu_temp", "°C", 50.0)]).unwrap();
+        for i in 0..CSV_SETTLE + 1 {
+            log.write(&format!("t{}", i + 1), &[r("pwr_sum", "W", 120.5), r("cpu_temp", "°C", 50.0), r("cpu_pwr", "W", 80.5), r("gpu0_pwr", "W", 40.0)]).unwrap();
+        }
+        log.finish().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!((lines.len(), lines[1]), (CSV_SETTLE + 2, "t1,120.50,80.50,40.00"));
+        assert!(!lines[0].contains("cpu_temp") && lines[0].contains("gpu0_pwr (W)"));
+        drop(log);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn new_readings_start_a_new_part() {
         use super::{CsvLog, Reading, CSV_SETTLE};
@@ -3034,7 +3108,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let r = |k: &str, v: f64| Reading { key: k.into(), group: "G".into(), label: k.into(), value: v, ..Default::default() };
         let first = dir.join("log.csv");
-        let mut log = CsvLog::new(first.clone(), std::fs::File::create(&first).unwrap());
+        let mut log = CsvLog::new(first.clone(), std::fs::File::create(&first).unwrap(), false);
         log.write("12:00:00", &[r("a", 1.0)]).unwrap();
         log.write("12:00:00", &[r("a", 2.0), r("c", 9.0)]).unwrap(); // a clock that starts late, within the settling time
         for i in 2..CSV_SETTLE {
@@ -3054,14 +3128,14 @@ mod tests {
         drop(log);
         // stopped after two samples: both are in the file
         let short = dir.join("short.csv");
-        let mut log = CsvLog::new(short.clone(), std::fs::File::create(&short).unwrap());
+        let mut log = CsvLog::new(short.clone(), std::fs::File::create(&short).unwrap(), false);
         log.write("12:00:00", &[r("a", 1.0)]).unwrap();
         log.write("12:00:00", &[r("a", 2.0)]).unwrap();
         drop(log);
         assert_eq!(std::fs::read_to_string(&short).unwrap().lines().count(), 3);
         // finished (stop or exit) after two samples: both are in the file at once, and only once
         let fin = dir.join("finish.csv");
-        let mut log = CsvLog::new(fin.clone(), std::fs::File::create(&fin).unwrap());
+        let mut log = CsvLog::new(fin.clone(), std::fs::File::create(&fin).unwrap(), false);
         log.write("12:00:00", &[r("a", 1.0)]).unwrap();
         log.write("12:00:00", &[r("a", 2.0)]).unwrap();
         log.finish().unwrap();
@@ -3071,7 +3145,7 @@ mod tests {
         // a write that fails is reported (a file opened read-only can't be written)
         let ro = dir.join("readonly.csv");
         std::fs::write(&ro, b"").unwrap();
-        let mut log = CsvLog::new(ro.clone(), std::fs::File::open(&ro).unwrap());
+        let mut log = CsvLog::new(ro.clone(), std::fs::File::open(&ro).unwrap(), false);
         log.write("12:00:00", &[r("a", 1.0)]).unwrap();
         assert!(log.finish().is_err());
         log.early.clear();
@@ -3219,7 +3293,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rw-csv-blank-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("log.csv");
-        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap());
+        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap(), false);
         for i in 0..CSV_SETTLE + 2 {
             let r = row(&mut s, (i == CSV_SETTLE).then_some(750.0));
             log.write(&format!("12:00:0{i}"), &r).unwrap();
@@ -3267,7 +3341,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rw-csv-fan-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("log.csv");
-        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap());
+        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap(), false);
         let (mut s, mut live) = (Sampler::new(Default::default()), Default::default());
         let mut shown = vec![];
         let speeds = [&[0; CSV_SETTLE + 1][..], &[1200, 0, 0, 900, 0]].concat();

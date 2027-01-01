@@ -18,6 +18,7 @@ type GpuEngines = { name: string; usage: number; dedicated_used: number; npu: bo
 type Snapshot = {
   seconds: number; readings: Reading[]; mem: { total: number }; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; cards: CardLive[];
   engines: GpuEngines[]; ring0: string; background: boolean;
+  power?: { parts: { kind: string; name: string; watts: number | null }[]; total: number | null; battery: number | null };
 };
 type History = { now: number; step: number; avg: Record<string, (number | null)[]> };
 
@@ -32,7 +33,7 @@ const esc = (v: unknown) =>
 const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ? "—" : num(v, d));
 const GB = 1073741824;
 /** the readings the backend keeps curves for (sensors.rs `kept`) */
-const CURVE = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd|arc)-?\d+_(util|temp|pwr|tbp|vram)|disk-?\d+_(act|r|w)|eng_.+|npu_.+|net_.+_[rs])$/;
+const CURVE = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|pwr_sum|mem_used|(gpu|amd|arc)-?\d+_(util|temp|pwr|tbp|vram)|disk-?\d+_(act|r|w)|eng_.+|npu_.+|net_.+_[rs])$/;
 
 function rate(b: number) {
   return b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : `${fx(b)} B/s`;
@@ -159,6 +160,17 @@ function rows(s: Snapshot): Row[] {
   out.push(...gpus.slice(0, 3));
   for (const e of s.engines.filter((x) => x.npu).slice(0, 1)) {
     out.push({ cls: "c-npu", name: "NPU", value: `${fx(rd(`npu_${e.name}`)?.value ?? e.usage)}%`, sub: gpuShort(e.name), series: [H(`npu_${e.name}`)], top: 100 });
+  }
+
+  // ---- power: the parts that can be measured, not the whole PC; on battery that too
+  const pw = s.power;
+  if (pw && (pw.parts.some((x) => x.watts != null) || pw.battery != null)) {
+    const name = (x: { kind: string; name: string }) => (x.kind === "cpu" ? "CPU" : x.kind === "memory" ? t("内存") : gpuShort(x.name));
+    out.push({
+      cls: "c-pwr", name: t("功率合计"), value: pw.total != null ? `${fx(pw.total)} W` : "",
+      sub: sub(pw.battery != null && t("整机 {w}（电池）", { w: `${fx(pw.battery)} W` }), ...pw.parts.filter((x) => x.watts != null).map((x) => `${name(x)} ${fx(x.watts)}`)),
+      series: [H("pwr_sum")], top: 100,
+    });
   }
 
   // ---- disks (Task Manager's numbering, with drive letters)

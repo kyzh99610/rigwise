@@ -7698,7 +7698,11 @@ type Snapshot = {
   sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; no_counters?: boolean; smu_note: string;
   bus_busy?: number; bus_missing?: string[]; bus_holders?: string[]; bus_known?: boolean;
   background: boolean;
+  power?: Power;
 };
+/** The parts whose power is measured and their sum (power.rs). `watts` null: nothing right now. */
+type PowerPart = { kind: "cpu" | "gpu" | "memory"; name: string; watts: number | null; how: "meter" | "chip" | "volts_amps"; asleep: boolean };
+type Power = { parts: PowerPart[]; total: number | null; max: number | null; avg: number | null; wh: number; seconds: number; battery: number | null };
 /** Curves kept by the backend (sensors.rs `history`): 1-second slots, or 1-minute ones with their highs. */
 type History = { now: number; step: number; avg: Record<string, (number | null)[]>; max: Record<string, (number | null)[]> };
 /** How far back the dashboard's curves go: the last minute live, 10 minutes or 24 hours from the history. */
@@ -8388,7 +8392,7 @@ function readingValue(r: Reading, v: number | null) {
 
 /** Last 60 s of the headline readings, for the sparklines on top of the sensor table (null = not measured). */
 const HIST = new Map<string, (number | null)[]>();
-const DASH_KEYS = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd|arc)\d+_(util|temp|pwr))$/;
+const DASH_KEYS = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|pwr_sum|mem_used|(gpu|amd|arc)\d+_(util|temp|pwr))$/;
 function remember(s: Snapshot) {
   for (const r of s.readings) {
     if (!DASH_KEYS.test(r.key)) continue;
@@ -8448,10 +8452,39 @@ function spark(vals: (number | null)[], top: number, peaks?: (number | null)[]) 
   return `<svg class="spark" viewBox="0 0 120 30" preserveAspectRatio="none">${svg}</svg>`;
 }
 
+const curve = (key: string) => (H.monRange === 60 || !H.rangeHist ? HIST.get(key) ?? [] : H.rangeHist.avg[key] ?? []);
+const peaks = (key: string) => (H.monRange === 86400 ? H.rangeHist?.max[key] : undefined);
+
+/** The power of the parts that can be measured, their sum, and what isn't in it. On battery also the whole PC's. */
+function monPower(s: Snapshot) {
+  const p = s.power;
+  if (!p || (!p.parts.length && p.battery == null)) return "";
+  const watts = (v: number | null | undefined) => (v == null ? "—" : `${fx(v, v < 10 ? 1 : 0)} W`);
+  const sum = p.parts.reduce((a, x) => a + (x.watts ?? 0), 0) || 1;
+  const how: Record<PowerPart["how"], string> = { meter: "", chip: t("只有芯片，不含显存和供电"), volts_amps: t("电压 × 电流") };
+  const row = (x: PowerPart) => `<span class="pn">${esc(x.name)}${how[x.how] && !x.asleep ? ` <span class="muted small">${esc(how[x.how])}</span>` : ""}</span>
+    <span class="pbar"><i style="width:${(((x.watts ?? 0) / sum) * 100).toFixed(1)}%"></i></span>
+    <b>${x.watts != null ? watts(x.watts) : `<span class="muted small">${esc(x.asleep ? t("休眠中") : t("暂时读不到"))}</span>`}</b>`;
+  const has = (name: string) => p.parts.some((x) => x.kind === "gpu" && x.name === name);
+  // parts that never gave a power are named, not left out without a word
+  const silent = [...(p.parts.some((x) => x.kind === "cpu") ? [] : [t("处理器")]),
+    ...s.gpus.map((g) => g.name).concat(s.cards.filter((a) => !a.integrated).map((a) => a.name)).filter((n) => !has(n))];
+  const energy = p.wh >= 1000 ? `${fx(p.wh / 1000, 2)} kWh` : `${fx(p.wh, p.wh < 10 ? 2 : 0)} Wh`;
+  const meta = [
+    p.battery != null ? t("正在用电池：整台电脑一共 {w}（电池自己量的）。", { w: watts(p.battery) }) : "",
+    p.parts.length && p.avg != null ? t("平均 {avg}，最高 {max}，{time}里用了 {energy}。", { avg: watts(p.avg), max: watts(p.max), time: fmtElapsed(p.seconds * 1000), energy }) : "",
+    silent.length ? t("没有给出功率：{list}。", { list: silent.join(t("、")) }) : "",
+    p.parts.some((x) => x.kind === "memory")
+      ? t("只加能测到的部件。硬盘、主板、风扇、灯和 USB 设备没有功率读数，没算进去，也不估算。")
+      : t("只加能测到的部件。内存、硬盘、主板、风扇、灯和 USB 设备没有功率读数，没算进去，也不估算。"),
+  ].filter(Boolean);
+  return `<div class="pwr-card"><div><div class="dl">${esc(t("功率合计"))}</div><div class="dv">${p.parts.length ? watts(p.total) : watts(p.battery)}</div>${spark(curve("pwr_sum"), 100, peaks("pwr_sum"))}</div>
+    <div class="pwr-parts">${p.parts.map(row).join("")}</div>
+    <div class="pwr-foot"><span class="muted small">${esc(meta.join(" "))}</span>${s.logging ? "" : `<button class="btn sm" data-act="mon-log-power" title="${esc(t("每秒一行，只记功率，一天大约 5 MB；关掉窗口、缩到托盘也会继续记。"))}">${esc(t("只记录功率"))}</button>`}</div></div>`;
+}
+
 function monDash(s: Snapshot) {
   const rd = (k: string) => s.readings.find((x) => x.key === k);
-  const curve = (key: string) => (H.monRange === 60 || !H.rangeHist ? HIST.get(key) ?? [] : H.rangeHist.avg[key] ?? []);
-  const peaks = (key: string) => (H.monRange === 86400 ? H.rangeHist?.max[key] : undefined);
   const tile = (key: string | undefined, label: string, value: string, top: number, hot = false) =>
     `<div class="dtile${hot ? " hot" : ""}"><div class="dl">${esc(label)}</div><div class="dv">${value}</div>${key ? spark(curve(key), top, peaks(key)) : '<svg class="spark" viewBox="0 0 120 30"></svg>'}</div>`;
   const tiles: string[] = [];
@@ -8503,7 +8536,7 @@ function monOverview(s: Snapshot) {
     if (!groups.has(r.group)) groups.set(r.group, []);
     groups.get(r.group)!.push(r);
   }
-  let h = `${monDash(s)}${countersNote(s)}${busNote(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
+  let h = `${monDash(s)}${monPower(s)}${countersNote(s)}${busNote(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
   for (const [g, rs] of groups) {
     const asleep = s.cards.some((a) => a.asleep && rs[0].key.startsWith(`${a.key}_`));
     h += `<tr class="grp-row"><td colspan="5">${esc(g)}${asleep ? `<div class="meta">${esc(ASLEEP())}</div>` : ""}</td></tr>`;
@@ -9065,10 +9098,12 @@ async function onPcClick(act: string, el: HTMLElement) {
       void loadRange();
       patch("mon-body", monBody());
       return true;
+    case "mon-log-power":
     case "mon-log": {
-      const on = !H.snap?.logging;
+      const power = act === "mon-log-power";
+      const on = power || !H.snap?.logging;
       try {
-        const p = await invoke<string>("sensors_log", { on });
+        const p = await invoke<string>("sensors_log", { on, power });
         toast(on ? t("开始记录：{file}", { file: p.split("\\").pop() }) : t("已停止记录，文件在记录文件夹里"), "ok");
         if (H.snap) H.snap.logging = on ? p : "";
         render();

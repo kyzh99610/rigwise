@@ -42,6 +42,7 @@ mod accel;
 mod display;
 mod pdh;
 mod portable;
+mod power;
 mod regf;
 mod rescue;
 mod rescue_ui;
@@ -2233,8 +2234,8 @@ fn sensors_probe(on: bool) {
 }
 
 #[tauri::command]
-fn sensors_log(app: AppHandle, on: bool) -> Result<String, String> {
-    sensors::set_logging(&app, on)
+fn sensors_log(app: AppHandle, on: bool, power: Option<bool>) -> Result<String, String> {
+    sensors::set_logging(&app, on, power.unwrap_or(false))
 }
 
 #[tauri::command]

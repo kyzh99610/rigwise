@@ -106,6 +106,13 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
   channels 5 (5 V input, 70 mV a step) and 8 / 9 (the LDOs) matched as well (5.110, 1.800, 0.975–1.005 V).
 - R31 showed the previous channel for up to 1.4 ms after a switch at the 1 ms rate.
 - Another program there (ASUS's: Armoury Crate / the RYUO IV's Info Hub; no iCUE) switched the channel between RigWise's reads, so others do the same; all of them hold `Global\Access_SMBUS.HTP.Method`, the readings never mixed channels.
+- The modules' power (`pmic_watts`, since 2027-01-01): R0C / R0E / R0F hold the average current of SWA / SWB / SWC (VDD / VDDQ / VPP), 0.125 A a step, or their power, 125 mW a step, as R1B bit 6 says (0 = current); with power chosen, R1A bit 1 makes R0C the sum.
+  The data sheets of Richtek's RTQ5132, fitipower's FP9968 and GigaDevice's GD30MP1020 agree on that; the selectors are only read, never set.
+  Good to 3 steps a rail (4 below 0.5 A), so to about 1 W a module; it is what the PMIC gives the chips, without its own loss.
+  Each rail's current is multiplied by the voltage measured just before.
+- Colorful X870E bench (4 x Kingston KF556C40-32, Richtek, 2027-01-01, `live_pmic_regs`): R1A 00, R1B 05, currents of 1.0 / 0.875 / 0.125, 1.5 / 0.625 / 0.125, 1.125 / 0.75 / 0.125 and 0.5 / 0.75 / 0.125 A with a program working, 1.8–2.9 W a module; nothing to compare with, HWiNFO wasn't running.
+- 7950X3D (2 modules, R3C / R3D 0B 10, the same day, a program working): R1A 00, R1B 05, 1.25 / 0.375 / 0.125 and 1.625 / 0.375 / 0.125 A, at the 1.4 V of R21 / R25 2.5 and 3.0 W.
+- 7700X (2 x Mushkin MLX5C680BGGP16G, R3C / R3D 0B 2A, the same day): all three stay at 0, and HWiNFO 8.70 shows 0.000 W there as well: that PMIC doesn't measure, so no power is shown (never 0 W).
 - `live_pmic`, `live_pmic_adc` (every channel), `live_pmic_regs` (registers 0x00–0x3F, read-only).
 - The DRAM stepping byte (DDR4 352, DDR5 554; JEDEC: the vendor's die revision, optional, 0xFF = none) is read as the die letter when it is A–Z (`Spd.die_rev`, hardware page row 颗粒版本, the report), as HWiNFO does: its author on its forum (threads/dram-stepping-value-accuracy.9418, 2024) says HWiNFO reports the die revision from that byte, "G-Die (4.7)" = 0x47;
   the same thread has two Micron-chip sticks (Crucial, Corsair) whose letter doesn't fit the part, so the page says the module maker writes it and may get it wrong, and a chip guess (`chip_guess`) whose family has another letter is dropped.
@@ -218,7 +225,7 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - The test PC froze once while PawnIO was loaded (its fatal CPU CrashLog matched earlier crashes from before PawnIO existed), so keep this guard.
 - The file also has `last`, the time of this process's latest driver call (refreshed at most once a minute by `Module::call`).
 - Windows stamps itself alive once a minute and puts the last stamp in EventLog 6008 at the next start (binary data: local SYSTEMTIME, then UTC), so when that stamp is more than 5 minutes after `last` the crash is not blamed on PawnIO;
-  only the stamp that reached the disk is there, 5 to 38 minutes older than the crash (seven on the 9700X, 2026-12-25; 21 minutes once on the 13900KS), which can keep the reads off without need, but never lets a crash during a read pass;
+  only the stamp that reached the disk is there, up to 40 minutes older than the last thing written (17 stops of the 8700G, 7950X3D and 9700X, 2026-12-26 to 12-31; 21 minutes once on the 13900KS), which can keep the reads off without need, but never lets a crash during a read pass;
   files without `last` (older versions) and crashes without a 6008 still suspend.
 - Live tests obey `ring0-suspended.txt` too (since 2026-12-25): they do no start-up check of their own, so on the 7700X an elevated `live_hw` had read through PawnIO while the app's guard kept it off.
   A test run before the app's first start after a crash still isn't stopped, as only the app judges the marker.

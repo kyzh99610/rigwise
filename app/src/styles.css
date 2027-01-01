@@ -488,6 +488,16 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 .spark polyline { fill: none; stroke: var(--brand); stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .spark .pk { fill: var(--brand); opacity: .16; stroke: none; }
 .dtile.hot .spark .pk { fill: var(--warn); }
+.pwr-card { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 14px; }
+.pwr-card .dl { font-size: 12px; color: var(--muted); }
+.pwr-card .dv { font-size: 20px; font-weight: 600; margin: 2px 0 4px; white-space: nowrap; }
+.pwr-parts { display: grid; grid-template-columns: fit-content(60%) minmax(60px, 1fr) max-content; gap: 5px 12px; align-content: center; align-items: center; font-size: 13px; }
+.pwr-parts .pbar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.pwr-parts .pbar i { display: block; height: 100%; background: var(--brand); border-radius: 3px; }
+.pwr-parts b { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pwr-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
+.pwr-foot > span { flex: 1; }
+.pwr-foot .btn { flex: none; }
 .dash-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .dash-head > span { flex: 1; }
 .dtile.hot .spark polyline { stroke: var(--warn); }

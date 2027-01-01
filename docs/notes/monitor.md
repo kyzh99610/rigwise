@@ -83,6 +83,23 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Sensors: when the clock is set back (the first time sync after a start did that four times in six weeks on that PC, by 3 to 8 s), only the seconds ahead of the new time go from the curves.
 - A CSV recording writes its first samples and reports a failed write on stop and on exit (`sensors::finish_log`).
 
+## Power of the measured parts (power.rs, since 2027-01-01)
+
+- The owner asked for a logger of the whole PC's watts; what a PC can measure is the processor's package, each graphics card and some DDR5 modules, so RigWise adds those up (`pwr_sum`), names them and says what isn't in it.
+  Drives, the board, fans, lights and USB devices have no meter (NVMe 2.3 of August 2025 adds one, no drive here has it; USB devices only declare a maximum), and nothing is estimated for them.
+- Where a part gives volts and amps but no watts they are multiplied (the DDR5 modules, ring0.md; an SMU rail without a power of its own); where it gives watts those count.
+  On the 5980HX the SMU's core power was 1.10–1.41 times volts x amps at idle, because the SVI2 voltage is an average over time.
+- Each thing once: integrated graphics sit in the package's power.
+  The 780M's driver figure followed the 8700G's package within 2.5 W at 1 % load (20 samples, 53.4 / 53.1 W).
+- The processor's figure is RAPL's (ring 0 or Windows' energy meter), not the SMU's STAPM / fast / slow PPT: on the 5980HX fast PPT was 6.2–7.3 W above the APU's own socket power in 12 reads while its RX 6800M drew 6 W, so those limits seem to cover the card too; not checked with the card busy.
+- A card's whole power where its driver gives it (NVIDIA; RX 9070 XT, `tbp`; Arc B580 with driver 32.0.101.9261, 67–71 W beside the chip's 45–47 W), else the chip's, marked 只有芯片 (RX 6800M).
+- While a part that gave a power lately gives none, the sum is left out for up to 10 samples instead of dropping; then it goes on without the part, which stays in the list as 暂时读不到.
+  A laptop card that sleeps counts as nothing.
+- Background samples of a PC with a battery don't ask the graphics card, so they have no sum and no energy either.
+- On battery the page also shows what the whole laptop draws, as the battery's gauge has it; not tried on a laptop yet.
+- Energy is the sum over time; gaps of more than 5 s (sleep) don't count, and 重置最高/最低 starts it again.
+- 只记录功率 writes the same CSV with only the readings in watts, one line a second, about 5 MB a day; like any recording it goes on in the tray.
+
 ## Shared memory and counters
 
 - `sharedmem.rs` (setting `shared_memory`, off by default: every reading into `Global\RigWise_Sensors` when elevated, `Local\…` otherwise, read-only for other programs via SDDL + medium label;

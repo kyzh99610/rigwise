@@ -401,6 +401,9 @@ fn tooltip_loop(app: AppHandle) {
         if !c.is_empty() {
             lines.push(c);
         }
+        if let Some(w) = sensors::recent_power() {
+            lines.push(tr!("功率合计 {w:.0} W（能测到的部件）", w));
+        }
         if let Some((used, total)) = memory() {
             lines.push(tr!("内存 {used:.1} / {total:.0} GB", used, total));
         }

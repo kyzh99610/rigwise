@@ -192,6 +192,29 @@ pub struct PmicVolts {
     pub vdd: Option<f64>,
     pub vddq: Option<f64>,
     pub vpp: Option<f64>,
+    /// what it gives the memory chips on its three rails together, in watts (`pmic_watts`)
+    pub watts: Option<f64>,
+}
+
+/// A DDR5 module's power from its PMIC's meters. R0C / R0E / R0F hold the average current of the rails
+/// SWA / SWB / SWC (VDD / VDDQ / VPP) in steps of 0.125 A, or their power in steps of 125 mW, whichever R1B
+/// bit 6 says; with power chosen, R1A bit 1 makes R0C the sum of all three. RigWise only reads what is chosen
+/// (Richtek RTQ5132, fitipower FP9968 and GigaDevice GD30MP1020 data sheets, which agree, read 2027-01-01).
+/// Each rail is good to 3 steps, 4 below 0.5 A. 0 is "undefined" there, in practice less than a step. None
+/// when a meter is at its end (63 steps), outside its range, or all three are at 0.
+fn pmic_watts(r1a: u8, r1b: u8, meters: [u8; 3], volts: [Option<f64>; 3]) -> Option<f64> {
+    const STEP: f64 = 0.125;
+    if r1b & 0x40 != 0 && r1a & 2 != 0 {
+        return (1..255).contains(&meters[0]).then(|| meters[0] as f64 * STEP);
+    }
+    if meters.iter().any(|m| *m >= 0x3F) || meters == [0; 3] {
+        return None;
+    }
+    let mut sum = 0.0;
+    for (m, v) in meters.iter().zip(volts) {
+        sum += *m as f64 * STEP * if r1b & 0x40 != 0 || *m == 0 { 1.0 } else { v? };
+    }
+    Some(sum)
 }
 
 impl Smbus {
@@ -216,7 +239,10 @@ impl Smbus {
         };
         let (vdd, vddq, vpp) = (read(0, 0.8, 2.6), read(2, 0.8, 2.6), read(3, 1.5, 3.0));
         let _ = self.pmic_adc_control(a, orig);
-        Some(PmicVolts { maker: jedec_maker(bank, code), vdd, vddq, vpp })
+        let reg = |r: u8| self.read_byte(a, r).ok();
+        let meters = || Some((reg(0x1A)?, reg(0x1B)?, [reg(0x0C)?, reg(0x0E)?, reg(0x0F)?]));
+        let watts = meters().and_then(|(r1a, r1b, m)| pmic_watts(r1a, r1b, m, [vdd, vddq, vpp]));
+        Some(PmicVolts { maker: jedec_maker(bank, code), vdd, vddq, vpp, watts })
     }
 }
 
@@ -1282,6 +1308,23 @@ mod tests {
         crate::ring0::clean_exit();
     }
     use super::*;
+
+    /// The registers of the four Kingston KF556C40-32 in the Colorful X870E bench (Richtek PMICs, R1A 00, R1B 05:
+    /// currents; 2027-01-01), with their 1.25 V and 1.8 V.
+    #[test]
+    fn pmic_power() {
+        let v = [Some(1.25), Some(1.25), Some(1.8)];
+        let w = |m| pmic_watts(0, 5, m, v).map(|x| (x * 100.0).round() / 100.0);
+        assert_eq!([w([8, 7, 1]), w([0x0C, 5, 1]), w([9, 6, 1]), w([4, 6, 1])], [Some(2.57), Some(2.88), Some(2.57), Some(1.79)]);
+        // the 7700X's two modules, whose PMIC doesn't measure
+        assert_eq!(w([0, 0, 0]), None);
+        // power chosen: single rails, then the sum in the first one
+        assert_eq!(pmic_watts(0, 0x45, [8, 7, 1], [None; 3]), Some(2.0));
+        assert_eq!(pmic_watts(2, 0x45, [80, 7, 1], [None; 3]), Some(10.0));
+        // nothing measured, at the end of the scale, out of range, a rail without its voltage
+        assert_eq!([w([0, 0, 0]), w([0x3F, 7, 1]), w([200, 7, 1])], [None; 3]);
+        assert_eq!((pmic_watts(0, 5, [8, 7, 1], [Some(1.25), None, Some(1.8)]), pmic_watts(0, 5, [8, 7, 0], [Some(1.25), Some(1.25), None])), (None, Some(2.34375)));
+    }
 
     #[test]
     fn jep106_makers() {

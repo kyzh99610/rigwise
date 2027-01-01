@@ -1998,6 +1998,44 @@ const CASES = {
     }
   },
 
+  /** the power of the parts that can be measured: each with its figure and how it is known, parts without one
+   *  by name, and what isn't in the sum; a log of the power only */
+  async power(out) {
+    const part = (kind, name, watts, how = "meter", asleep = false) => ({ kind, name, watts, how, asleep });
+    const base = { total: 131.4, max: 320.2, avg: 118.6, wh: 45.3, seconds: 1380, battery: null };
+    const cpu = part("cpu", "SAMPLE CPU", 83.2);
+    const nv = (name) => ({ ...structuredClone(FULL.sensors_latest.gpus[0]), index: 0, name });
+    const NOT = "没算进去，也不估算";
+    for (const [name, power, more, want, not] of [
+      ["desktop", { ...base, parts: [cpu, part("gpu", "SAMPLE RTX", 38), part("gpu", "SAMPLE ARC", 4.6, "chip"), part("memory", "SAMPLE MEMORY", 5.6, "volts_amps")] }, {},
+        ["131 W", "83 W", "38 W", "4.6 W", "5.6 W", "只有芯片", "电压 × 电流", "平均 119 W，最高 320 W，23 分 0 秒里用了 45 Wh", "硬盘、主板、风扇", NOT, "只记录功率"], ["内存、硬盘、主板", "暂时读不到", "没有给出功率", "正在用电池"]],
+      ["a part gives nothing now, a card never did", { ...base, total: null, parts: [cpu, part("memory", "SAMPLE MEMORY", null, "volts_amps")] }, { gpus: [nv("SAMPLE SILENT")] },
+        ["功率合计 —", "暂时读不到", "没有给出功率：SAMPLE SILENT"], [" 0 W", " 0.0 W", "— W"]],
+      ["a laptop on battery, its card asleep", { ...base, battery: 27.5, parts: [cpu, part("gpu", "SAMPLE RX", null, "meter", true)] }, {},
+        ["整台电脑一共 28 W", "休眠中", "内存、硬盘、主板"], ["暂时读不到"]],
+      ["only a graphics card", { ...base, parts: [part("gpu", "SAMPLE RTX", 38)] }, {}, ["没有给出功率：处理器"], []],
+      ["nothing to measure", { ...base, total: null, max: null, avg: null, parts: [] }, {}, [], ["功率合计", NOT]],
+      ["already recording", { ...base, parts: [cpu] }, { logging: "C:\\x\\SAMPLE.csv" }, ["功率合计"], ["只记录功率"]],
+    ]) {
+      const a = structuredClone(FINE);
+      a.sensors_latest = { ...structuredClone(FULL.sensors_latest), gpus: [], cards: [], logging: "", ...more, power };
+      a.sensors_log = "C:\\x\\SAMPLE.csv";
+      await open(a);
+      await go("monitor");
+      await js(`(async () => { document.querySelector('#main [data-act="mon-tab"][data-id="overview"]')?.click(); __fire("sensors", __answers.sensors_latest); await new Promise((r) => setTimeout(r, 80)); })()`);
+      const card = (await js(`document.querySelector("#main .pwr-card")?.innerText ?? ""`)).replace(/\s+/g, " ");
+      for (const x of want) if (!card.includes(x)) out.push(`${name}: “${x}” is missing: ${card}`);
+      for (const x of not) if (card.includes(x)) out.push(`${name}: “${x}” is shown: ${card}`);
+      if (/null|NaN|undefined/.test(card)) out.push(`${name}: a value without a number shows as such: ${card}`);
+      if (process.env.RIGWISE_SHOTS) fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `power-${name.replace(/\W+/g, "-")}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      if (name === "desktop") {
+        await js(`document.querySelector('#main [data-act="mon-log-power"]').click()`);
+        if (!(await js(`__until(() => __calls.includes("sensors_log"))`))) out.push("只记录功率 doesn't start a recording");
+        if (await js(`!!document.querySelector('#main [data-act="mon-log-power"]')`)) out.push("只记录功率 is still there while recording");
+      }
+    }
+  },
+
   /** a Windows update that is no longer offered when it is to be installed: replaced by a newer version,
    *  installed by Windows meanwhile, or simply gone. Nothing was tried, so nothing is called a failure */
   async replaced(out) {
