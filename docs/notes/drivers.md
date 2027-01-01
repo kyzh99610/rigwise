@@ -78,6 +78,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The catalog has WDC_SAM 4.55.25.661 (2020-07-06, 25 KB, Windows 10 2004 and later, x64) for WD, SanDisk and G-DRIVE (`live_catalog_ses`); it holds a real driver, not just a name (`live_peek`).
   Such a problem device is `harmless`: the driver page explains it, the overview neither lists nor counts it, the forum report leaves it out, and its driver is `optional`, listed but neither ticked nor counted.
   The reason: the owner of an i5-14400 PC took it for a fault on 2026-12-30.
+- The light controller of an Intel Arc B580, "NF I2C Slave Device" at code 28, is `harmless` too since 2027-01-01 (`system::card_lights`), and no driver is suggested for it (`driver_may_help` false; when it is alone, the page leaves out the line about searching for drivers).
+  Intel calls it the add-in card's RGB LED device and sends people to the card's maker ([000100353](https://www.intel.com/content/www/us/en/support/articles/000100353/graphics.html)); it names no driver and doesn't say whether the code may be ignored.
+  That the card works without one was seen on the COLORFUL X870E bench (ASRock B580, 2027-01-01) with the graphics drivers 32.0.101.6252 and 9261; neither Windows Update nor the catalog had a driver for the controller there.
+  Only the hardware ID read there counts, `{5CDD8C40-2EC8-4363-9629-C43D92197B68}\ADR_0X0036` (on the card's "Intel(R) NF I2C Host Controller"): another maker may have something else on that bus.
   Not yet installed on a real drive, and whether WD's 2020 driver runs beside Windows' memory integrity isn't known: an older one, wdcsam64_prewin8.sys, [turns that off](https://learn.microsoft.com/en-us/answers/questions/2290607/core-isolation-turned-off-due-to-wdcsam64-prewin8).
 - Install: Microsoft download URL only, SHA-1 from the file name, cabinet signed by Microsoft Windows Hardware Compatibility Publisher, Defender, an INF in the package must list the hardware ID with the catalog's version, restore point, `pnputil /add-driver … /install`, then the device must report the new version;
   otherwise the packages just added are deleted again.

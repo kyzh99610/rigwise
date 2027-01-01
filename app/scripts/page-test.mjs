@@ -1034,6 +1034,17 @@ const CASES = {
       for (const d of list) if (!drivers.includes(d.name)) out.push(`the driver page doesn't list ${d.name}`);
       if (!drivers.includes(list.length === 1 ? "没装驱动的设备\n" : "有问题的设备\n") || (list.length === 1 && drivers.includes("有问题的设备"))) out.push(`${list.length} devices: the wrong heading on the driver page`);
     }
+    // a card's light controller: no driver would help, so nothing to search for either, unless something else is there
+    const lights = { ...extra, name: "SAMPLE LIGHTS", driver_may_help: false };
+    for (const [list, search] of [[[lights], false], [[lights, fault], true], [[lights, extra], true]]) {
+      const a = structuredClone(FINE);
+      a.get_system_info.problem_devices = a.scan_drivers.problem_devices = list;
+      await open(a);
+      const home = await text("home"), drivers = await text("drivers");
+      if (home.includes("SAMPLE LIGHTS") || home.includes("一切正常") !== !list.includes(fault)) out.push(`the card's lights beside ${list.length - 1} other: the overview is wrong`);
+      if (!drivers.includes("SAMPLE LIGHTS") || !drivers.includes("SAMPLE MEANING")) out.push("the driver page doesn't explain the card's lights");
+      if (await js(`!!document.querySelector('#main [data-act="rescan-devices"]')`) !== search) out.push(`the card's lights beside ${list.length - 1} other: the search for drivers is ${search ? "missing" : "offered"}`);
+    }
     if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "en", "de"]) {
       const a = structuredClone(FINE), words = lang === "zh-CN" ? {} : JSON.parse(fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8"));
       a.get_system_info.problem_devices = a.scan_drivers.problem_devices = [{ ...extra, name: "WD SES Device USB Device", hardware_id: "USBSTOR\\OtherWD______SES_Device______2003", meaning: ((k) => words[k] ?? k)("这是移动硬盘自带的控制接口，只有厂商自己的软件（设密码、调指示灯）用得上。没装驱动不影响存取文件，可以不管") }];
@@ -1043,6 +1054,13 @@ const CASES = {
       await cdp("Emulation.setDeviceMetricsOverride", { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
       await js(`document.querySelector('#main [data-act="rescan-devices"]').scrollIntoView({ block: "center" })`);
       fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `harmless-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      // the card's light controller alone: no line about searching for drivers between the heading and the table
+      a.get_system_info.problem_devices = a.scan_drivers.problem_devices = [{ ...lights, name: "NF I2C Slave Device", hardware_id: "{5CDD8C40-2EC8-4363-9629-C43D92197B68}\\ADR_0X0036", meaning: ((k) => words[k] ?? k)("这是显卡上的灯光控制器（RGB 灯），是显卡厂商加的，只有调灯光时用得上。没装驱动不影响画面和游戏，可以不管") }];
+      a.scan_catalog_drivers.drivers = [];
+      await open(a, { lang });
+      await go("drivers");
+      await js(`[...document.querySelectorAll("#main td")].find((x) => x.textContent === "NF I2C Slave Device").scrollIntoView({ block: "center" })`);
+      fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `lights-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
       await cdp("Emulation.clearDeviceMetricsOverride");
     }
   },

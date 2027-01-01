@@ -5668,8 +5668,8 @@ function pageDrivers() {
   if (wuCount())
     h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: wuCount() }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
-    h += `<h2>${esc(d.problem_devices.every((p) => p.harmless) ? t("没装驱动的设备") : t("有问题的设备"))}</h2><div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
-      <button class="btn sm" data-act="rescan-devices" ${busy ? "disabled" : ""}>${esc(t("重新检测硬件"))}</button></div>
+    h += `<h2>${esc(d.problem_devices.every((p) => p.harmless) ? t("没装驱动的设备") : t("有问题的设备"))}</h2>${d.problem_devices.every((p) => p.harmless && !p.driver_may_help) ? "" : `<div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
+      <button class="btn sm" data-act="rescan-devices" ${busy ? "disabled" : ""}>${esc(t("重新检测硬件"))}</button></div>`}
       <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${d.problem_devices
       .map(problemRow)
       .join("")}</table></div>`;

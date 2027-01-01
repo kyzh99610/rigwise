@@ -140,9 +140,9 @@ pub struct ProblemDevice {
     pub meaning: String,
     pub hardware_id: String,
     /// A driver could fix it (false for a USB device that never answered: a cable / port problem, and
-    /// for what a graphics card that was taken out left, `oldgpu::left_behind`).
+    /// for what a graphics card that was taken out left, `oldgpu::left_behind`, and a card's lights).
     pub driver_may_help: bool,
-    /// Nothing the user needs is missing (`drive_extra` without a driver): the driver page explains it,
+    /// Nothing the user needs is missing (`drive_extra`, `card_lights` without a driver): the driver page explains it,
     /// the overview doesn't list or count it.
     pub harmless: bool,
     /// For a USB device: which hub port it is plugged into and what else is on that hub, ready to
@@ -576,21 +576,32 @@ pub(crate) fn drive_extra(hardware_id: &str) -> bool {
     [r"usbstor\other", r"scsi\enclosure"].iter().filter_map(|p| id.strip_prefix(p)).any(|x| x.contains("ses_device") || x.contains("my_book_device"))
 }
 
+/// The light controller a card maker puts on an Intel Arc B580, "NF I2C Slave Device" on the card's own I2C
+/// bus ("Intel(R) NF I2C Host Controller"). Intel's article 000100353 calls it the add-in card's RGB LED
+/// device and sends people to the card's maker. An ASRock card works without a driver for it (Ryzen 9 9950X,
+/// COLORFUL X870E, 2027-01-01). Only the address read there: what else may be on that bus isn't known.
+fn card_lights(hardware_id: &str) -> bool {
+    hardware_id.eq_ignore_ascii_case(r"{5CDD8C40-2EC8-4363-9629-C43D92197B68}\ADR_0X0036")
+}
+
 fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) -> ProblemDevice {
     let usb = usb_link_failure(&hardware_id);
-    let harmless = code == 28 && drive_extra(&hardware_id);
+    let lights = code == 28 && card_lights(&hardware_id);
+    let harmless = lights || code == 28 && drive_extra(&hardware_id);
     ProblemDevice {
         name: if name.is_empty() { tr!("未知设备") } else { name },
         code,
         meaning: if usb {
             tr!("USB 设备没有正常应答，装驱动解决不了：拔下重插，换个 USB 口或数据线（机箱前面板的口改插主板后面的），还不行就是设备或线坏了")
+        } else if lights {
+            tr!("这是显卡上的灯光控制器（RGB 灯），是显卡厂商加的，只有调灯光时用得上。没装驱动不影响画面和游戏，可以不管")
         } else if harmless {
             tr!("这是移动硬盘自带的控制接口，只有厂商自己的软件（设密码、调指示灯）用得上。没装驱动不影响存取文件，可以不管")
         } else {
             problem_meaning(code)
         },
         hardware_id,
-        driver_may_help: !usb,
+        driver_may_help: !usb && !lights,
         harmless,
         usb_place: usb_place(instance)
             .map(|mut p| {
@@ -1622,6 +1633,19 @@ mod tests {
         assert!(!problem_device("x".into(), 10, id.into(), "X").harmless);
         for x in [r"USBSTOR\DiskWD______My_Passport_2626__2003", r"SCSI\DiskNVMe____SES_Device______1", r"PCI\VEN_1022&DEV_15E2", ""] {
             assert!(!problem_device("x".into(), 28, x.into(), "X").harmless, "{x}");
+        }
+    }
+
+    #[test]
+    fn a_cards_light_controller_is_no_fault() {
+        // as on the COLORFUL X870E with an ASRock Arc B580 (2027-01-01)
+        let id = r"{5CDD8C40-2EC8-4363-9629-C43D92197B68}\ADR_0X0036";
+        let p = problem_device("NF I2C Slave Device".into(), 28, id.into(), "X");
+        assert!(p.harmless && !p.driver_may_help && p.meaning.contains("灯光控制器"), "{p:?}");
+        // another problem, another address on that bus, another bus
+        for (code, x) in [(10, id), (28, r"{5CDD8C40-2EC8-4363-9629-C43D92197B68}\ADR_0X0050"), (28, r"ACPI\ADR_0X0036"), (28, "")] {
+            let p = problem_device("x".into(), code, x.into(), "X");
+            assert!(!p.harmless && p.driver_may_help && p.meaning == problem_meaning(code), "{x} {p:?}");
         }
     }
 
