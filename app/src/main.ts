@@ -5502,7 +5502,7 @@ function biosHtml(): string {
   // what the maker's list said besides "newer" and "newest": the versions can't be compared, a test
   // version runs; a list that couldn't be read gets a warning of its own below
   const noted = st?.note && !st.lookup_failed ? `<br>${esc(st.note)}` : "";
-  // the page that opens on this very model: known from the maker's list, or by its address alone (ASRock)
+  // the page that opens on this very model: known from the maker's list, or by its address alone (ASRock, MSI)
   const own = st?.exact && st.url ? st.url : f.site_exact ? f.site_url : "";
   if (wuFw.length)
     h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新现在提供这台电脑的 BIOS 更新：{title}。在上面“Windows 更新提供的驱动”里勾选安装；装完要重启，刷写时别断电、别关机。", { title: wuFw.map((x) => x.title).join(" / ") }))}</div>`;

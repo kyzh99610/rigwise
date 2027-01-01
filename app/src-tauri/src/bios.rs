@@ -21,8 +21,8 @@
 //! it doesn't know), Colorful through the JSON its download page loads (`colorful_lookup`). MSI and
 //! Gigabyte answer programs with "Access Denied" (bot protection, checked 2026-12-17), ASRock with a
 //! script that checks for a browser (2026-12-24), and RigWise doesn't get around that: there the card
-//! shows the age, the comparison by date and opens the maker's site, for ASRock the board's own BIOS
-//! page (`asrock_page`).
+//! shows the age, the comparison by date and opens the maker's site, for ASRock and MSI the board's
+//! own BIOS page (`asrock_page`, `drivers::msi_page`).
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -197,8 +197,10 @@ fn page(board_maker: &str, system_maker: &str, product: &str, system_model: &str
             return Some(Page { label, url, search: String::new(), exact });
         }
     }
+    // MSI's page of a board opens on its BIOS list
+    let exact = drivers::msi_page(product).is_some_and(|own| own == url);
     // the ASUS model page opens on its driver tab; the BIOS tab is next to it
-    Some(Page { label, url: url.replace("/helpdesk_download/", "/helpdesk_bios/"), search, exact: false })
+    Some(Page { label, url: url.replace("/helpdesk_download/", "/helpdesk_bios/"), search, exact })
 }
 
 /// ASRock's page with a board's BIOS files, by the name the firmware reports, and whether it is that
@@ -820,7 +822,7 @@ pub struct Firmware {
     /// the maker's support site
     pub site_label: String,
     pub site_url: String,
-    /// `site_url` is this board's own BIOS page (`asrock_page`)
+    /// `site_url` is this board's own BIOS page (`asrock_page`, `drivers::msi_page`)
     pub site_exact: bool,
     /// what to type into that site's search box: the board, or the PC model for brand PCs
     pub model: String,
@@ -1997,11 +1999,20 @@ mod tests {
         assert!(p.url == "https://www.asus.com/supportonly/ROG%20STRIX%20Z690-A%20GAMING%20WIFI%20D4/helpdesk_bios/" && !p.exact && p.search.is_empty(), "{}", p.url);
         let p = page("COLORFUL", "COLORFUL", "iGame X870E ULTRA-S", "", true).unwrap();
         assert!(!p.exact && p.search == "iGame X870E ULTRA-S");
+        // MSI by the board's own address too, a laptop's code by the general page
+        let msi = "Micro-Star International Co., Ltd.";
+        let p = page(msi, msi, "B850MPOWER (MS-7E83)", "MS-7E83", true).unwrap();
+        assert_eq!((p.url.as_str(), p.exact, p.search.as_str()), ("https://www.msi.com/Motherboard/B850MPOWER/support", true, ""));
+        let p = page(msi, msi, "MS-15M4", "Katana", false).unwrap();
+        assert_eq!((p.url.as_str(), p.exact, p.search.as_str()), ("https://www.msi.com/support/download", false, "MS-15M4"));
         assert!(page("Unknown", "Unknown", "X", "Y", true).is_none());
         // and the card's offline half opens on the same page
         let b = Board { maker: "ASRock".into(), product: "X670E Taichi Carrara".into(), ..Default::default() };
         let f = firmware(&amd(0x1A, 0x44, false), &b, &[]);
         assert!(f.site_exact && f.site_url.ends_with("/X670E%20Taichi%20Carrara/bios.html") && f.model == "X670E Taichi Carrara");
+        let b = Board { maker: msi.into(), product: "B850MPOWER (MS-7E83)".into(), ..Default::default() };
+        let f = firmware(&amd(0x19, 0x75, false), &b, &[]);
+        assert!(f.site_exact && f.site_url.ends_with("/Motherboard/B850MPOWER/support") && f.model == "B850MPOWER (MS-7E83)");
     }
 }
 

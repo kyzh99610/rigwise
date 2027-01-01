@@ -25,7 +25,7 @@ Never parse a maker's HTML pages, never get around bot protection (MSI's and GIG
   Never force a driver Windows ranks lower (INSTALLFLAG_FORCE / DIIRFLAG_FORCE_INF).
   Never offered: storage controllers (a wrong driver can stop Windows from booting), firmware, NVIDIA graphics, hubs, host controllers and bridges on Windows' own drivers.
   Installing: Microsoft's download URL only, the SHA-1 from the file name, the cabinet signed by Microsoft, Defender, a restore point, then the device must report the new version.
-- **BIOS (notify only: RigWise never flashes a BIOS):** the newest version comes only from Windows Update, the Update Catalog and the JSON lists of ASUS and Colorful; for every other board RigWise links the maker's page, for ASRock the board's own BIOS page (`asrock_page`).
+- **BIOS (notify only: RigWise never flashes a BIOS):** the newest version comes only from Windows Update, the Update Catalog and the JSON lists of ASUS and Colorful; for every other board RigWise links the maker's page, for ASRock and MSI the board's own BIOS page (`asrock_page`, `drivers::msi_page`).
   A BIOS that Windows Update offers is never ticked by default.
   An AGESA version is read or taken from the maker's own notes, never guessed.
 - **NVIDIA GPU (high priority):** compare the installed version (Windows version 32.0.15.6094 → 560.94; take the last 5 digits) with NVIDIA's official latest driver, then download from nvidia.com only.
