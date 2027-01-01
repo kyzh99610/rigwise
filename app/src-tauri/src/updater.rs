@@ -21,15 +21,20 @@
 //! saved, or it would stop at its language question. A copy running with normal rights starts it
 //! through UAC (`elevation::run_as_admin`): the per-machine installer needs administrator rights,
 //! and CreateProcess refuses it with error 740 (seen with 0.7.6 → 0.7.7 on 2026-12-17).
+//!
+//! An antivirus that blocks the installer (Microsoft Defender did with 0.11.6, COLORFUL X870E and
+//! 13900KS, 2027-01-01) is named in the window: while the download is checked, in the first seconds
+//! after the installer started (`watch`), or at the next start (`explain`). That version is then not
+//! downloaded by itself again (`Blocked`), only when the user clicks 检查更新.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::settings;
@@ -55,13 +60,18 @@ const RETRY_AFTER: [u64; 3] = crate::drivers::RETRY_AFTER;
 const MAX_INSTALLER: u64 = 300 << 20;
 const UPDATE_DIR: &str = "rigwise-update";
 const PENDING_FILE: &str = "update-pending.json";
+const BLOCKED_FILE: &str = "update-blocked.json";
+/// How long RigWise stays after it started the installer, to see whether an antivirus lets it run:
+/// Defender recognised the one of 0.11.6 about 2 s after its start. The installer waits 10 s for
+/// RigWise to quit (hooks.nsh) before it says that RigWise is busy, so most of that has to be left.
+const WATCH: Duration = Duration::from_secs(4);
 
 /// What the window shows. `phase` is a stable id; `message` is already translated.
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct Status {
     /// The running version.
     pub current: String,
-    /// "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed"
+    /// "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "blocked" | "failed"
     pub phase: String,
     /// The newest published version (when known).
     pub version: String,
@@ -82,6 +92,15 @@ pub struct Status {
     pub cannot_install: String,
     /// A check runs now; with a version already downloaded `phase` stays "ready" meanwhile.
     pub checking: bool,
+    /// With "blocked": the antivirus that held `version` back.
+    pub blocked_by: String,
+    /// The version the user's last 重启并更新 couldn't put on, and the antivirus that stopped it
+    /// ("" = it ended for another reason).
+    pub tried: String,
+    #[serde(skip)]
+    tried_by: String,
+    /// What to say about `tried`, ready to show; "" = nothing.
+    pub notice: String,
 }
 
 struct Ready {
@@ -91,6 +110,41 @@ struct Ready {
     sha256: String,
     notes: String,
     unscanned: String,
+    /// When it had passed its checks (Unix ms).
+    at: i64,
+}
+
+/// A release an antivirus held back on this PC (`update-blocked.json`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Blocked {
+    version: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    by: String,
+}
+
+impl Blocked {
+    /// The file's text, as long as it is about a version newer than the running one.
+    fn read(text: &str, current: &str) -> Option<Blocked> {
+        serde_json::from_str::<Blocked>(text).ok().filter(|b| newer(&b.version, current))
+    }
+
+    fn is(&self, version: &str, sha256: &str) -> bool {
+        self.version == version && (self.sha256.is_empty() || sha256.is_empty() || self.sha256.eq_ignore_ascii_case(sha256))
+    }
+}
+
+fn blocked() -> Option<Blocked> {
+    Blocked::read(&fs::read_to_string(util::data_dir().join(BLOCKED_FILE)).ok()?, env!("CARGO_PKG_VERSION"))
+}
+
+/// The user's last 重启并更新 that didn't go in (`after_start`), for `explain`.
+struct Tried {
+    to: String,
+    sha256: String,
+    /// The click, Unix ms; 0 = not known (a marker of 0.11.6 or older).
+    at: i64,
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -100,6 +154,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// finds it again (its download or its checks failed, and the window went back to the one that is
 /// here) installs the downloaded version, instead of fetching the same failing file on every click.
 static DEFERRED_TO: Mutex<Option<String>> = Mutex::new(None);
+static TRIED: Mutex<Option<Tried>> = Mutex::new(None);
 
 fn initial() -> Status {
     Status {
@@ -128,14 +183,26 @@ fn ready_message(version: &str, unscanned: &str) -> String {
     }
 }
 
+/// What to say about a version an antivirus held back.
+fn blocked_message(version: &str, by: &str) -> String {
+    let by = if by.is_empty() { tr!("杀毒软件") } else { by.to_string() };
+    tr!("{by} 把新版本 {version} 的安装包当成有威胁的文件拦下了，所以没有装上，现在的 {current} 可以照常用。这也可能是误报。机灵不会再自动下载这一版，会等更新的版本；想再试，过几天点“检查更新”。不要为它关掉防护或加排除项。", by, version, current = env!("CARGO_PKG_VERSION"))
+}
+
 fn localized(mut s: Status) -> Status {
     let version = s.version.clone();
     match s.phase.as_str() {
         "up_to_date" => s.message = tr!("已经是最新版本"),
         "ready" => s.message = ready_message(&version, &s.unscanned),
         "manual" => s.message = tr!("新版本 {version} 已发布，但它没有机灵的更新签名，不能自动安装。请到发布页手动下载。", version),
+        "blocked" => s.message = blocked_message(&version, &s.blocked_by),
         _ => {}
     }
+    s.notice = match (s.tried.as_str(), s.tried_by.as_str()) {
+        ("", _) => String::new(),
+        (to, "") => tr!("上次的更新（到 {to}）没有装成，现在仍是 {current}", to, current = env!("CARGO_PKG_VERSION")),
+        (to, by) => blocked_message(to, by),
+    };
     s.cannot_install = install_supported().err().unwrap_or_default();
     s
 }
@@ -150,6 +217,10 @@ fn set(app: Option<&AppHandle>, f: impl FnOnce(&mut Status)) {
     if let Some(app) = app {
         let _ = app.emit("update", &localized(s));
     }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 fn now() -> String {
@@ -241,9 +312,9 @@ fn running_exe_signature() -> Option<verify::SigInfo> {
 /// Every check on a downloaded installer. Returns the lines for the log, and why no antivirus looked
 /// at it ("" = one did, or the scan is off): RigWise's own signature on the file still holds then, so
 /// it is kept and the user decides (`install`).
-fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) -> Result<(Vec<String>, String), String> {
+fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) -> Result<(Vec<String>, String), Refused> {
     let mut lines = Vec::new();
-    let data = fs::read(path).map_err(|e| tr!("读取安装包失败：{e}", e))?;
+    let data = fs::read(path).map_err(|e| if held_back(&e) { Refused::Blocked(None, e.to_string()) } else { Refused::Bad(tr!("读取安装包失败：{e}", e)) })?;
     verify_bytes(&data, sig, &name_of(path), version, sha256, PUBLIC_KEY)?;
     lines.push(tr!("✔ 机灵的更新签名正确"));
     if !sha256.is_empty() {
@@ -259,7 +330,7 @@ fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) 
     if scan && settings::load().defender_scan {
         match crate::trust::scan(path) {
             crate::trust::Scan::Fine(line) => lines.push(line),
-            crate::trust::Scan::Threat(d) => return Err(d),
+            crate::trust::Scan::Threat(d) => return Err(Refused::Blocked(Some(DEFENDER.into()), d)),
             crate::trust::Scan::NotScanned(why) => {
                 lines.push(format!("⚠ {why}"));
                 unscanned = why;
@@ -267,6 +338,92 @@ fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) 
         }
     }
     Ok((lines, unscanned))
+}
+
+/// Why a downloaded installer isn't used.
+enum Refused {
+    /// An antivirus holds it back: which one, when that is known, and the reason.
+    Blocked(Option<String>, String),
+    Bad(String),
+}
+
+impl From<String> for Refused {
+    fn from(e: String) -> Refused {
+        Refused::Bad(e)
+    }
+}
+
+const DEFENDER: &str = "Microsoft Defender";
+
+/// Windows' answer when an antivirus keeps a file from being opened: ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED.
+fn held_back(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(225 | 226))
+}
+
+/// Opens the file and reads a byte of it, as an antivirus blocks either.
+fn probe(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path)?.read(&mut [0]).map(|_| ())
+}
+
+/// Windows' reason when an antivirus keeps the file from being opened right now.
+fn locked_away(path: &Path) -> Option<String> {
+    probe(path).err().filter(held_back).map(|e| e.to_string())
+}
+
+/// The antivirus that guards this PC, "" when Windows doesn't say.
+fn guard_name() -> String {
+    match crate::defender::other_guard() {
+        // one without a name of its own: its stand-in only fits inside other sentences
+        Ok(Some(name)) if name == tr!("另一个杀毒软件") => String::new(),
+        Ok(Some(name)) => name,
+        Ok(None) => DEFENDER.into(),
+        Err(_) => String::new(),
+    }
+}
+
+/// An antivirus held this version back: remember it, so that it isn't downloaded by itself again, and
+/// say so. An older version that is ready stays ready.
+fn block(app: Option<&AppHandle>, version: &str, sha256: &str, by: Option<String>, why: &str) -> Blocked {
+    let b = Blocked { version: version.into(), sha256: sha256.into(), by: by.unwrap_or_else(guard_name) };
+    log(&format!("RigWise {version}: blocked by the antivirus ({}): {why}", if b.by.is_empty() { "?" } else { &b.by }));
+    if let Err(e) = serde_json::to_string(&b).map_err(|e| e.to_string()).and_then(|t| util::write_atomic(&util::data_dir().join(BLOCKED_FILE), t).map_err(|e| e.to_string())) {
+        log(&format!("update: couldn't save which version was blocked: {e}"));
+    }
+    {
+        let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+        if ready.as_ref().is_some_and(|r| r.version == version) {
+            *ready = None;
+        }
+    }
+    remove_downloads(&ready_file().iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    show_blocked(app, &b);
+    b
+}
+
+/// The user's 重启并更新 to `version` didn't work: `by` an antivirus, or for another reason.
+fn show_tried(app: &AppHandle, version: &str, by: Option<&Blocked>) {
+    set(Some(app), |s| {
+        s.tried = version.into();
+        s.tried_by = match by {
+            Some(b) if b.by.is_empty() => tr!("杀毒软件"),
+            Some(b) => b.by.clone(),
+            None => String::new(),
+        };
+    });
+}
+
+fn show_blocked(app: Option<&AppHandle>, b: &Blocked) {
+    if back_to_ready(app) {
+        return;
+    }
+    set(app, |s| {
+        s.phase = "blocked".into();
+        s.version = b.version.clone();
+        s.blocked_by = b.by.clone();
+        s.message = blocked_message(&b.version, &b.by);
+        s.notes.clear();
+        s.checked = now();
+    });
 }
 
 // ------------------------------------------------------------------ GitHub
@@ -422,8 +579,9 @@ fn patiently<T>(app: Option<&AppHandle>, pauses: &[u64], step: impl Fn() -> Resu
 }
 
 /// Look for a newer release; download and check it if there is one. Nothing is installed here.
+/// `by_user`: the user asked for it, so a version an antivirus held back is tried once more.
 /// True when the connection ended it, so the next one shouldn't wait six hours.
-pub fn check(app: Option<&AppHandle>) -> bool {
+pub fn check(app: Option<&AppHandle>, by_user: bool) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return false; // a check is already running
     }
@@ -444,7 +602,7 @@ pub fn check(app: Option<&AppHandle>) -> bool {
         s.message = tr!("正在检查新版本…");
     });
     let net = crate::drivers::network_errors();
-    let result = check_inner(app);
+    let result = check_inner(app, by_user);
     let offline = result.is_err() && crate::drivers::network_errors() != net;
     if let Err(e) = &result {
         log(&tr!("检查机灵新版本失败：{e}", e));
@@ -493,7 +651,7 @@ fn ready_file() -> Option<String> {
         .map(|r| name_of(&r.path))
 }
 
-fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
+fn check_inner(app: Option<&AppHandle>, by_user: bool) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
     let rel = match patiently(app, &RETRY_AFTER, latest_release)? {
         r if newer(&r.version, current) => r,
@@ -538,6 +696,11 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         });
         return Ok(());
     };
+    // every download of a version that an antivirus blocks is one more alarm on the user's screen
+    if !by_user && let Some(b) = blocked().filter(|b| b.is(&version, &installer.sha256)) {
+        show_blocked(app, &b);
+        return Ok(());
+    }
     // the elevated app runs the installer: only from the admin-only downloads folder
     if util::private_dir().is_none() {
         return Err(tr!("新版本 {version} 已发布，但机灵的下载文件夹权限没设置好，为了安全不自动安装。请点下面的“官方发布页”手动下载。", version));
@@ -566,6 +729,10 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         let part = dir.join(format!("{name}.part"));
         let r = download(app, installer, &part, &version).and_then(|_| fs::rename(&part, &path).map_err(|e| tr!("无法写入文件：{e}", e)));
         if let Err(e) = r {
+            if let Some(why) = locked_away(&part) {
+                block(app, &version, &installer.sha256, None, &why);
+                return Ok(());
+            }
             let _ = fs::remove_file(&part);
             return Err(e);
         }
@@ -592,13 +759,25 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
             unscanned
         }
         Err(e) => {
+            let e = match (e, locked_away(&path)) {
+                (Refused::Blocked(by, why), _) => {
+                    block(app, &version, &installer.sha256, by, &why);
+                    return Ok(());
+                }
+                (Refused::Bad(_), Some(why)) => {
+                    block(app, &version, &installer.sha256, None, &why);
+                    return Ok(());
+                }
+                (Refused::Bad(e), None) => e,
+            };
             let _ = fs::remove_file(&path);
             log(&tr!("机灵 {version} 的安装包没通过检查，已删除：{e}", version, e));
             return Err(tr!("新版本 {version} 的安装包没通过安全检查，已删除：{e}", version, e));
         }
     };
     *READY.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone(), notes: rel.notes.clone(), unscanned: unscanned.clone() });
+        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone(), notes: rel.notes.clone(), unscanned: unscanned.clone(), at: now_ms() });
+    let _ = fs::remove_file(util::data_dir().join(BLOCKED_FILE));
     remove_downloads(&[&name]);
     set(app, |s| {
         s.phase = "ready".into();
@@ -613,9 +792,13 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
 /// Background checks while the setting is on: the first a minute after start, then every 6 hours.
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
+        let tried = TRIED.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(t) = tried {
+            explain(&app, t);
+        }
         std::thread::sleep(FIRST_CHECK_AFTER);
         loop {
-            let offline = settings::load().auto_update && status().cannot_install.is_empty() && check(Some(&app));
+            let offline = settings::load().auto_update && status().cannot_install.is_empty() && check(Some(&app), false);
             std::thread::sleep(if offline { CHECK_AGAIN } else { CHECK_EVERY });
         }
     });
@@ -688,14 +871,16 @@ pub fn install(app: &AppHandle, unscanned_ok: bool) -> Result<Option<String>, St
     let ready_version = READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.version.clone());
     if let Some(have) = ready_version {
         match newer_than(&have, Duration::from_secs(8)) {
-            Ok(Some(version)) if DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(version.as_str()) => {
+            Ok(Some(version))
+                if DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(version.as_str()) || blocked().is_some_and(|b| b.version == version) =>
+            {
                 log(&tr!("更新的机灵 {version} 刚才没下载成功或没通过检查，这次安装已下载的 {have}", version, have));
             }
             Ok(Some(version)) => {
                 *DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()) = Some(version.clone());
                 log(&tr!("点“重启并更新”时发现更新的机灵 {version}（已下载的是 {have}），先下载它", version = version.clone(), have));
                 let a = app.clone();
-                std::thread::spawn(move || check(Some(&a)));
+                std::thread::spawn(move || check(Some(&a), true));
                 return Ok(Some(tr!("GitHub 上已经有更新的机灵 {version}，正在下载它，下载好并通过检查后再点“重启并更新”", version)));
             }
             Ok(None) => {}
@@ -714,44 +899,76 @@ pub fn install(app: &AppHandle, unscanned_ok: bool) -> Result<Option<String>, St
     // the file failed its checks (damaged or replaced since the download): dropped and downloaded
     // again, never offered once more (0.8.18 review: it went back to "ready" as long as it existed)
     let mut bad_file = false;
+    let mut gone = false;
+    let marker = util::data_dir().join(PENDING_FILE);
+    let clicked = now_ms();
     let result = (|| {
-        let mut f = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(&r.path)
-            .map_err(|e| tr!("打不开下载好的安装包：{e}", e))?;
+        let mut f = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&r.path).map_err(|e| {
+            gone = e.kind() == std::io::ErrorKind::NotFound;
+            tr!("打不开下载好的安装包：{e}", e)
+        })?;
         let mut data = Vec::new();
         f.read_to_end(&mut data).map_err(|e| tr!("读取安装包失败：{e}", e))?;
         if let Err(e) = verify_bytes(&data, &r.sig, &name_of(&r.path), &r.version, &r.sha256, PUBLIC_KEY).and_then(|_| check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())) {
             bad_file = true;
             return Err(e);
         }
-        let marker = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version });
-        let _ = util::write_atomic(&util::data_dir().join(PENDING_FILE), marker.to_string());
+        let text = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version, "sha256": r.sha256, "at": clicked });
+        let _ = util::write_atomic(&marker, text.to_string());
         log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
         crate::i18n::keep_installer_language();
-        if util::is_admin() {
-            std::process::Command::new(&r.path)
-                .args(INSTALLER_ARGS)
-                .env_remove("WEBVIEW2_USER_DATA_FOLDER")
-                .spawn()
-                .map_err(|e| tr!("启动安装程序失败：{e}", e))?;
+        // from here on the installer's "please quit" waits for `watch`
+        WATCHING.store(true, Ordering::SeqCst);
+        let started = if util::is_admin() {
+            let child = std::process::Command::new(&r.path).args(INSTALLER_ARGS).env_remove("WEBVIEW2_USER_DATA_FOLDER").spawn();
+            Started::Child(child.map_err(|e| tr!("启动安装程序失败：{e}", e))?)
         } else {
             // The per-machine installer (0.6.5 on) needs administrator rights, and CreateProcess
             // refuses it from a normal-rights copy (error 740: after "否" at start, with
             // ask_admin_on_start off, or on a standard account), so ask Windows the UAC way.
             match crate::elevation::run_as_admin(r.path.as_os_str(), &INSTALLER_ARGS.join(" "), None) {
-                Ok(child) => child.into_iter().for_each(crate::elevation::close),
+                Ok(child) => Started::Elevated(child),
                 Err(crate::elevation::RelaunchError::Cancelled) => {
                     return Err(tr!("安装更新需要管理员权限，Windows 询问时没有点“是”，这次没有安装"));
                 }
                 Err(crate::elevation::RelaunchError::Other(e)) => return Err(tr!("启动安装程序失败：{e}", e)),
             }
-        }
+        };
         drop(f); // the running installer has its file mapped now
-        Ok(())
+        Ok(started)
     })();
-    if let Err(e) = result {
+    let _watching = Watching;
+    let name = name_of(&r.path);
+    let held = match result {
+        Ok(mut started) => match watch(&r.path, WATCH, || started.ended()) {
+            Seen::Runs => Ok(()),
+            Seen::Blocked(why) => {
+                started.stop(); // it has changed nothing yet: it waits for this copy to quit
+                Err((String::new(), Some((None, why))))
+            }
+            Seen::Ended => {
+                let by = crate::defender::met(&name, clicked).unwrap_or(false).then(|| (Some(DEFENDER.to_string()), "the installer was ended".to_string()));
+                Err((tr!("安装程序刚启动就结束了，没有装上新版本。可以再点一次“重启并更新”"), by))
+            }
+        },
+        Err(e) => {
+            let by = match locked_away(&r.path) {
+                Some(why) => Some((None, why)),
+                // in quarantine since it was checked
+                None if gone && crate::defender::met(&name, r.at).unwrap_or(false) => Some((Some(DEFENDER.to_string()), e.clone())),
+                None => None,
+            };
+            Err((e, by))
+        }
+    };
+    if let Err((_, Some((by, why)))) = &held {
+        let _ = fs::remove_file(&marker);
+        let b = block(Some(app), &r.version, &r.sha256, by.clone(), why);
+        show_tried(app, &r.version, Some(&b));
+        return Err(blocked_message(&r.version, &b.by));
+    }
+    if let Err((e, _)) = held {
+        let _ = fs::remove_file(&marker);
         log(&tr!("没能安装机灵 {version}：{e}", version = r.version, e));
         if r.path.is_file() && !bad_file {
             *READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
@@ -764,7 +981,7 @@ pub fn install(app: &AppHandle, unscanned_ok: bool) -> Result<Option<String>, St
                 s.percent = 0.0;
             });
             let a = app.clone();
-            std::thread::spawn(move || check(Some(&a)));
+            std::thread::spawn(move || check(Some(&a), true));
             return Err(tr!("下载好的安装包没通过检查（{e}），已经删掉，正在重新下载，好了会再提示你", e));
         }
         // the file is gone (the junk cleaner's 机灵下载残留, for one): download it again
@@ -773,7 +990,7 @@ pub fn install(app: &AppHandle, unscanned_ok: bool) -> Result<Option<String>, St
             s.percent = 0.0;
         });
         let a = app.clone();
-        std::thread::spawn(move || check(Some(&a)));
+        std::thread::spawn(move || check(Some(&a), true));
         return Err(tr!("下载好的新版本安装包已经不在了（可能被清理掉了），正在重新下载，好了会再提示你"));
     }
     EXITING.store(true, Ordering::SeqCst);
@@ -787,27 +1004,122 @@ pub fn install(app: &AppHandle, unscanned_ok: bool) -> Result<Option<String>, St
 
 /// Set once this copy started its own update's installer and is about to quit: the installer's
 /// "please quit" signal then isn't held back by the busy flag `update_install` keeps.
-pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static EXITING: AtomicBool = AtomicBool::new(false);
+
+/// True while `install` looks whether an antivirus lets the installer run: its "please quit" signal
+/// waits for the answer (`elevation::listen_for_installer`).
+pub static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// Ends `WATCHING` however `install` returns.
+struct Watching;
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        WATCHING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The installer this copy started.
+enum Started {
+    Child(std::process::Child),
+    /// through UAC; Windows doesn't always give its handle
+    Elevated(Option<isize>),
+}
+
+impl Started {
+    fn ended(&mut self) -> bool {
+        match self {
+            Started::Child(c) => matches!(c.try_wait(), Ok(Some(_))),
+            Started::Elevated(h) => h.is_some_and(crate::elevation::ended),
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Started::Child(c) = self {
+            let _ = c.kill();
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Started::Elevated(Some(h)) = self {
+            crate::elevation::close(*h);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Runs,
+    /// Windows' reason
+    Blocked(String),
+    /// It ended by itself, before this copy made way for it, so it has installed nothing.
+    Ended,
+}
+
+/// Looks for `time` whether an antivirus blocks the installer that was just started. Its file can't be
+/// opened then, or is gone: nobody else removes it while it runs.
+fn watch(path: &Path, time: Duration, mut ended: impl FnMut() -> bool) -> Seen {
+    let until = Instant::now() + time;
+    let blocked = || probe(path).err().filter(|e| held_back(e) || e.kind() == std::io::ErrorKind::NotFound).map(|e| Seen::Blocked(e.to_string()));
+    loop {
+        if let Some(b) = blocked() {
+            return b;
+        }
+        if ended() {
+            // what ended it may still be busy with the file
+            std::thread::sleep(Duration::from_millis(500));
+            return blocked().unwrap_or(Seen::Ended);
+        }
+        if Instant::now() >= until {
+            return Seen::Runs;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// After a start that found the last update not installed: says why in the window.
+fn explain(app: &AppHandle, t: Tried) {
+    let end = format!("_{}_x64-setup.exe", t.to);
+    let defender = crate::defender::met(&end, t.at).unwrap_or_else(|e| {
+        log(&format!("update: Defender's history couldn't be read: {e}"));
+        false
+    });
+    let why = if defender {
+        Some("in Microsoft Defender's protection history".to_string())
+    } else {
+        let files = util::download_roots().into_iter().filter_map(|(base, rel)| fs::read_dir(base.join(rel).join(UPDATE_DIR)).ok()).flatten().flatten();
+        files.map(|f| f.path()).filter(|p| name_of(p).ends_with(&end)).find_map(|p| locked_away(&p))
+    };
+    let b = why.map(|why| block(Some(app), &t.to, &t.sha256, defender.then(|| DEFENDER.to_string()), &why));
+    show_tried(app, &t.to, b.as_ref());
+}
 
 /// At start-up: if the last run started an update, note whether it worked and tidy up.
 pub fn after_start() {
     let marker = util::data_dir().join(PENDING_FILE);
     let Ok(text) = fs::read_to_string(&marker) else { return };
-    if !util::is_admin() {
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let to = v["to"].as_str().unwrap_or("").to_string();
+    let current = env!("CARGO_PKG_VERSION");
+    if to == current && !util::is_admin() {
         // The installer restarts us (/R) with its own rights, and the elevated copy that follows the
         // UAC question is the one that can clean the admin-only downloads folder: leave it the marker.
         return;
     }
     let _ = fs::remove_file(&marker);
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let to = v["to"].as_str().unwrap_or("").to_string();
-    let current = env!("CARGO_PKG_VERSION");
     if to == current {
         log(&tr!("已更新到机灵 {version}", version = to));
         remove_downloads(&[]);
+        let _ = fs::remove_file(util::data_dir().join(BLOCKED_FILE));
         set(None, |s| s.updated_to = to);
     } else {
-        log(&tr!("上次的更新（到 {to}）没有装成，现在仍是 {current}", to, current));
+        log(&tr!("上次的更新（到 {to}）没有装成，现在仍是 {current}", to = to.clone(), current));
+        if newer(&to, current) {
+            let (sha256, at) = (v["sha256"].as_str().unwrap_or("").to_string(), v["at"].as_i64().unwrap_or(0));
+            *TRIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Tried { to, sha256, at });
+        }
     }
 }
 
@@ -883,6 +1195,58 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         assert_eq!((step(9, true), n.get()), (Err("offline".into()), 3));
         // tests beside this one may lose a connection too, so only the answer is certain here
         assert_eq!(step(9, false), Err("refused".into()));
+    }
+
+    #[test]
+    fn a_blocked_version() {
+        let sha = "AB".repeat(32);
+        let text = serde_json::to_string(&Blocked { version: "9.8.7".into(), sha256: sha.clone(), by: DEFENDER.into() }).unwrap();
+        let b = Blocked::read(&text, "9.8.6").unwrap();
+        assert!(b.is("9.8.7", &sha.to_lowercase()) && b.is("9.8.7", ""));
+        assert!(!b.is("9.8.8", &sha) && !b.is("9.8.7", &"cd".repeat(32)));
+        // installed by hand since, or nothing readable: nothing is held back
+        assert_eq!(Blocked::read(&text, "9.8.7"), None);
+        assert_eq!(Blocked::read("", "9.8.6"), None);
+        // the names are all that an older file has to have
+        assert_eq!(Blocked::read(r#"{"version":"9.8.7"}"#, "9.8.6").unwrap().by, "");
+
+        for (code, held) in [(225, true), (226, true), (2, false), (5, false), (32, false)] {
+            assert_eq!(held_back(&std::io::Error::from_raw_os_error(code)), held, "{code}");
+        }
+        let s = |f: fn(&mut Status)| {
+            let mut s = initial();
+            f(&mut s);
+            localized(s)
+        };
+        let shown = s(|s| (s.phase, s.version, s.blocked_by) = ("blocked".into(), "9.8.7".into(), "SAMPLE GUARD".into()));
+        assert!(shown.message.contains("SAMPLE GUARD") && shown.message.contains("9.8.7") && shown.notice.is_empty(), "{}", shown.message);
+        let shown = s(|s| (s.tried, s.tried_by) = ("9.8.7".into(), "SAMPLE GUARD".into()));
+        assert!(shown.notice.contains("SAMPLE GUARD"), "{}", shown.notice);
+        let other = s(|s| s.tried = "9.8.7".into()).notice;
+        assert!(other.contains("9.8.7") && !other.contains("SAMPLE"), "{other}");
+    }
+
+    #[test]
+    fn the_started_installer_is_watched() {
+        let dir = std::env::temp_dir().join(format!("rigwise-watch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("setup.exe");
+        fs::write(&file, b"x").unwrap();
+        let short = Duration::from_millis(300);
+        assert_eq!(watch(&file, short, || false), Seen::Runs);
+        assert_eq!(watch(&file, short, || true), Seen::Ended);
+        // taken away while it runs, and by what ended it
+        let (gone, mut n) = (file.clone(), 0);
+        let seen = watch(&file, Duration::from_secs(5), || {
+            n += 1;
+            if n == 2 {
+                fs::remove_file(&gone).unwrap();
+            }
+            false
+        });
+        assert!(matches!(seen, Seen::Blocked(_)), "{seen:?}");
+        assert!(matches!(watch(&file, short, || true), Seen::Blocked(_)));
+        let _ = fs::remove_dir(&dir);
     }
 
     #[test]
@@ -1035,7 +1399,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         let path = dir.join("RigWise_9.8.5_x64-setup.exe");
         fs::write(&path, TEST_FILE).unwrap();
         *READY.lock().unwrap() =
-            Some(Ready { version: "9.8.5".into(), path: path.clone(), sig: TEST_SIG.into(), sha256: String::new(), notes: "notes 9.8.5".into(), unscanned: String::new() });
+            Some(Ready { version: "9.8.5".into(), path: path.clone(), sig: TEST_SIG.into(), sha256: String::new(), notes: "notes 9.8.5".into(), unscanned: String::new(), at: 0 });
         set(None, |s| {
             s.phase = "downloading".into();
             s.version = "9.8.7".into();

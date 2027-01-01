@@ -5569,5 +5569,9 @@
   "华硕主板的风扇控制服务，Armoury Crate 用它在 Windows 里调风扇。关掉后风扇仍由主板控制，照样会转，但在 Armoury Crate 里调过的风扇设置可能不起作用。": "Serviço da ASUS que controla as ventoinhas da placa-mãe; o Armoury Crate o usa para ajustá-las pelo Windows. Desativado, a placa-mãe continua controlando as ventoinhas e elas continuam girando, mas os ajustes feitos no Armoury Crate podem deixar de valer.",
   "{role}最近 30 天 Windows 记录到它意外停止了 {n} 次，最近一次 {time}。经常这样的话，更新或重新安装它。": "{role} Nos últimos 30 dias o Windows registrou que ele parou inesperadamente {n|uma vez|{n} vezes}, a última em {time}. Se isso continuar, atualize ou reinstale.",
   "{role}上次 {time} 启动后程序崩溃退出了（错误代码 {code}），现在多半没在运行。可以更新或重新安装它。": "{role} Depois de iniciar em {time}, o programa travou (código de erro {code}) e provavelmente não está em execução agora. Você pode atualizá-lo ou reinstalá-lo.",
-  "这是显卡上的灯光控制器（RGB 灯），是显卡厂商加的，只有调灯光时用得上。没装驱动不影响画面和游戏，可以不管": "É o controlador de luzes (RGB) da placa de vídeo, colocado pelo fabricante da placa; só é usado para mudar as luzes. Sem o driver, a imagem e os jogos funcionam normalmente, então você pode deixar assim"
+  "这是显卡上的灯光控制器（RGB 灯），是显卡厂商加的，只有调灯光时用得上。没装驱动不影响画面和游戏，可以不管": "É o controlador de luzes (RGB) da placa de vídeo, colocado pelo fabricante da placa; só é usado para mudar as luzes. Sem o driver, a imagem e os jogos funcionam normalmente, então você pode deixar assim",
+  "{by} 把新版本 {version} 的安装包当成有威胁的文件拦下了，所以没有装上，现在的 {current} 可以照常用。这也可能是误报。机灵不会再自动下载这一版，会等更新的版本；想再试，过几天点“检查更新”。不要为它关掉防护或加排除项。": "{by} considerou o instalador da nova versão {version} uma ameaça e o bloqueou, por isso ela não foi instalada. Você pode continuar usando a {current}. Também pode ser um alarme falso. O RigWise não vai mais baixar esta versão sozinho e vai esperar uma mais nova. Para tentar de novo, clique em “Verificar atualizações” daqui a alguns dias. Não desative a proteção nem adicione uma exclusão por causa disso.",
+  "安装程序刚启动就结束了，没有装上新版本。可以再点一次“重启并更新”": "O instalador foi encerrado logo depois de iniciar, e a nova versão não foi instalada. Você pode clicar em “Reiniciar e atualizar” de novo",
+  "机灵的更新没装上": "A atualização do RigWise não foi instalada",
+  "杀毒软件": "Um antivírus"
 }

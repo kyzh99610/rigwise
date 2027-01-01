@@ -739,6 +739,11 @@ pub fn wait_and_close(process: isize) {
 }
 
 /// Close the process handle from `relaunch_elevated` without waiting.
+/// Has the process behind this handle ended?
+pub fn ended(process: isize) -> bool {
+    unsafe { WaitForSingleObject(HANDLE(process as *mut std::ffi::c_void), 0) == WAIT_OBJECT_0 }
+}
+
 pub fn close(process: isize) {
     let _ = unsafe { CloseHandle(HANDLE(process as *mut std::ffi::c_void)) };
 }
@@ -777,6 +782,16 @@ pub fn listen_for_installer(app: AppHandle, busy: Arc<Mutex<Option<String>>>) {
         loop {
             if unsafe { WaitForSingleObject(ev, INFINITE) } != WAIT_OBJECT_0 {
                 return;
+            }
+            // this copy started its own update and looks whether an antivirus lets the installer run
+            if crate::updater::WATCHING.load(std::sync::atomic::Ordering::SeqCst) {
+                while crate::updater::WATCHING.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if !crate::updater::EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = unsafe { ResetEvent(ev) };
+                    continue;
+                }
             }
             // this copy started its own update and is quitting anyway
             let job = if crate::updater::EXITING.load(std::sync::atomic::Ordering::SeqCst) { None } else { busy.lock().map(|b| b.clone()).unwrap_or(None) };

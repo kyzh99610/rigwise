@@ -19,6 +19,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - The private key exists only as the secret `UPDATE_SIGNING_KEY` of the GitHub environment `release` (v* tags only); the release workflow's `sign` job uses it via `app/scripts/sign-update.py` (Python stdlib + OpenSSL).
 - Never replace the key casually: every installed copy trusts only this one, so a new key means every user downloads one version by hand.
 - Self-update: an installer that fails its checks at 重启并更新 is deleted and downloaded again instead of being offered once more.
+- Since 2027-01-01 an antivirus that blocks RigWise's own installer is named, and that version is not downloaded by itself again (`updater::Blocked`, `update-blocked.json`); 检查更新 tries it once more, and a version that passes forgets the record.
+  The reason: on that day Microsoft Defender called the installer of 0.11.6 Trojan:Win32/Cloxer, on the COLORFUL X870E while it ran and on the 13900KS for a fresh copy marked as downloaded (definitions 1.469.74.0 on both).
+  RigWise had quit 300 ms after starting the installer, so its window was simply gone, and afterwards it fetched the file again, with one more alarm each time.
+  By Defender's log on the COLORFUL X870E the match came from a signature its cloud sent 1.4 s after the installer's start; the check before the install had found nothing, because that scan only used the definitions on the PC.
+  The installer of 0.11.5, and RigWise.exe and the uninstaller of 0.11.6, were not detected; the signature matched the installer's packed data, whatever stood before it. GitHub's attestation matched the file. Microsoft was asked to look at it the same day.
+  It is noticed in three places: while the download is checked (Windows' error 225 or 226 when the file is opened, or Defender's scan); in the 4 s after the installer's start (`updater::watch`: its file can't be opened any more or is gone, or it ended), for which the installer's "please quit" waits (`updater::WATCHING`; hooks.nsh waits 10 s for RigWise); and at the next start (`updater::explain`: Defender's protection history, `defender::met`).
+  So an update takes about 4 s longer than before.
+  Rehearsed in a hidden debug copy with a stand-in for the installer (13900KS, 2027-01-01): RigWise quits 4 s after the installer's start and the installer goes on; with the file taken away meanwhile, or the installer ended by itself, the window stays and says so; at the next start it tells a block (found in Defender's real history) from another failure.
+  Not tried: a real block with this code, since it needs a file that an antivirus detects.
 - A step the connection ended (the lookup, the signature, the installer) is tried again after 3, 8 and 20 s (`updater::patiently`, not while a version waits for 重启并更新; the installer goes on where it was, `drivers::fetch`), and the next check comes after 30 minutes instead of 6 h (0.8.31).
   Not checked: a self-update during a real loss of the connection.
 - When GitHub answers that the release page doesn't exist (404), that is an error on the page, not “already the newest version”.

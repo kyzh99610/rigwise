@@ -1349,6 +1349,24 @@ const CASES = {
       if (r.said[0]?.includes("没查过病毒") !== !!why) out.push(`RigWise's own update (${why || "scanned"}): the dialog says ${r.said[0]}`);
       if (JSON.stringify(r.did) !== JSON.stringify([["update_install", { unscannedOk: !!why }]])) out.push(`RigWise's own update: did ${JSON.stringify(r.did)}`);
     }
+
+    // an antivirus stopped it: said on every page until the user has read it, and in the settings
+    const b = structuredClone(FINE);
+    b.update_status = { ...structuredClone(FULL.update_status), phase: "blocked", version: "9.9.10", cannot_install: "", notes: "", unscanned: "", message: "SAMPLE HELD BACK", checking: false, tried: "9.9.10", notice: "SAMPLE NOTICE" };
+    await open(b);
+    const banner = () => js(`document.querySelector("#banners").innerText`);
+    for (const page of ["home", "drivers", "settings"]) {
+      await go(page);
+      if (!(await banner()).includes("SAMPLE NOTICE")) out.push(`a blocked update: nothing about it on the page ${page}`);
+    }
+    if (!(await js(`document.querySelector("#main .note.warn")?.innerText ?? ""`)).includes("SAMPLE HELD BACK")) out.push("a blocked update: the settings don't say why");
+    if (await js(`!!document.querySelector('[data-act="update-install"]') || !document.querySelector('[data-act="update-check"]:not([disabled])')`)) out.push("a blocked update: it can't be checked again, or is still offered");
+    await js(`document.querySelector('[data-act="update-notice-seen"]').click()`);
+    if ((await banner()).includes("SAMPLE NOTICE")) out.push("知道了 doesn't hide the line about the blocked update");
+    // found by a check, not by the user's own try: only in the settings
+    b.update_status.tried = b.update_status.notice = "";
+    await open(b);
+    if ((await banner()).includes("SAMPLE")) out.push("a version held back by a check by itself shows a banner");
   },
 
   async debloat(out) {

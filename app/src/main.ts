@@ -238,12 +238,14 @@ type Settings = {
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
-  current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
+  current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "blocked" | "failed";
   version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
   /** with a download ready: why no antivirus looked at it, "" = one did */
   unscanned: string;
   /** a check runs now (with a download ready, `phase` stays "ready" meanwhile) */
   checking?: boolean;
+  /** the version the last 重启并更新 couldn't put on ("" = none), and what to say about it */
+  tried: string; notice: string;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -4183,6 +4185,8 @@ function renderBanners() {
   if (S.stick?.strange.length)
     h += `<div class="banner warn"><b>${esc(t("U 盘上有别的程序"))}</b><span class="grow">${esc(t("机灵的文件夹里有不是机灵放的程序：{list}。这个 U 盘可能插过有病毒的电脑。回到装着机灵的电脑，在“设置 → U 盘版”里重新写一份再用。", { list: S.stick.strange.join(t("、")) }))}</span></div>`;
   const u = S.update;
+  if (u?.notice && u.tried !== noticeSeen)
+    h += `<div class="banner warn"><b>${esc(t("机灵的更新没装上"))}</b><span class="grow">${esc(u.notice)}</span><button class="btn sm" data-act="update-notice-seen">${esc(t("知道了"))}</button></div>`;
   if (u && u.phase === "ready" && !u.cannot_install)
     h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(u.unscanned ? t("新版本已下载，更新签名正确，但没查过病毒。") : t("新版本已下载并通过安全检查。"))}</span>
       ${u.notes ? `<button class="btn sm" data-act="update-notes">${esc(t("更新了什么"))}</button>` : ""}<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button></div>`;
@@ -6629,7 +6633,9 @@ function stickSettings() {
 }
 
 // ---------------------------------------------------------------- RigWise's own updates
-const UPDATE_NOTE: Record<string, string> = { up_to_date: "ok", ready: "ok", manual: "warn", failed: "bad", checking: "info", downloading: "info", verifying: "info" };
+/** The version whose failed update the user has read about (`UpdateStatus.tried`). */
+let noticeSeen = "";
+const UPDATE_NOTE: Record<string, string> = { up_to_date: "ok", ready: "ok", manual: "warn", blocked: "warn", failed: "bad", checking: "info", downloading: "info", verifying: "info" };
 
 function onUpdate(u: UpdateStatus) {
   const was = S.update?.phase;
@@ -6833,6 +6839,9 @@ async function installUpdate() {
   });
   if (r === "extra") { await showUpdateNotes(); return void installUpdate(); }
   if (r !== "ok") return;
+  noticeSeen = "";
+  // it takes some seconds: the last look at GitHub, the checks, and whether an antivirus lets the installer run
+  toast(t("正在启动安装程序…"));
   try {
     // before it installs, the backend asks GitHub once more: a still newer version is downloaded instead
     const later = await invoke<string | null>("update_install", { unscannedOk: !!u.unscanned });
@@ -6841,7 +6850,7 @@ async function installUpdate() {
       try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* the "update" event follows */ }
       renderBanners();
       if (S.page === "settings") render();
-    } else toast(t("正在启动安装程序…"));
+    }
   } catch (e) {
     toast(errText(e), "bad");
     try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* keep */ }
@@ -7371,6 +7380,7 @@ document.addEventListener("click", async (ev) => {
     case "settings-seen": void settingsSeen(); break;
     case "update-install": void installUpdate(); break;
     case "update-notes": void showUpdateNotes(); break;
+    case "update-notice-seen": noticeSeen = S.update?.tried ?? ""; renderBanners(); break;
     case "r0-uninstall": void r0Uninstall(); break;
     case "r0-resume": void r0Resume(); break;
     case "r0-status": S.r0 = null; render(); void loadR0(); break;

@@ -588,6 +588,21 @@ fn history() -> Result<History, String> {
     ask(read_history).within(2 * ANSWER_SECS)
 }
 
+/// Did Defender stop a file whose path ends with `end`, at `since` (Unix ms) or later? updater.rs asks
+/// when an update of RigWise didn't go in.
+pub fn met(end: &str, since: i64) -> Result<bool, String> {
+    Ok(met_in(&history()?.0, end, since))
+}
+
+fn met_in(all: &[Detection], end: &str, since: i64) -> bool {
+    let end = end.to_lowercase();
+    all.iter().any(|d| {
+        d.status != ALLOWED
+            && d.resources.iter().any(|r| r.trim_end().to_lowercase().ends_with(&end))
+            && cim_ms(&d.changed).or(cim_ms(&d.first)).is_none_or(|t| t >= since)
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Event {
     record: u64,
@@ -1955,6 +1970,25 @@ mod tests {
         assert_eq!(note(2001, "<Data Name='Error Code'>0x00000000</Data>"), None);
         assert_eq!(note(2001, "<Data Name='Error Code'></Data>"), None);
         assert_eq!(note(1000, ""), None);
+    }
+
+    /// The record of the COLORFUL X870E when Defender stopped RigWise 0.11.6's installer (2027-01-01).
+    #[test]
+    fn a_stopped_installer_is_found_in_the_history() {
+        let file = r"C:\ProgramData\RigWise\downloads\rigwise-update\RigWise_0.11.6_x64-setup.exe";
+        let d = Detection {
+            status: 3,
+            resources: vec![format!("file:_{file}"), "process:_pid:9384,ProcessStart:134433010513314726".into()],
+            first: "20270101181732.000000+000".into(),
+            changed: "20270101181746.000000+000".into(),
+            ..Default::default()
+        };
+        let clicked = chrono::DateTime::parse_from_rfc3339("2027-01-01T18:17:29Z").unwrap().timestamp_millis();
+        let met = |d: &Detection, end: &str, since| met_in(std::slice::from_ref(d), end, since);
+        assert!(met(&d, "rigwise_0.11.6_X64-setup.exe", clicked) && met(&d, "_0.11.6_x64-setup.exe", 0));
+        assert!(!met(&d, "_0.11.7_x64-setup.exe", 0), "another version");
+        assert!(!met(&d, "_0.11.6_x64-setup.exe", clicked + 3_600_000), "an older record");
+        assert!(!met(&Detection { status: ALLOWED, ..d.clone() }, "_0.11.6_x64-setup.exe", 0), "the user allowed it");
     }
 
     fn event(id: u32, data: &[(&str, &str)]) -> Event {

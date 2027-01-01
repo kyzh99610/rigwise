@@ -340,7 +340,7 @@ fn update_status() -> updater::Status {
 #[tauri::command]
 async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
     blocking(move || {
-        updater::check(Some(&app));
+        updater::check(Some(&app), true);
         updater::status()
     })
     .await

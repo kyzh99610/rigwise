@@ -5569,5 +5569,9 @@
   "华硕主板的风扇控制服务，Armoury Crate 用它在 Windows 里调风扇。关掉后风扇仍由主板控制，照样会转，但在 Armoury Crate 里调过的风扇设置可能不起作用。": "ASUS's fan control service for the motherboard; Armoury Crate uses it to adjust the fans from Windows. Turned off, the fans are still controlled by the motherboard and keep spinning, but fan settings you made in Armoury Crate may stop working.",
   "{role}最近 30 天 Windows 记录到它意外停止了 {n} 次，最近一次 {time}。经常这样的话，更新或重新安装它。": "{role} In the last 30 days Windows saw it stop unexpectedly {n|once|{n} times}, the last time at {time}. If this keeps happening, update or reinstall it.",
   "{role}上次 {time} 启动后程序崩溃退出了（错误代码 {code}），现在多半没在运行。可以更新或重新安装它。": "{role} After it started at {time}, the program crashed (error code {code}) and is most likely not running now. You can update or reinstall it.",
-  "这是显卡上的灯光控制器（RGB 灯），是显卡厂商加的，只有调灯光时用得上。没装驱动不影响画面和游戏，可以不管": "This is the light controller (RGB) on the graphics card, added by the card's maker and only needed for changing the lights. Picture and games work without a driver for it, so you can leave it alone"
+  "这是显卡上的灯光控制器（RGB 灯），是显卡厂商加的，只有调灯光时用得上。没装驱动不影响画面和游戏，可以不管": "This is the light controller (RGB) on the graphics card, added by the card's maker and only needed for changing the lights. Picture and games work without a driver for it, so you can leave it alone",
+  "{by} 把新版本 {version} 的安装包当成有威胁的文件拦下了，所以没有装上，现在的 {current} 可以照常用。这也可能是误报。机灵不会再自动下载这一版，会等更新的版本；想再试，过几天点“检查更新”。不要为它关掉防护或加排除项。": "{by} treated the installer of the new version {version} as a threat and blocked it, so it wasn't installed. You can keep using {current}. This may also be a false alarm. RigWise won't download this version by itself again and waits for a newer one. To try again, click “Check for updates” in a few days. Don't turn off your protection or add an exclusion for it.",
+  "安装程序刚启动就结束了，没有装上新版本。可以再点一次“重启并更新”": "The installer ended right after it started, so the new version wasn't installed. You can click “Restart and update” again",
+  "机灵的更新没装上": "RigWise's update wasn't installed",
+  "杀毒软件": "Antivirus software"
 }
