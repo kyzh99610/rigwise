@@ -2573,7 +2573,18 @@ fn fit_window(outer: (u32, u32), inner: (u32, u32), area: (i32, i32, u32, u32)) 
     let (ow, oh) = (outer.0.min(aw), outer.1.min(ah));
     let frame = (outer.0.saturating_sub(inner.0), outer.1.saturating_sub(inner.1));
     let size = (ow.saturating_sub(frame.0), oh.saturating_sub(frame.1));
-    Some((size, (ax + ((aw - ow) / 2) as i32, ay + ((ah - oh) / 2) as i32)))
+    Some((size, centred((ow, oh), (ax, ay, aw, ah))))
+}
+
+/// The outer position that puts a window of the size `outer` into the middle of `area`.
+fn centred(outer: (u32, u32), area: (i32, i32, u32, u32)) -> (i32, i32) {
+    let (ax, ay, aw, ah) = area;
+    (ax + (aw.saturating_sub(outer.0) / 2) as i32, ay + (ah.saturating_sub(outer.1) / 2) as i32)
+}
+
+fn work_area(m: &tauri::Monitor) -> (i32, i32, u32, u32) {
+    let a = m.work_area();
+    (a.position.x, a.position.y, a.size.width, a.size.height)
 }
 
 /// The configured 1240 × 820 (plus the title bar) is taller than some screens' work area, and
@@ -2586,10 +2597,14 @@ fn fit_window(outer: (u32, u32), inner: (u32, u32), area: (i32, i32, u32, u32)) 
 fn fit_main_window(app: &tauri::App) {
     let Some(w) = app.get_webview_window("main") else { return };
     let (Ok(Some(m)), Ok(outer), Ok(inner)) = (w.current_monitor(), w.outer_size(), w.inner_size()) else { return };
-    let a = m.work_area();
-    let area = (a.position.x, a.position.y, a.size.width, a.size.height);
-    let Some((size, pos)) = fit_window((outer.width, outer.height), (inner.width, inner.height), area) else { return };
-    if let Some(c) = app.config().app.windows.iter().find(|c| c.label == "main") {
+    let Some((size, pos)) = fit_window((outer.width, outer.height), (inner.width, inner.height), work_area(&m)) else { return };
+    place_window(&w, &m, size, pos);
+}
+
+/// Give the main window an inner size and an outer position on the monitor `m`, lowering the configured minimum size
+/// when it is larger than that.
+fn place_window(w: &tauri::WebviewWindow, m: &tauri::Monitor, size: (u32, u32), pos: (i32, i32)) {
+    if let Some(c) = w.config().app.windows.iter().find(|c| c.label == "main") {
         let min = |v: Option<f64>| v.map_or(0, |x| (x * m.scale_factor()).round() as u32);
         let (mw, mh) = (min(c.min_width), min(c.min_height));
         if mw > size.0 || mh > size.1 {
@@ -2598,6 +2613,72 @@ fn fit_main_window(app: &tauri::App) {
     }
     let _ = w.set_size(tauri::PhysicalSize::new(size.0, size.1));
     let _ = w.set_position(tauri::PhysicalPosition::new(pos.0, pos.1));
+}
+
+/// Whether no part of a window is on any of the screens; all as x, y, width, height in physical pixels. Without a
+/// screen (none connected, or Windows didn't list them) there is nowhere to put it, so it doesn't count as lost.
+fn off_every_screen(window: (i32, i32, u32, u32), screens: &[(i32, i32, u32, u32)]) -> bool {
+    let apart = |a: i32, al: u32, b: i32, bl: u32| i64::from(a) + i64::from(al) <= i64::from(b) || i64::from(b) + i64::from(bl) <= i64::from(a);
+    !screens.is_empty() && screens.iter().all(|s| apart(window.0, window.2, s.0, s.2) || apart(window.1, window.3, s.1, s.3))
+}
+
+/// Put the main window back into the middle of the screen when it isn't minimized and yet lies on no screen.
+/// On the 13900KS (0.11.2, 2026-12-31) it stood at -32000,-32000, where Windows keeps minimized windows, 237 × 56 with
+/// its frame, but restored: neither the taskbar nor the tray icon brought it back. What moved it there isn't known;
+/// tao alone doesn't (docs/notes/window.md). Gives whether it had to be moved.
+pub(crate) fn back_on_screen(w: &tauri::WebviewWindow) -> bool {
+    if w.is_minimized().unwrap_or(true) {
+        return false;
+    }
+    let (Ok(at), Ok(outer), Ok(inner), Ok(screens)) = (w.outer_position(), w.outer_size(), w.inner_size(), w.available_monitors()) else {
+        return false;
+    };
+    let whole = |m: &tauri::Monitor| (m.position().x, m.position().y, m.size().width, m.size().height);
+    let all: Vec<_> = screens.iter().map(whole).collect();
+    if !off_every_screen((at.x, at.y, outer.width, outer.height), &all) {
+        return false;
+    }
+    let Some(m) = w.primary_monitor().ok().flatten().or_else(|| screens.into_iter().next()) else { return false };
+    // its size was lost as well when it is smaller than the window can be made by hand
+    let mut size = (inner.width, inner.height);
+    if let Some(c) = w.config().app.windows.iter().find(|c| c.label == "main") {
+        let px = |v: f64| (v * m.scale_factor()).round() as u32;
+        if size.0 < px(c.min_width.unwrap_or(0.0)) || size.1 < px(c.min_height.unwrap_or(0.0)) {
+            size = (px(c.width), px(c.height));
+        }
+    }
+    let frame = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+    let whole_size = (size.0 + frame.0, size.1 + frame.1);
+    let (size, pos) = fit_window(whole_size, size, work_area(&m)).unwrap_or_else(|| (size, centred(whole_size, work_area(&m))));
+    util::log(&format!(
+        "the window was on no screen ({},{} {}x{}, screens {all:?}, scale {}): back to {},{} {}x{}",
+        at.x, at.y, outer.width, outer.height, m.scale_factor(), pos.0, pos.1, size.0, size.1
+    ));
+    place_window(w, &m, size, pos);
+    true
+}
+
+/// Look a moment after the window was moved, resized or activated whether it is still on a screen: while Windows
+/// minimizes or restores it, its place and its state don't fit together for an instant. One look at a time, and ten
+/// seconds apart when the window was just brought back, so RigWise never wrestles with a program that keeps moving it.
+fn look_for_window_soon(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    static MOVED: Mutex<Option<Instant>> = Mutex::new(None);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let just = MOVED.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(if just { Duration::from_secs(10) } else { Duration::from_millis(700) });
+        WAITING.store(false, Ordering::SeqCst);
+        let Some(w) = app.get_webview_window("main") else { return };
+        if w.is_visible().unwrap_or(false) && back_on_screen(&w) {
+            *MOVED.lock().unwrap() = Some(Instant::now());
+        }
+    });
 }
 
 /// The two libraries Windows' recovery environment doesn't have (build.rs has them loaded only when something in them
@@ -2965,6 +3046,13 @@ pub fn run() {
                         api.prevent_close();
                     }
                 }
+                tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    util::log(&format!("the screen's scale is {scale_factor} now"));
+                    look_for_window_soon(w.app_handle());
+                }
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true) => {
+                    look_for_window_soon(w.app_handle());
+                }
                 // the tray's hidden hover panel is a window too: without this the app would stay
                 // in the background after the main window closed
                 tauri::WindowEvent::Destroyed => w.app_handle().exit(0),
@@ -3016,6 +3104,32 @@ mod code_tests {
         assert_eq!(super::fit_window((1254, 857), (1240, 820), (-1280, 100, 1200, 700)), Some(((1186, 663), (-1280, 100))));
         // a monitor that reports no work area changes nothing
         assert_eq!(super::fit_window((1254, 857), (1240, 820), (0, 0, 0, 0)), None);
+    }
+
+    #[test]
+    fn lost_windows() {
+        use super::off_every_screen as lost;
+        let one = [(0, 0, 3440, 1440)];
+        // as found on the 13900KS: where Windows keeps minimized windows
+        assert!(lost((-32000, -32000, 237, 56), &one));
+        assert!(!lost((779, 41, 1882, 1286), &one));
+        // maximized: a few pixels over every edge
+        assert!(!lost((-11, -11, 3462, 1390), &one));
+        // pushed aside by hand, a strip still shows; touching the edge from outside doesn't count
+        assert!(!lost((3400, 1300, 1882, 1286), &one));
+        assert!(lost((3440, 0, 1882, 1286), &one));
+        assert!(lost((0, -1286, 1882, 1286), &one));
+        // on a second screen to the left, and after that one is gone
+        let two = [(0, 0, 3440, 1440), (-1920, 200, 1920, 1080)];
+        assert!(!lost((-1800, 300, 1200, 800), &two));
+        assert!(lost((-1800, 300, 1200, 800), &one));
+        // no screen at all: nowhere to put it
+        assert!(!lost((-32000, -32000, 237, 56), &[]));
+        // far out numbers don't overflow
+        assert!(lost((i32::MAX, i32::MAX, u32::MAX, u32::MAX), &one));
+        // in the middle of the work area, also of one that is too small
+        assert_eq!(super::centred((1882, 1286), (0, 0, 3440, 1368)), (779, 41));
+        assert_eq!(super::centred((1882, 1286), (-1280, 100, 1200, 700)), (-1280, 100));
     }
 
     #[test]

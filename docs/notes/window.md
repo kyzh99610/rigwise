@@ -62,6 +62,13 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## Scans, ticks and redraws
 
+- A main window that isn't minimized and yet lies on no screen is put back into the middle of the work area (`back_on_screen` in lib.rs, since 2027-01-01): `tray::show` looks each time it opens the window (tray icon, second start), and `look_for_window_soon` 0.7 s after the window was moved, resized or activated, at most once in ten seconds after it had to move it.
+  Reason: on the 13900KS (0.11.2, 2026-12-31) the window stood at -32000,-32000, where Windows keeps minimized windows, restored and 237 × 56 with its frame, its normal placement the same, so neither the taskbar nor the tray icon brought it back.
+  What moved it there isn't known: tao 0.38 alone, tried with 36 ways of minimizing, hiding, showing, flag changes and made-up `WM_DPICHANGED` messages, gave that state only when the restored window was moved back to the rectangle it had while minimized.
+  Not tried: a real change of the screen's scale or resolution, a full-screen game, a monitor switched off.
+  So the log has a line with the screens and their scale each time the window is brought back, and one when the scale changes.
+  Checked there (2027-01-01, dev build with normal rights on a desktop of its own, 3440 × 1440 at 150 %): a window moved to -32000,-32000 came back by itself within 1.5 s and at once when the app was started a second time, also after it was lost while hidden in the tray; minimizing and restoring, maximizing, and a window mostly pushed off the screen by hand stayed as they were.
+  A test window on a desktop of its own (`CreateDesktop`, open to normal-rights programs) only works with a copy that runs with normal rights: in an elevated one WebView2 failed with "Invalid window handle".
 - Every rescan keeps what the user ticked or unticked (`keepTicks`, `ownTicks`); a row nobody touched is at its default, so one whose default changes follows it: a Windows Update driver that is older than the running one by now (a newer one came from Intel DSA or the maker's site) loses its tick.
   Until 2026-12-23 the software, driver, Windows Update and NVIDIA lists ticked everything again, so the next 更新 installed what the user had just unticked.
   A catalog driver's choice is remembered by device, maker, version and date (`catKeys`), not by its id: the Update Catalog lists one driver under several ids, and a scan picks now this one, now that one (9950X / COLORFUL X870E ULTRA-S, 2026-12-25: AMD's Audio CoProcessor 6.0.2.126 had three ids within 13 hours, so the row the user had unticked was ticked again).

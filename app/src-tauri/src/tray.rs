@@ -165,10 +165,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Bring the main window to the front: restore it if minimized, show it if hidden to the tray.
+/// Bring the main window to the front: restore it if minimized, show it if hidden to the tray, and
+/// put it back on a screen if it lies on none.
 pub fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
+        crate::back_on_screen(&w);
         let _ = w.show();
         let _ = w.set_focus();
     }
