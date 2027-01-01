@@ -157,7 +157,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 ## An MSI for every user, and winget's own update (2027-01-01)
 
 - `Scope: machine` in a manifest is only what its author wrote: an MSI that leaves ALLUSERS open goes in for the current user, also when an administrator runs it, and then doesn't replace a copy for every user (Windows Installer looks for older versions only in the same context).
-  Python Launcher 3.15.3 (wix, no switches) went in beside 3.12.10 that way through RigWise 0.11.4 on the Colorful X870E bench, and beside 3.14.10 on the 13900KS: `C:\Windows\py.exe` comes first in the PATH and stayed old, while RigWise said "done".
+  Python Launcher 3.15.3 (wix, no switches) went in beside 3.12.10 that way through RigWise 0.11.4 on the Colorful X870E bench: `C:\Windows\py.exe` comes first in the PATH and stayed old, while RigWise said "done".
+  The 13900KS had the same pair, 3.14.10 for every user and 3.15.3 for one since 2026-12-13; what put it there isn't known.
+  After 3.14.10 was uninstalled there (2027-01-01) `py` works from every kind of program tried, but Windows asks which app opens a .py file: the old package took HKLM's `.py` along, HKCU's alone wasn't used, and the Store's Python install manager and VS Code offer themselves too. Whether it asked before wasn't checked.
 - So RigWise passes `ALLUSERS=1` when the installed copy is there for every user and the manifest names neither ALLUSERS nor MSIINSTALLPERUSER (`every_user_switch`), to msiexec itself or through winget's `--custom`; winget's own source adds nothing.
 - Checked by hand on the bench, with the per-user copy removed first: `msiexec /i launcher.msi ALLUSERS=1` replaced 3.12.10, one entry left.
   On the 13900KS `live_prepare` (downloads and checks, installs nothing) gives the launcher over 3.14.10 the switch and over the one-user 3.15.3 none.
