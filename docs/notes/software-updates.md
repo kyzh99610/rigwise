@@ -154,6 +154,19 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   results that are confirmed only after a restart are counted apart (要重启后才能确认), not as successes;
   a download of Ollama's own updater older than the version just installed is a warning (its Restart to update would put it back).
 
+## An MSI for every user, and winget's own update (2027-01-01)
+
+- `Scope: machine` in a manifest is only what its author wrote: an MSI that leaves ALLUSERS open goes in for the current user, also when an administrator runs it, and then doesn't replace a copy for every user (Windows Installer looks for older versions only in the same context).
+  Python Launcher 3.15.3 (wix, no switches) went in beside 3.12.10 that way through RigWise 0.11.4 on the Colorful X870E bench, and beside 3.14.10 on the 13900KS: `C:\Windows\py.exe` comes first in the PATH and stayed old, while RigWise said "done".
+- So RigWise passes `ALLUSERS=1` when the installed copy is there for every user and the manifest names neither ALLUSERS nor MSIINSTALLPERUSER (`every_user_switch`), to msiexec itself or through winget's `--custom`; winget's own source adds nothing.
+- Checked by hand on the bench, with the per-user copy removed first: `msiexec /i launcher.msi ALLUSERS=1` replaced 3.12.10, one entry left.
+  On the 13900KS `live_prepare` (downloads and checks, installs nothing) gives the launcher over 3.14.10 the switch and over the one-user 3.15.3 none.
+  Not tried: an update through RigWise with it, the way over winget, and ALLUSERS=1 while the same product is there for one user.
+- For whom an MSI product is installed comes from `Installer\UserData` (`S-1-5-18` = every user), not from the uninstall entry: installed by an elevated program for one user, its entry is under HKLM too (`live_msi_users`; 13900KS: of 255 products only the new launcher is for one user).
+- If the new version still ends up for one user only, the result says so and that the old one wasn't replaced (amber).
+- App Installer's own update (1.30.319 → 1.30.320, bench) ended as "not confirmed": winget was asked once, a fifth of a second before Windows had finished swapping its package.
+  `version_after` asks again for up to half a minute for winget's own package, and twice more for any program without a row.
+
 ## Checking an installer (verify.rs, trust.rs)
 
 - `verify.rs`, `trust.rs` (same-publisher check and waiting time against poisoned official downloads).

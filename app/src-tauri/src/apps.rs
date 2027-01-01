@@ -2388,7 +2388,7 @@ fn split_google_updater(updates: &mut Vec<AppUpdate>, updater: &[String], regist
 
 // ------------------------------------------------------------------ update pipeline
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct InstallerInfo {
     file: PathBuf,
     /// PackageVersion of the downloaded manifest.
@@ -2542,6 +2542,43 @@ pub(crate) fn packed_guid(guid: &str) -> Option<String> {
         out.push(pair[0]);
     }
     Some(out)
+}
+
+/// For whom Windows Installer keeps a product: (for every user of the PC, for single users).
+fn msi_users(code: &str) -> (bool, bool) {
+    const DATA: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
+    let Some(packed) = packed_guid(code) else { return (false, false) };
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let has = |sid: &str| hklm.open_subkey_with_flags(format!(r"{DATA}\{sid}\Products\{packed}"), KEY_READ).is_ok();
+    let Ok(data) = hklm.open_subkey_with_flags(DATA, KEY_READ) else { return (false, false) };
+    (has("S-1-5-18"), util::sub_keys(&data).iter().any(|sid| sid != "S-1-5-18" && has(sid)))
+}
+
+/// Whether an installed copy is there for every user of the PC. An MSI product's uninstall entry
+/// doesn't tell: installed for one user by an elevated program it is under HKLM too (Python Launcher
+/// 3.15.3 on the Colorful X870E bench and the 13900KS, 2027-01-01).
+fn for_every_user(a: &InstalledApp) -> bool {
+    match msi_users(&a.key_name) {
+        (false, false) => install_scope(a) == "machine",
+        (all, _) => all,
+    }
+}
+
+/// The property that makes an MSI install for every user, when the copy it updates is there for every
+/// user and the manifest leaves it open. Without it such a package may go in for the current user only,
+/// whatever `Scope: machine` in its manifest says: Python Launcher 3.15.3 (its manifest has no switches)
+/// then stood beside 3.12.10, and `C:\Windows\py.exe`, which comes first in the PATH, stayed old (Colorful
+/// X870E bench, 2027-01-01). winget doesn't add it either.
+fn every_user_switch(inst: &InstallerInfo, arp: &InstalledApp) -> Option<&'static str> {
+    let msi = matches!(inst.itype.split(':').next(), Some("msi" | "wix"));
+    let switches = format!("{} {} {}", inst.silent, inst.custom, inst.upgrade).to_uppercase();
+    let says = switches.contains("ALLUSERS") || switches.contains("MSIINSTALLPERUSER");
+    (msi && !says && inst.scope != "user" && for_every_user(arp)).then_some("ALLUSERS=1")
+}
+
+/// The new version went in for the current user only, beside the old one for every user.
+fn only_for_one_user(arp: &InstalledApp, product_codes: &[String]) -> bool {
+    msi_users(&arp.key_name).0 && product_codes.iter().any(|c| !c.eq_ignore_ascii_case(&arp.key_name) && msi_users(c) == (false, true))
 }
 
 /// A machine-wide MSI product whose registration is half gone: Windows Installer still keeps its
@@ -2950,6 +2987,29 @@ fn version_now(id: &str, source: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// `version_now` right after an install. While Windows swaps winget's own package, winget doesn't answer
+/// or still gives the old version: App Installer 1.30.320 ended as "not confirmed" a fifth of a second
+/// before Windows had finished (Colorful X870E bench, 2027-01-01), so it is asked for up to half a minute.
+/// Any other program is asked again only when there is no row at all.
+fn version_after(u: &AppUpdate) -> Vec<(String, String, String)> {
+    let own = u.id.eq_ignore_ascii_case("Microsoft.AppInstaller");
+    let there = |c: &[(String, String, String)]| if own { c.iter().any(|(_, v, _)| same_version(v, &u.available)) } else { !c.is_empty() };
+    ask_until(|| version_now(&u.id, &u.source), there, if own { 10 } else { 2 }, Duration::from_secs(3))
+}
+
+/// The last answer: the first that is `good`, or the one after `more` further tries.
+fn ask_until<T>(mut ask: impl FnMut() -> Vec<T>, good: impl Fn(&[T]) -> bool, more: u32, pause: Duration) -> Vec<T> {
+    let mut a = ask();
+    for _ in 0..more {
+        if good(&a) {
+            break;
+        }
+        std::thread::sleep(pause);
+        a = ask();
+    }
+    a
+}
+
 /// Which of winget's rows for the package says whether the update landed: the new version if it
 /// is there, else the copy that was updated (still on the old version), else the first. Another
 /// entry of the same package (an old version's leftover record, Blender 5.2.1 next to 5.2.2 and
@@ -3139,6 +3199,10 @@ pub struct Prepared {
     unversioned: bool,
     /// Office as it was before the update, when `direct` runs with its configuration (office.rs)
     office: Option<Office>,
+    /// `every_user_switch`, for when winget installs; `direct` has it among its own switches
+    every_user: Option<&'static str>,
+    /// the product codes of the download's manifest
+    product_codes: Vec<String>,
     finished: bool,
 }
 
@@ -3146,7 +3210,7 @@ impl Prepared {
     /// `res` is final; the download isn't needed any more.
     fn done(res: ItemResult, work: PathBuf) -> Self {
         let _ = fs::remove_dir_all(&work);
-        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, kind_change: None, unversioned: false, office: None, finished: true }
+        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, kind_change: None, unversioned: false, office: None, every_user: None, product_codes: vec![], finished: true }
     }
 
     /// The user stopped it: delete what was downloaded, also winget's half-done file.
@@ -3580,6 +3644,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     let mut manifest_switches = String::new();
     // an MSIX package's family name, to find its running processes when the update doesn't go in
     let mut msix_family = String::new();
+    let (mut every_user, mut product_codes) = (None, vec![]);
     // the installer's publisher, remembered after a successful install (trust.rs)
     let mut signed_by: Option<String> = None;
     let mut kind_change: Option<String> = None;
@@ -3861,8 +3926,16 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 }
             }
         }
+        product_codes = inst.product_codes.clone();
+        every_user = arp.and_then(|a| every_user_switch(&inst, a));
+        if let Some(switch) = every_user {
+            log(&format!("{}: the installed copy is there for every user, so the installer gets {switch}", u.id));
+        }
         match if as_it_is.is_some() { Ok(()) } else { direct_install_ok(&inst, arp) } {
-            Ok(()) => direct = Some(inst),
+            Ok(()) => {
+                inst.custom = format!("{} {}", inst.custom, every_user.unwrap_or_default()).trim().to_string();
+                direct = Some(inst);
+            }
             Err(why) => {
                 log(&tr!("{id}：{why}，改用 winget 安装", id = u.id, why));
                 res.checks.push(tr!("ℹ {why}，由 winget 安装（它会再次强制核对官方哈希）", why));
@@ -3872,11 +3945,11 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     if stop() {
         return Prepared::stopped(res, work, rep);
     }
-    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, office: as_it_is, finished: false }
+    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, office: as_it_is, every_user, product_codes, finished: false }
 }
 
 fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, stop_batch: &mut bool) -> ItemResult {
-    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, office, .. } = p;
+    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, office, every_user, product_codes, .. } = p;
     let removed_apps = office.as_ref().map(|o| o.removed()).unwrap_or_default();
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
@@ -3922,6 +3995,10 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
         if is_vs_installer(&u.id) && !extra.is_empty() {
             args.push("--custom".into());
             args.push(extra);
+        }
+        if let Some(switch) = every_user {
+            args.push("--custom".into());
+            args.push(switch.into());
         }
         let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
         let mut out = winget(&refs, INSTALL_TIMEOUT);
@@ -4074,17 +4151,22 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     let mut unconfirmed = String::new();
     // the version the result names: the offered one, unless a later one was confirmed instead
     let mut now_v = u.available.clone();
-    let copies = version_now(&u.id, &u.source);
+    let copies = version_after(u);
     let new_copy = copies.iter().find(|(_, v, _)| *v == u.available);
     let old_copy = copies.iter().find(|(_, v, _)| *v == u.installed);
     let side_by_side = copies.len() > 1 && new_copy.is_some() && old_copy.is_some();
     let old_shown = shown_old_version(u, arp);
+    let one_user = arp.is_some_and(|a| only_for_one_user(a, &product_codes));
     let judged = judged_copy(&copies, &u.installed, &u.available);
     let others: Vec<&str> = copies.iter().filter(|c| Some(*c) != judged).map(|c| c.1.as_str()).collect();
     if !side_by_side && !others.is_empty() {
         res.checks.push(tr!("ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们", list = others.join(&tr!("、"))));
     }
     match judged.map(|(_, v, a)| (v.clone(), a.clone())) {
+        _ if one_user => {
+            unconfirmed = tr!("新版本 {v} 只装给了当前的 Windows 用户，给整台电脑装的旧版本 {old} 没有被换掉，打开的可能还是旧版本。这台电脑只有你一个人用的话，卸载旧版本 {old} 就行", v = u.available, old = old_shown.clone());
+            res.checks.push(format!("⚠ {unconfirmed}"));
+        }
         _ if side_by_side => {
             res.verified = true;
             res.checks.push(tr!("✔ 已确认：新版本 {v} 已装好", v = u.available));
@@ -4210,7 +4292,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     } else {
         msg
     };
-    if side_by_side {
+    if side_by_side && !one_user {
         res.message = tr!("新版本 {v} 已装好，旧版本 {old} 还在", v = u.available, old = old_shown);
     }
     if reboot {
@@ -4319,7 +4401,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(&u.id), util::stamp()));
     let _ = fs::create_dir_all(&work);
     let approved = trust::new_version_approved(&u.id, &u.available);
-    let (inst, sig) = match fetch_checked(&u.id, Some(&u.available), "", &signers, approved, s, rep, item, &work) {
+    let (mut inst, sig) = match fetch_checked(&u.id, Some(&u.available), "", &signers, approved, s, rep, item, &work) {
         Ok(x) => x,
         Err(stopped) => {
             let _ = fs::remove_dir_all(&work);
@@ -4338,6 +4420,10 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
         return fail(res, tr!("没有替换：下载到的 {v} 和已装的是同一种安装包，可以直接更新，不用先卸载。请重新扫描后再更新", v = inst.version));
     }
     res.checks.push(tr!("✔ 新版本 {v} 已下载并检查过：官方哈希、{signer} 的数字签名、病毒扫描", v = inst.version, signer = sig.signer));
+    // asked while the old version is still there
+    if let Some(switch) = every_user_switch(&inst, arp) {
+        inst.custom = format!("{} {switch}", inst.custom).trim().to_string();
+    }
 
     let target = crate::uninstall::Target { key_name: arp.key_name.clone(), scope: arp.scope.clone(), x86: arp.x86 };
     let autostart = crate::startup::snapshot();
@@ -4371,7 +4457,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
     trust::remember_publisher(&u.id, &sig.signer, &inst.version);
     REPLACEABLE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| !i.eq_ignore_ascii_case(&u.id));
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
-    let copies = version_now(&u.id, &u.source);
+    let copies = version_after(u);
     res.verified = copies.iter().any(|(_, v, _)| same_version(v, &u.available));
     if !res.verified && !copies.is_empty() {
         let list: Vec<&str> = copies.iter().map(|c| c.1.as_str()).collect();
@@ -5812,7 +5898,7 @@ mod tests {
     /// download with progress through the pseudo console, then every check, nothing installed.
     /// With `RIGWISE_PREPARE_STOP=<seconds>` it is stopped after that time, as 停止 does, and the
     /// half-done download must be gone. `RIGWISE_PREPARE_OVER=<name>` takes the installed program
-    /// of that name as the copy to update, which decides scope and 32/64-bit:
+    /// of that name (or name and version) as the copy to update, which decides scope and 32/64-bit:
     /// Microsoft.DotNet.Runtime.8 over "Microsoft .NET Runtime - 8.0.34 (x64)".
     /// `cargo test --lib live_prepare -- --ignored --nocapture`
     #[test]
@@ -5824,11 +5910,15 @@ mod tests {
         // a fixed old version needs no waiting time; the newest may not be old enough
         s.release_wait = false;
         let u = AppUpdate { id: id.clone(), name: id.clone(), installed: "0".into(), available: String::new(), source: "winget".into(), ..Default::default() };
-        let over = std::env::var("RIGWISE_PREPARE_OVER").ok().map(|n| installed_apps().into_iter().find(|a| a.name == n).expect("not installed"));
+        let over = std::env::var("RIGWISE_PREPARE_OVER").ok().map(|n| installed_apps().into_iter().find(|a| a.name == n || format!("{} {}", a.name, a.version) == n).expect("not installed"));
         let t0 = Instant::now();
         let p = prepare(&u, over.as_ref(), &s, &crate::progress::Reporter::silent("apps"), &|| stop_after.is_some_and(|t| t0.elapsed().as_secs_f64() > t));
         println!("{:.1}s finished {} cancelled {}: {}", t0.elapsed().as_secs_f64(), p.finished, p.res.cancelled, p.res.message);
         println!("run directly: {:?}, other kind: {:?}", p.direct.as_ref().map(|i| (&i.itype, &i.arch, &i.scope, &i.version)), p.kind_change);
+        if let Some(i) = &p.direct {
+            println!("command line: {}", installer_args(i, "x", i.itype.split(':').next().unwrap_or(""), i.itype.split(':').nth(1).unwrap_or(&i.itype), "l.log"));
+        }
+        println!("for every user: {:?}, product codes {:?}", p.every_user, p.product_codes);
         println!("files: {:?}", fs::read_dir(&p.work).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()).unwrap_or_default());
         for c in &p.res.checks {
             println!("  {c:?}");
@@ -5861,6 +5951,48 @@ mod tests {
         assert_eq!(super::installer_args(&inno, "x.exe", "inno", "inno", "l.log"), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"l.log\"");
         let msi = InstallerInfo { itype: "msi".into(), upgrade: "REINSTALL=ALL".into(), ..Default::default() };
         assert_eq!(super::installer_args(&msi, "a b.msi", "msi", "msi", "l.log"), "/i \"a b.msi\" /quiet /norestart REINSTALL=ALL /l*v \"l.log\"");
+    }
+
+    #[test]
+    fn asked_again_until_there_is_an_answer() {
+        let mut n = 0;
+        let a = super::ask_until(|| { n += 1; if n < 3 { vec![] } else { vec![n] } }, |x: &[i32]| !x.is_empty(), 5, std::time::Duration::ZERO);
+        assert_eq!((a, n), (vec![3], 3));
+        // no answer at all: the first try and two more
+        n = 0;
+        assert!(super::ask_until(|| { n += 1; Vec::<i32>::new() }, |x| !x.is_empty(), 2, std::time::Duration::ZERO).is_empty());
+        assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn an_msi_over_a_copy_for_every_user_goes_in_for_every_user() {
+        // made-up product codes: no registration, so the uninstall entry decides
+        let all = arp("{00000000-1111-2222-3333-444444444444}", "machine");
+        let one = arp("{00000000-1111-2222-3333-444444444444}", "user");
+        let launcher = InstallerInfo { itype: "wix".into(), scope: "machine".into(), ..Default::default() };
+        assert_eq!(super::every_user_switch(&launcher, &all), Some("ALLUSERS=1"));
+        assert_eq!(super::every_user_switch(&launcher, &one), None);
+        assert_eq!(super::every_user_switch(&InstallerInfo { custom: "allusers=2 MSIINSTALLPERUSER=1".into(), ..launcher.clone() }, &all), None);
+        assert_eq!(super::every_user_switch(&InstallerInfo { scope: "user".into(), ..launcher.clone() }, &all), None);
+        assert_eq!(super::every_user_switch(&InstallerInfo { itype: "burn".into(), ..launcher.clone() }, &all), None);
+        assert!(!super::only_for_one_user(&all, &["{00000000-1111-2222-3333-555555555555}".into()]));
+    }
+
+    /// For whom Windows Installer keeps the MSI products of this PC (read-only).
+    #[test]
+    #[ignore]
+    fn live_msi_users() {
+        let apps = installed_apps();
+        let msi: Vec<_> = apps.iter().filter(|a| a.msi).collect();
+        let users = |a: &InstalledApp| super::msi_users(&a.key_name);
+        println!("{} MSI entries, {} for every user, {} in neither place", msi.len(), msi.iter().filter(|a| users(a).0).count(), msi.iter().filter(|a| users(a) == (false, false)).count());
+        for a in msi.iter().filter(|a| users(a).1 || a.name == "Python Launcher") {
+            println!("{} {} · entry {} · {:?} · for every user {}", a.name, a.version, a.scope, users(a), super::for_every_user(a));
+        }
+        for old in msi.iter().filter(|a| a.name == "Python Launcher") {
+            let other: Vec<String> = msi.iter().filter(|a| a.name == old.name).map(|a| a.key_name.clone()).collect();
+            println!("{} updated, the others its new version: only for one user {}", old.version, super::only_for_one_user(old, &other));
+        }
     }
 
     #[test]

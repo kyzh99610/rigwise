@@ -5564,5 +5564,6 @@
   "功率": "Consumo",
   "能测到的部件合计": "Total de los componentes que se pueden medir",
   "有部件暂时没给出功率，等它恢复": "Un componente no indica su consumo ahora mismo; esperando",
-  "功率合计 {w:.0} W（能测到的部件）": "Consumo total {w:.0} W (componentes que se pueden medir)"
+  "功率合计 {w:.0} W（能测到的部件）": "Consumo total {w:.0} W (componentes que se pueden medir)",
+  "新版本 {v} 只装给了当前的 Windows 用户，给整台电脑装的旧版本 {old} 没有被换掉，打开的可能还是旧版本。这台电脑只有你一个人用的话，卸载旧版本 {old} 就行": "La versión nueva {v} se instaló solo para el usuario actual de Windows. La versión antigua {old}, instalada para todo el PC, no se reemplazó, así que puede que se siga abriendo la antigua. Si solo tú usas este PC, basta con desinstalar la versión antigua {old}"
 }
