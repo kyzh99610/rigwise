@@ -1265,7 +1265,8 @@ const KEEP: &[(&[&str], &str)] = &[
 ];
 
 /// What a program is for, only where that is certain: "optional" = nothing the user works with depends on it,
-/// "keep" = something does. Asked last, after missing hardware, a missing file and a crash.
+/// "keep" = something does. Asked last, after missing hardware, a missing file and a crash; the hint of a
+/// crashed item to keep says both.
 const ROLES: &[(&str, &[&str], &str)] = &[
     // StartAUEP (AUEPMaster.exe), the "AMD User Experience Program Data Uploader" service (AUEPDU.exe)
     // and the logon task AMDInstallUEP (AMDInstallUEP.exe, "AMD Install User Experience Program",
@@ -1280,10 +1281,13 @@ const ROLES: &[(&str, &[&str], &str)] = &[
     ("optional", &["microsoftedgeautolaunch_"], tk!("Edge 浏览器：登录 Windows 后先在后台启动，不开窗口，这样打开时快一些。关掉后 Edge 照常能用。")),
     // what the tasks ASUSUpdateTaskMachine… and the service "asus" say of themselves in Windows
     ("keep", &["\\asus\\update\\asusupdate.exe"], tk!("华硕软件的自动更新程序（ASUS Update）：关掉后华硕的软件不会自动更新，安全更新也会晚到。")),
+    // the board's own fan control (Q-Fan in the BIOS) turns the fans; after the service crashed on the
+    // 13900KS (2026-12-24 00:37) it stayed off and the PC ran on for more than 4 hours
+    ("keep", &["\\asus\\asusfancontrolservice\\"], tk!("华硕主板的风扇控制服务，Armoury Crate 用它在 Windows 里调风扇。关掉后风扇仍由主板控制，照样会转，但在 Armoury Crate 里调过的风扇设置可能不起作用。")),
     // the services `armoury.rs` watches, and the tasks in Armoury Crate's own folder
     (
         "keep",
-        &["\\asus\\armourydevice\\", "\\asus\\armoury crate service\\", "\\asus\\rog live service\\", "\\lightingservice\\", "\\asus\\axsp\\", "\\asus\\asuscertservice\\", "\\asus\\asusfancontrolservice\\"],
+        &["\\asus\\armourydevice\\", "\\asus\\armoury crate service\\", "\\asus\\rog live service\\", "\\lightingservice\\", "\\asus\\axsp\\", "\\asus\\asuscertservice\\"],
         tk!("华硕 Armoury Crate 的一部分（灯光、风扇、外设等）：在用 Armoury Crate 就留着，关掉后这些功能可能不工作。"),
     ),
 ];
@@ -1297,7 +1301,18 @@ fn hint_for(it: &Item, hw: &Hardware, signer: &str) -> Option<Hint> {
     if it.missing {
         return Some(Hint { level: "gone".into(), text: tr!("程序文件已经不在了，这一项开机时不会运行。") });
     }
+    let role = ROLES.iter().find(|(_, any, _)| any.iter().any(|w| hay.contains(w)));
+    let unused = UNUSED.iter().find(|r| hw.known && r.fits(&hay)).filter(|r| !(r.has)(hw));
     if let Some(c) = &it.crash {
+        // never "turn it off if you don't need it" for something this PC uses
+        if let Some((_, _, role)) = role.filter(|(level, _, _)| *level == "keep" && unused.is_none()) {
+            let role = crate::i18n::t(role);
+            let text = match c.code {
+                Some(code) => tr!("{role}上次 {time} 启动后程序崩溃退出了（错误代码 {code}），现在多半没在运行。可以更新或重新安装它。", role, time = c.time, code = format!("0x{code:08X}")),
+                None => tr!("{role}最近 30 天 Windows 记录到它意外停止了 {n} 次，最近一次 {time}。经常这样的话，更新或重新安装它。", role, n = c.count, time = c.time),
+            };
+            return Some(Hint { level: "keep".into(), text });
+        }
         let text = match c.code {
             Some(code) => tr!("上次 {time} 启动后程序崩溃退出了（错误代码 {code}），现在多半没在运行。可以更新或重新安装它；用不上的话可以关掉。", time = c.time, code = format!("0x{code:08X}")),
             None => tr!("最近 30 天 Windows 记录到它意外停止了 {n} 次，最近一次 {time}。经常这样的话，更新或重新安装它；用不上的话可以关掉。", n = c.count, time = c.time),
@@ -1305,16 +1320,14 @@ fn hint_for(it: &Item, hw: &Hardware, signer: &str) -> Option<Hint> {
         return Some(Hint { level: "crash".into(), text });
     }
     if hw.known {
-        if let Some(r) = UNUSED.iter().find(|r| r.fits(&hay)) {
-            if !(r.has)(hw) {
-                return Some(Hint { level: "unused".into(), text: crate::i18n::t(r.text) });
-            }
+        if let Some(r) = unused {
+            return Some(Hint { level: "unused".into(), text: crate::i18n::t(r.text) });
         }
         if let Some((level, _, r)) = signed_rule(it, hw).filter(|(_, by, _)| *by == signer) {
             return Some(Hint { level: (*level).into(), text: crate::i18n::t(r.text) });
         }
     }
-    if let Some((level, _, text)) = ROLES.iter().find(|(_, any, _)| any.iter().any(|w| hay.contains(w))) {
+    if let Some((level, _, text)) = role {
         return Some(Hint { level: (*level).into(), text: crate::i18n::t(text) });
     }
     None
@@ -1767,7 +1780,20 @@ mod tests {
         assert!(x.level == "crash" && x.text.contains("0xC0000005") && x.text.contains("2026-12-15 04:41"), "{x:?}");
         it.crash = Some(Crash { code: None, count: 2, time: "2026-12-10 03:22".into() });
         let x = hint_for(&it, &h).expect("crash hint");
-        assert!(x.text.contains("2 次"), "{x:?}");
+        assert!(x.level == "crash" && x.text.contains("2 次") && x.text.contains("用不上的话可以关掉"), "{x:?}");
+        // the board's fan service: the same two stops, but it stays one to keep (13900KS, 2027-01-01)
+        let mut fan = item("\"C:\\Program Files (x86)\\ASUS\\AsusFanControlService\\2.05.06\\AsusFanControlService.exe\"", "AsusFanControlService");
+        let asus = Hardware { board: "asustek computer inc.".into(), known: true, ..Default::default() };
+        let plain = hint_for(&fan, &asus).expect("role");
+        assert!(plain.level == "keep" && plain.text.contains("照样会转"), "{plain:?}");
+        fan.crash = it.crash.clone();
+        // without ASUS hardware nothing needs it
+        assert!(hint_for(&fan, &h).is_some_and(|x| x.level == "crash" && x.text.contains("用不上的话可以关掉")));
+        let x = hint_for(&fan, &asus).expect("crash and role");
+        assert!(x.level == "keep" && x.text.starts_with(&plain.text) && x.text.contains("2 次") && !x.text.contains("用不上"), "{x:?}");
+        fan.crash = Some(Crash { code: Some(0xC000_0005), count: 1, time: "2026-12-15 04:41".into() });
+        let x = hint_for(&fan, &asus).expect("crash and role");
+        assert!(x.level == "keep" && x.text.contains("0xC0000005") && !x.text.contains("用不上"), "{x:?}");
     }
 
     fn hw(disks: &[&str], gpus: &[&str], usb: &[&str]) -> Hardware {

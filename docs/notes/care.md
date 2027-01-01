@@ -102,6 +102,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   the installed-programs search also matches the install folder's name ("quark" finds 夸克);
   a task whose last run ended in a crash (LastTaskResult 0xC0000005 / 0xC000001D / 0xC00000FD / 0xC0000374 / 0xC0000409 / 0xC0000602) and a service Windows saw end unexpectedly at least twice in 30 days (Service Control Manager 7031 / 7034, matched by the service key name in the event's binary data, not the localized display name) get the hint "crash" (崩溃过);
   checked on the 13900KS (2026-12-17): MSI Afterburner's logon task (0xC0000005) and AsusFanControlService (2 stops);
+  since 2027-01-01 a crashed item whose role is "keep" stays 建议保留 and tells of the crashes in its text, unless nothing on the PC needs it: the owner read “用不上的话可以关掉” under AsusFanControlService and asked whether the fans would stop (the board's own fan control turns them; the service adjusts them for Armoury Crate);
   the scan takes ~0.75 s with the extra wevtutil call)
 - A row says in words what the entry is (since 2026-12-27): the hint first, then “也叫” (`own_names`: the file's ProductName and FileDescription), the publisher and the file name; the whole command is in the tooltip, and on the page only when the maker is unknown or a host such as wscript runs a script.
   The owner looked for Task Manager's "ASUS-Driver-Update" on the 13900KS and didn't recognize the row "AsusDriverHub · ASUSTeK COMPUTER INC. · C:\…\ADU.exe".

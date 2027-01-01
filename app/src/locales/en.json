@@ -5565,5 +5565,8 @@
   "能测到的部件合计": "Parts that can be measured, total",
   "有部件暂时没给出功率，等它恢复": "One part gives no power right now; waiting for it",
   "功率合计 {w:.0} W（能测到的部件）": "Total power {w:.0} W (parts that can be measured)",
-  "新版本 {v} 只装给了当前的 Windows 用户，给整台电脑装的旧版本 {old} 没有被换掉，打开的可能还是旧版本。这台电脑只有你一个人用的话，卸载旧版本 {old} 就行": "The new version {v} was installed only for the current Windows user. The old version {old}, installed for the whole PC, wasn't replaced, so the old one may still be what opens. If you're the only one who uses this PC, just uninstall the old version {old}"
+  "新版本 {v} 只装给了当前的 Windows 用户，给整台电脑装的旧版本 {old} 没有被换掉，打开的可能还是旧版本。这台电脑只有你一个人用的话，卸载旧版本 {old} 就行": "The new version {v} was installed only for the current Windows user. The old version {old}, installed for the whole PC, wasn't replaced, so the old one may still be what opens. If you're the only one who uses this PC, just uninstall the old version {old}",
+  "华硕主板的风扇控制服务，Armoury Crate 用它在 Windows 里调风扇。关掉后风扇仍由主板控制，照样会转，但在 Armoury Crate 里调过的风扇设置可能不起作用。": "ASUS's fan control service for the motherboard; Armoury Crate uses it to adjust the fans from Windows. Turned off, the fans are still controlled by the motherboard and keep spinning, but fan settings you made in Armoury Crate may stop working.",
+  "{role}最近 30 天 Windows 记录到它意外停止了 {n} 次，最近一次 {time}。经常这样的话，更新或重新安装它。": "{role} In the last 30 days Windows saw it stop unexpectedly {n|once|{n} times}, the last time at {time}. If this keeps happening, update or reinstall it.",
+  "{role}上次 {time} 启动后程序崩溃退出了（错误代码 {code}），现在多半没在运行。可以更新或重新安装它。": "{role} After it started at {time}, the program crashed (error code {code}) and is most likely not running now. You can update or reinstall it."
 }
