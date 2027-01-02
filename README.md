@@ -44,7 +44,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 ### Updates
 
 - **Apps.** Finds new versions through [winget](https://learn.microsoft.com/windows/package-manager/), shows download progress, and downloads the next app while the current one installs. Programs that winget doesn't know are marked with how they get their updates. Updating Microsoft 365 doesn't bring back the Office apps you removed.
-- **Drivers.** Asks Windows Update, searches the Microsoft Update Catalog for your devices' hardware IDs, and compares Intel, AMD and NVIDIA drivers with the newest ones on the makers' own sites. One click installs a driver, after a restore point. A download that breaks off goes on where it was, and you can skip a driver that takes too long.
+- **Drivers.** Asks Windows Update, searches the Microsoft Update Catalog for your devices' hardware IDs, and compares Intel, AMD and NVIDIA drivers with the newest ones on the makers' own sites. One click installs a driver, after a restore point. A download that breaks off goes on where it was, and you can skip a driver that takes too long. When Windows reports a device as faulty, you can restart just that device, which sometimes brings it back.
 - **Windows.** Installs Windows updates. When one fails, RigWise explains the error code and offers repairs, mildest first.
 - **BIOS.** Lists published security fixes that your BIOS is missing. On ASUS boards and laptops and on Colorful boards it also shows the newest BIOS version. On ASRock boards it opens your model's BIOS page.
 

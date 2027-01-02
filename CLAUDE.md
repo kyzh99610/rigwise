@@ -142,7 +142,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `sensors.rs` `power.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |
 | `main.ts` `styles.css` `i18n.ts` `feedback.rs`, page tests | `window.md` | the 简洁 sidebar stays at five entries |
-| `lib.rs` `startup_guard.rs` `elevation.rs` `instance.rs` `settings.rs` `updater.rs` `util.rs` `system.rs` `crashlog.rs` `crashfiles.rs` `portable.rs` `rescue.rs` `rescue_ui.rs` `regf.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |
+| `lib.rs` `startup_guard.rs` `elevation.rs` `instance.rs` `settings.rs` `updater.rs` `util.rs` `system.rs` `devrestart.rs` `crashlog.rs` `crashfiles.rs` `portable.rs` `rescue.rs` `rescue_ui.rs` `regf.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |
 | installer, `release.yml`, versions | `release.md` | only the lead publishes |
 
 What was checked on which PC (dated, with HWiNFO's values beside RigWise's): `pcs/13900ks.md` (the lead's PC), `pcs/7950x3d.md`, `pcs/8700g.md`, `pcs/9700x.md`, `pcs/9950x.md`, `pcs/9950x-colorful.md`, `pcs/9800x3d.md`, `pcs/9800x3d-carrara.md`, `pcs/9800x3d-ocf.md`, `pcs/7700x.md`, `pcs/7800x3d.md`, `pcs/bd790i.md`, `pcs/5980hx.md` (laptop), `pcs/aero15.md` (laptop).

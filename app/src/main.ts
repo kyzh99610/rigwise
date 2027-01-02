@@ -11,7 +11,7 @@ logErrors("main window");
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
-type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; harmless: boolean; usb_place: string };
+type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; harmless: boolean; usb_place: string; instance: string; can_restart: boolean };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
   gpus: Gpu[]; problem_devices: Problem[]; problems_unread?: boolean; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
@@ -301,6 +301,8 @@ interface Guard { when: string; stop: string; unsure: boolean; version: string; 
 const S = {
   page: "home" as Page,
   sys: null as SysInfo | null, sysErr: "", admin: false,
+  /** what a restarted device that still has its fault was left with, by instance id */
+  devTried: {} as Record<string, string>,
   settings: null as Settings | null, settingsErr: "",
   settingsTrouble: null as SettingsTrouble | null,
   /** as last read from the file or written to it: tells what was changed in this window */
@@ -1197,6 +1199,8 @@ async function loadSys() {
     S.rebootPending = S.sys.reboot_pending;
     // the driver page's list and the overview's count are the driver scan's: the same devices, read later
     if (S.drv && !S.sys.problems_unread) S.drv.problem_devices = S.sys.problem_devices;
+    // one that works again may fail again some day: that is a new story
+    if (!S.sys.problems_unread) for (const k of Object.keys(S.devTried)) if (!S.sys.problem_devices.some((p) => p.instance === k)) delete S.devTried[k];
   } catch (e) {
     S.sysErr = errText(e);
   }
@@ -3574,6 +3578,35 @@ async function rescanDevices() {
   }
 }
 
+/** Windows stops a device with a fault and starts it again; what came of it stays in the device's row. */
+async function restartDevice(instance: string) {
+  const what = t("重启设备");
+  if (!S.admin) return askAdmin(what);
+  if (refuseWhileBusy()) return;
+  const p = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).find((x) => x.instance === instance);
+  if (!p) return;
+  const r = await modal({
+    title: t("重启这个设备？"),
+    body: t("{name}\n\nWindows 会把它停下再启动一次，和拔掉重插差不多，一般十几秒就好。不装驱动，也不删任何东西。\n\n现在没有别的设备连在它上面。", { name: p.name }),
+    ok: t("重启这个设备"),
+  });
+  if (r !== "ok" || refuseWhileBusy()) return;
+  delete S.devTried[instance];
+  startJob("device", what, null, []);
+  if (S.job) S.job.message = t("正在重启 {name}，然后看几秒它是不是正常…", { name: p.name });
+  render();
+  try {
+    const out = await invoke<{ fixed: boolean; text: string }>("restart_device", { instance });
+    if (out.fixed) toast(out.text, "ok");
+    else S.devTried[instance] = out.text;
+  } catch (e) {
+    handleErr(e, what);
+  } finally {
+    await endJob();
+  }
+  await loadSys();
+}
+
 /** A repair step button from an error explanation or a health check. */
 function fixStep(step: string, kb = "", title = "") {
   switch (step) {
@@ -4213,7 +4246,9 @@ function errNote(msg: string, act: string) {
 /** One row of a problem-device table; a USB device also says which hub port it is in and what else is on that hub. */
 function problemRow(p: Problem) {
   const place = p.usb_place ? `<div class="muted small">${esc(p.usb_place)}</div>` : "";
-  return `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}${place}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`;
+  const tried = S.devTried[p.instance];
+  const again = p.can_restart ? `<div class="dev-act"><button class="btn sm" data-act="restart-device" data-id="${esc(p.instance)}" ${S.busy ? "disabled" : ""}>${esc(t("重启这个设备"))}</button></div>` : "";
+  return `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}${place}${tried ? `<div class="note warn">${esc(tried)}</div>` : ""}${again}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`;
 }
 
 /** The safety check's card: green, yellow, red or, when it couldn't be read, neither. */
@@ -4418,7 +4453,7 @@ function pageHome() {
     ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : S.stUnread.length ? t("{list} 这次没查成", { list: S.stUnread.join(t("、")) }) : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0 && !S.stUnread.length)}
     ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : regIgnored() ? t("没有新问题，忽略了 {n} 条", { n: regIgnored() }) : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
-  ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
+  ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.can_restart) ? t("设备管理器里有 {n} 个设备工作不正常。下面有“重启这个设备”按钮的，先点它试一次；还不行，再去“驱动更新”页看看有没有驱动。", { n: problems.length }) : problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
        .map(problemRow)
        .join("")}</table></div>` : ""}
@@ -7317,6 +7352,7 @@ document.addEventListener("click", async (ev) => {
     case "vendor-open": void openVendorTool(el.dataset.tool ?? ""); break;
     case "vendor-install": void installVendorTool(el.dataset.tool ?? ""); break;
     case "rescan-devices": void rescanDevices(); break;
+    case "restart-device": void restartDevice(id); break;
     case "armoury-repair": void repairArmoury(); break;
     case "armoury-lights": void repairLights(); break;
     case "armoury-clean": void cleanLights(); break;

@@ -148,6 +148,11 @@ pub struct ProblemDevice {
     /// For a USB device: which hub port it is plugged into and what else is on that hub, ready to
     /// show (`usb_place_text`); empty for other devices.
     pub usb_place: String,
+    /// Windows' instance id, by which the page names the device to restart. It can hold a serial number:
+    /// never in a log, a report or anything else that leaves the PC.
+    pub instance: String,
+    /// Stopping and starting it again may help, and nothing hangs on it (`devrestart::offered`).
+    pub can_restart: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -488,7 +493,7 @@ fn filetime_local_date(ft: u64) -> String {
 
 /// Hardware ids Windows gives a USB device that did not answer when it was plugged in: a cable,
 /// port, power or device fault that no driver can fix (seen 2026-12-13, code 43).
-fn usb_link_failure(hwid: &str) -> bool {
+pub(crate) fn usb_link_failure(hwid: &str) -> bool {
     let h = hwid.to_ascii_uppercase();
     [
         r"USB\DEVICE_DESCRIPTOR_FAILURE",
@@ -562,6 +567,7 @@ pub fn problem_devices(w: &WMIConnection) -> Result<Vec<ProblemDevice>, String> 
         if left {
             p.meaning = tr!("这是拆下的 NVIDIA 显卡留下的，不用装驱动：到“卸载软件”页的“卸载残留”里清理掉就行");
             p.driver_may_help = false;
+            p.can_restart = false;
         }
         p
     })
@@ -596,6 +602,7 @@ fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) 
     let usb = usb_link_failure(&hardware_id);
     let lights = code == 28 && card_lights(&hardware_id);
     let harmless = lights || code == 28 && drive_extra(&hardware_id);
+    let can_restart = crate::devrestart::offered(code, &hardware_id, instance);
     ProblemDevice {
         name: if name.is_empty() { tr!("未知设备") } else { name },
         code,
@@ -622,6 +629,8 @@ fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) 
                 usb_place_text(&p)
             })
             .unwrap_or_default(),
+        instance: instance.to_string(),
+        can_restart,
     }
 }
 
@@ -803,7 +812,7 @@ fn usb_place_text(p: &UsbPlace) -> String {
     s
 }
 
-fn devnode(instance: &str) -> Option<u32> {
+pub(crate) fn devnode(instance: &str) -> Option<u32> {
     use windows::core::HSTRING;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS};
     let mut n = 0u32;
@@ -835,7 +844,7 @@ fn node_u32(n: u32, prop: u32) -> Option<u32> {
     (unsafe { CM_Get_DevNode_Registry_PropertyW(n, prop, None, Some(&mut v as *mut u32 as *mut _), &mut len, 0) } == CR_SUCCESS && len == 4).then_some(v)
 }
 
-fn node_text(n: u32, prop: u32) -> String {
+pub(crate) fn node_text(n: u32, prop: u32) -> String {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_Registry_PropertyW, CR_SUCCESS};
     let mut buf = [0u16; 256];
     let mut len = (buf.len() * 2) as u32;
@@ -887,7 +896,7 @@ fn first_install(n: u32) -> Option<u64> {
 }
 
 /// A device property that is a FILETIME.
-fn node_time(n: u32, key: &windows::Win32::Foundation::DEVPROPKEY) -> Option<u64> {
+pub(crate) fn node_time(n: u32, key: &windows::Win32::Foundation::DEVPROPKEY) -> Option<u64> {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
     use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_FILETIME};
     let mut ty = DEVPROPTYPE(0);

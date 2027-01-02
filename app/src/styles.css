@@ -225,6 +225,8 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cu
 .note.warn { background: var(--warn-soft); color: var(--warn-ink); }
 .setting .d.warn-text { color: var(--warn); }
 .tbl + .note { margin-top: 12px; }
+.tbl td .note { margin: 8px 0 0; padding: 8px 12px; }
+.dev-act { margin: 8px 0 2px; }
 .note.bad { background: var(--bad-soft); color: var(--bad-ink); }
 .note.err-note { display: flex; align-items: center; gap: 12px; }
 .note.ok { background: var(--ok-soft); color: var(--ok-ink); }

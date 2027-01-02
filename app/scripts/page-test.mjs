@@ -1127,6 +1127,73 @@ const CASES = {
     }
   },
 
+  /** restarting a device with a fault: the button only where the backend offers it, a question first, and the
+   *  row says what came of it */
+  async restartdev(out) {
+    const hub = { name: "SAMPLE HUB", code: 43, meaning: "SAMPLE MEANING", hardware_id: "SAMPLE", driver_may_help: true, harmless: false, usb_place: "", instance: "USB\\HUB&1", can_restart: true };
+    const card = { ...hub, name: "SAMPLE CARD", instance: "PCI\\CARD&1", can_restart: false };
+    const given = (list, more = {}) => { const a = structuredClone(FINE); a.get_system_info.problem_devices = a.scan_drivers.problem_devices = list; a.get_system_info.is_admin = true; return Object.assign(a, more); };
+    const buttons = () => js(`[...document.querySelectorAll('#main [data-act="restart-device"]')].map((x) => x.dataset.id + (x.disabled ? " off" : "")).join()`);
+    const ask = () => js(`(async () => { document.querySelector('#main [data-act="restart-device"]').click(); await __until(() => document.querySelector(".modal")); return document.querySelector(".modal").innerText; })()`);
+    const answer = (m) => js(`(async () => { document.querySelector('.modal [data-m="${m}"]').click(); await new Promise((r) => setTimeout(r, 250)); })()`);
+    const sent = () => js(`__args.filter((x) => x[0] === "restart_device").map((x) => x[1].instance).join()`);
+    const text = () => js(`document.querySelector("#main").innerText`);
+    for (const page of ["home", "drivers"]) {
+      await open(given([hub, card], { restart_device: { fixed: false, text: "SAMPLE STILL BROKEN" } }));
+      await go(page);
+      if (await buttons() !== hub.instance) out.push(`${page}: the button is on ${await buttons()}`);
+      if (page === "home" && !(await text()).includes("先点它试一次")) out.push("the overview doesn't say to try the restart first");
+      const q = await ask();
+      for (const x of ["SAMPLE HUB", "停下再启动一次", "不装驱动"]) if (!q.includes(x)) out.push(`${page}: the question doesn't say ${x}`);
+      await answer("cancel");
+      if (await sent()) out.push(`${page}: cancelled, but the device was restarted`);
+      await ask();
+      await js(`__hold.restart_device = new Promise((r) => (window.__go = r)); 0`);
+      await answer("ok");
+      if (await sent() !== hub.instance) out.push(`${page}: sent ${await sent()}`);
+      if (await buttons() !== `${hub.instance} off`) out.push(`${page}: while it runs the button is ${await buttons()}`);
+      if (!(await js(`document.querySelector(".job")?.innerText ?? ""`)).includes("正在重启 SAMPLE HUB")) out.push(`${page}: nothing says that it runs`);
+      await js(`(async () => { __go(); delete __hold.restart_device; await __until(() => document.querySelector("#main").innerText.includes("SAMPLE STILL BROKEN")); })()`);
+      const row = await js(`[...document.querySelectorAll("#main tr")].find((x) => x.innerText.includes("SAMPLE HUB"))?.innerText ?? ""`);
+      if (!row.includes("SAMPLE STILL BROKEN") || await buttons() !== hub.instance) out.push(`${page}: the row says ${row}, the button is ${await buttons()}`);
+      // it works now: the row goes, and a later fault starts without the old answer
+      await js(`(async () => { __answers.restart_device = { fixed: true, text: "SAMPLE WORKS" }; __answers.get_system_info.problem_devices = [${JSON.stringify(card)}]; 0 })()`);
+      await ask();
+      await js(`(async () => { document.querySelector('.modal [data-m="ok"]').click(); await __until(() => !document.querySelector("#main").innerText.includes("SAMPLE HUB")); })()`);
+      if ((await text()).includes("SAMPLE HUB") || await buttons()) out.push(`${page}: it works again and is still listed`);
+      if (!(await js(`document.body.innerText`)).includes("SAMPLE WORKS")) out.push(`${page}: nothing says that it works again`);
+    }
+    // refused by Windows: said, and the row stays as it was
+    await open(given([hub]), { fail: ["restart_device"] });
+    await ask();
+    await answer("ok");
+    if (!(await js(`document.body.innerText`)).includes("restart_device failed") || await buttons() !== hub.instance) out.push("a refused restart isn't said");
+    // without administrator rights the question is the one for them
+    const plain = given([hub]);
+    plain.get_system_info.is_admin = false;
+    await open(plain);
+    if (!(await ask()).includes("以管理员身份重新打开")) out.push("without administrator rights nothing asks for them");
+    await answer("cancel");
+    if (await sent()) out.push("restarted without administrator rights");
+    if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "en", "de"]) {
+      const words = lang === "zh-CN" ? {} : JSON.parse(fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8")), say = (k, v = {}) => Object.entries(v).reduce((x, [a, b]) => x.replace(`{${a}}`, b), words[k] ?? k);
+      const a = given([{ ...hub, name: "Generic SuperSpeed USB Hub", hardware_id: "USB\\VID_174C&PID_3074&REV_0001", meaning: say("设备报告了问题（常见于显卡/USB）"), usb_place: say("插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。", { hub: "Intel(R) USB 3.20 eXtensible Host Controller", port: 24 }) }], { restart_device: { fixed: false, text: say("重启过了，问题还在（代码 {code}）。拔掉这个设备和插在它上面的东西，关机并断开电源半分钟，再开机看看。还不行，可能是设备、线或接口坏了。", { code: 43 }) } });
+      await open(a, { lang });
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
+      const shot = async (name) => fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `restartdev-${name}-${lang}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      await js(`document.querySelector('#main [data-act="restart-device"]').scrollIntoView({ block: "center" })`);
+      await shot("row");
+      await ask();
+      await sleep(300);
+      await shot("ask");
+      await answer("ok");
+      await js(`document.querySelector('#main [data-act="restart-device"]').scrollIntoView({ block: "center" })`);
+      await sleep(200);
+      await shot("still");
+      await cdp("Emulation.clearDeviceMetricsOverride");
+    }
+  },
+
   /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
    *  what it may miss, and the window shows what the backend says of the pace */
   async gentle(out) {

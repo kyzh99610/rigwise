@@ -12,6 +12,7 @@ mod armoury;
 mod cleanup;
 mod disk;
 mod drivers;
+mod devrestart;
 mod intelcat;
 mod amddrv;
 mod vendortools;
@@ -1415,6 +1416,18 @@ async fn rescan_devices() -> Result<String, String> {
     blocking(|| {
         let o = util::run("pnputil.exe", &["/scan-devices"], std::time::Duration::from_secs(120))?;
         if o.ok() { Ok(tr!("已重新检测硬件")) } else { Err(o.stdout.trim().to_string()) }
+    })
+    .await?
+}
+
+/// Stop a device that Windows shows with a fault and start it again (devrestart.rs).
+#[tauri::command]
+async fn restart_device(state: State<'_, AppState>, instance: String) -> Result<devrestart::Outcome, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("重启设备"))?;
+    blocking(move || {
+        let _g = guard;
+        devrestart::restart(&instance)
     })
     .await?
 }
@@ -2975,6 +2988,7 @@ pub fn run() {
             enable_orphans,
             show_orphans,
             rescan_devices,
+            restart_device,
             open_settings,
             hw_info,
             hw_tips,
