@@ -133,7 +133,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The backend looks the device up again by its instance id before it touches it; one that Windows no longer calls faulty is left alone.
   It counts as working only after four good looks in a row, a second apart (`settled`); a device that still has its fault keeps its row, with what is left to try.
   The instance id can hold a serial number, so the log names the hardware id only.
-  Not tried yet: this way of restarting on a real device with a fault (the hub was cleared by pnputil before the code was written), a veto by Windows, Windows 10.
+  `live_restart_device` really restarted that hub, which worked at the time (13900KS, 2027-01-01 23:50, elevated, nothing on its USB 3 side): both calls succeeded, Windows gave it a new arrival time, and it ran again within the first look; a headset receiver on the same hub's USB 2.0 side stayed connected.
+  Not tried yet: a device that has a fault at that moment (the hub's was cleared by pnputil before the code was written), the button in the window, a veto by Windows, Windows 10.
   `live_restart_offers` changes nothing; `live_restart_device` really restarts the one device named in `RIGWISE_RESTART_DEVICE` and does nothing without it.
 - Found on the 9950X / X870E APEX (2026-12-19): "Unknown USB Device (Port Reset Failed)" on port 3 of the 4-port hub (18DC:0B05) in an ROG Throne Qi headset stand, beside the stand's own GHS80 and Throne Qi parts (ports 1, 2) and an ROG BALTEUS Qi mousepad (port 4);
   the owner said the mousepad's second plug, a pass-through lead, sat in port 3 with a Keychron M5 mouse at its end.
