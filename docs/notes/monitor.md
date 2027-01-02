@@ -118,6 +118,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - It is built from a spawned thread (building a window on the event-loop thread can hang), lazily on the first hover, with the main window's `additional_browser_args` (WebView2 windows that share a user-data folder must use the same ones).
 - The page reports its height (`flyout_fit`); `tray::fit` grows the window by the frame (an undecorated window with a shadow loses ~14 px to it), sits next to the taskbar on any side, and above the hidden-icons popup when the icon is in there (WindowFromPoint → root window rect).
 - A click or leaving the icon hides it; closing the main window ends the app (the hidden panel would keep it alive).
+- Its highest graphics temperature is the hottest card's, with the card's name when there are several (`panel` in the page tests).
+  Up to 0.11.9 it was the first card's that had one, always the NVIDIA card beside others: found on the COLORFUL X870E bench with an RTX 4060 Ti, an Arc B580 and the 9950X's own graphics (2027-01-02).
+- `names.ts` shortens the cards' names for both windows; graphics without a model number keep their family ("Radeon Graphics"), which were just "Graphics" before.
 - Checked on the 13900KS (3440×1440, taskbar at the bottom, icon in the hidden-icons popup, not elevated): hover, click and leave.
 - Checked on the AERO 15 laptop (3840×2160 at 250 %, auto-hidden taskbar at the bottom, icon on the taskbar;
   the installed 0.7.6 elevated, the debug build with normal rights) by posting tray-icon's callback message (6002 with WM_MOUSEMOVE / WM_LBUTTONUP, icon uID 2) to the app's `tray_icon_app` window, because injected mouse input reaches that remote-desktop session's tray icons only now and then: one move shows the panel, it hides about 0.25 s after the cursor leaves, a click keeps it away until then.

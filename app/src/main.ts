@@ -6,6 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { t, tk, count, num, lang, langInfo, initI18n } from "./i18n";
 import { logErrors } from "./errors";
+import { gpuShort } from "./names";
 
 logErrors("main window");
 
@@ -8756,11 +8757,6 @@ function monMem(s: Snapshot) {
   <p class="muted small">${esc(t("已提交 = 程序申请了的内存（包括放在页面文件里的部分），接近上限时程序会报内存不足。"))}</p>`;
 }
 
-/** "AMD Radeon RX 9070 XT" → "RX 9070 XT", "NVIDIA GeForce RTX 4090" → "RTX 4090" */
-function gpuShort(n: string) {
-  return n.replace(/\((TM|R)\)|™|®/gi, "").replace(/^\s*(NVIDIA|AMD|Intel)\s+/i, "").replace(/^(GeForce|Radeon|Arc)\s+/i, "").replace(/\s+Graphics$/i, "").trim() || n;
-}
-
 /** Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)") */
 const sameGpu = (a: string, b: string) => {
   const k = (x: string) => x.replace(/\((TM|R)\)|™|®/gi, "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -8823,7 +8819,8 @@ function monGpu(s: Snapshot) {
   // after a driver swap NVML stays off until RigWise is reopened: say so where the readings are missing
   if (s.nvml_reopen && (unread.some((e) => isNv(e.name)) || !s.gpus.length))
     h = `<div class="note warn">${esc(t("NVIDIA 显卡的温度、频率和功耗暂时读不到：显卡驱动换过了，要完全退出机灵（托盘图标右键 → 退出）再打开才能读到新驱动的数据。下面只有 Windows 提供的占用和显存。"))}</div>` + h;
-  if (s.cards.some((a) => a.vendor === "Intel")) h += `<p class="muted small">${esc(t("Intel 显卡的数据来自显卡驱动。它给的功耗是显卡芯片的，不含显存和供电损耗，所以比整张卡的低。"))}</p>`;
+  // the B580 with driver 32.0.101.9261 gives the whole card's power too (6252 did not): both stand there by name
+  if (s.cards.some((a) => a.vendor === "Intel" && a.board_power == null && !a.known.includes("tbp"))) h += `<p class="muted small">${esc(t("Intel 显卡的数据来自显卡驱动。它给的功耗是显卡芯片的，不含显存和供电损耗，所以比整张卡的低。"))}</p>`;
   if (s.cards.some((a) => a.vendor === "AMD"))
     h += `<p class="muted small">${esc(t("AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。"))}</p>`;
   if (s.gpus.length) h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;

@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t, num, initI18n } from "./i18n";
 import { logErrors } from "./errors";
+import { gpuShort } from "./names";
 
 logErrors("tray panel");
 
@@ -46,9 +47,6 @@ function bits(bytes: number) {
 function duration(s: number) {
   const m = Math.floor(s / 60);
   return m < 60 ? t("{n} 分钟", { n: Math.max(1, m) }) : t("{h} 小时 {m} 分", { h: Math.floor(m / 60), m: m % 60 });
-}
-function gpuShort(n: string) {
-  return n.replace(/\((TM|R)\)|™|®/gi, "").replace(/^\s*(NVIDIA|AMD|Intel)\s+/i, "").replace(/^(GeForce|Radeon|Arc)\s+/i, "").replace(/\s+Graphics$/i, "").trim() || n;
 }
 const sameGpu = (a: string, b: string) => {
   const k = (x: string) => x.replace(/\((TM|R)\)|™|®/gi, "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -209,8 +207,10 @@ function render() {
   const peaks: string[] = [];
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   if (ct) peaks.push(`CPU ${fx(ct.max)} °C`);
-  const gt = s.gpus.map((g) => rd(`gpu${g.index}_temp`)).concat(s.cards.filter((a) => !a.integrated).map((a) => rd(`${a.key}_temp`))).find((x) => x?.max != null);
-  if (gt) peaks.push(`${t("显卡")} ${fx(gt.max)} °C`);
+  // the hottest card, by its name when there are several
+  const cards = [...s.gpus.map((g) => ({ name: g.name, key: `gpu${g.index}` })), ...s.cards.filter((a) => !a.integrated)];
+  const gt = cards.map((c) => ({ name: c.name, max: rd(`${c.key}_temp`)?.max ?? -1 })).filter((c) => c.max >= 0).sort((a, b) => b.max - a.max)[0];
+  if (gt) peaks.push(`${cards.length > 1 ? gpuShort(gt.name) : t("显卡")} ${fx(gt.max)} °C`);
   const foot: string[] = [];
   if (peaks.length && s.seconds >= 60) foot.push(t("{time}内最高温度：{list}", { time: duration(s.seconds), list: peaks.join(" · ") }));
   if (!s.background) foot.push(t("后台监测已关闭，只在鼠标停在图标上时测量（设置里可以打开）。"));
