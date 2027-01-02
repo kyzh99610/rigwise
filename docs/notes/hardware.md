@@ -149,10 +149,12 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - Power and load are the growth of the energy and activity counters over their own time stamp; the first reading after opening has neither.
   The chip's counter jumps on an idle B580, up to 86–90 W beside the card's 21 W (driver 32.0.101.9261, Colorful bench, 2026-12-30): a chip can't take more than its card, so such a value is left out (`odd_power`), counts for no highest value, and the row says why.
   Below 0.5 W no power is shown: in the last moment before the card sleeps the time runs on and the energies stand still.
+  A lowest value of 1 W or less doesn't have to come from there: awake and below 1 % load the whole card's power swings from second to second, 1.0 to 15.8 W over 13 readings, 7.8 W on average (same bench, 0.11.8, 2027-01-02).
 - Without a display an idle card goes to sleep (D3) about 1 s after a reading; the driver then answers with success and no value at all (same bench, same day).
   Up to 0.10.0 its rows vanished without a word; since then they stay, empty (`CardLive.known`: the readings the card has given so far), and the monitor and the tray panel say that the card sleeps (`asleep`).
   The library is never opened again for a sleeping card, because `ctlInit` wakes it.
-  The fix is tested on made-up readings only (page test `asleep`, 13900KS); the bench with the B580 is to look at it.
+  Seen on the real card (same bench, 0.11.8, 2027-01-02): asleep for 14 s, its recording columns were empty all that time, the graphics tab kept its tiles with a dash and the line that it sleeps, and the card stayed in D3 while RigWise went on reading.
+  The list of all sensors, the tiles on top and the tray panel were not looked at while it slept (page test `asleep` covers them with made-up readings).
 - The card has a PCIe switch of its own (8086:E2FF / E2F0), and Windows records Gen1 x1 for the chip behind it: the slot link, its maximum and Resizable BAR come from `igcl::bus`, found by PCI bus number.
 - Integrated Intel graphics are left out of the live readings until somebody has compared them, and the library isn't even started without an Intel graphics card in the PC (`has_card`, told from the device names, without asking the driver; looked at again with the usual one-minute retry, so a new card is found).
   Beside a card they keep their place in the list (`card_key`) but are asked for nothing after the driver has called them integrated.

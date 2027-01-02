@@ -269,3 +269,7 @@ Also checked there: Colorful's download page (`bios.md`), AMD's null driver for 
 - The 9950X's own graphics: 44–45 °C; Task Manager 44 °C.
 - The driver page calls all three drivers current; the tiles leave the processor's graphics out, because no monitor hangs on them, and the table and the graphics tab have all three.
 - Found there: the tray panel's highest temperature, its name for the processor's graphics and the line on Intel's power (`monitor.md`, `hardware.md`).
+- The B580 between two AI runs, recorded second by second: 01:00:51 memory freed (0.10 GB) and 42 W, 01:00:52 to 01:01:05 no value at all, 01:01:06 awake again, temperature and clock at once, load and power from the second reading on.
+  Windows had it in D3 before and after each of three pictures of RigWise's window (01:00:53 to 01:01:04); the graphics tab said that the card is asleep.
+  The pause before it, some 6 s of idling at 00:59:58, was too short: it stayed awake.
+- Once the chip's power came out above the whole card's 0.99 W (01:01:19, awake) and was left out, as intended.
