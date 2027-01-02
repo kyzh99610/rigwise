@@ -145,6 +145,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - The structures follow igcl_api.h (1.1, v306, read 2026-12-25); the test `layout` holds the sizes and offsets Microsoft's compiler gives for it, which caught a flattened nested structure at once.
   Intel's licence lets the header be used "solely for use on Intel platforms", so it isn't in the repository.
 - A value counts only in the unit expected for it, and a counter that stands at 0 isn't taken for one: the B580 (driver 32.0.101.6252) says it has the whole card's energy and gives 0 J for ever, so no whole-card power is shown; with driver 32.0.101.9261 it counts, 67–71 W beside the chip's 45–47 W (Colorful X870E bench, 2027-01-01).
+  The graphics tab says that Intel's power is the chip's alone only when the card gives no whole-card power; up to 0.11.9 it said so right under the whole card's 67 W (2027-01-02).
 - Power and load are the growth of the energy and activity counters over their own time stamp; the first reading after opening has neither.
   The chip's counter jumps on an idle B580, up to 86–90 W beside the card's 21 W (driver 32.0.101.9261, Colorful bench, 2026-12-30): a chip can't take more than its card, so such a value is left out (`odd_power`), counts for no highest value, and the row says why.
   Below 0.5 W no power is shown: in the last moment before the card sleeps the time runs on and the energies stand still.

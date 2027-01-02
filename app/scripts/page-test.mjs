@@ -113,12 +113,17 @@ let shim = "";
 /** Opens the page anew with these answers and waits until its first scans are done. `store`: what an earlier
  *  start left in localStorage; `slow`: commands that take this many milliseconds; `until`: what to wait for
  *  instead of the end of the scans. */
-async function open(answers, { lang = "zh-CN", fail = [], store = {}, slow = {}, until = "" } = {}) {
+async function open(answers, { lang = "zh-CN", fail = [], store = {}, slow = {}, until = "", page = "" } = {}) {
   if (shim) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: shim });
   shim = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SHIM(answers, lang, fail, store, slow) })).identifier;
-  await cdp("Page.navigate", { url });
+  await cdp("Page.navigate", { url: url + page });
   for (let i = 0; i < 200; i++) {
     await sleep(50);
+    // the tray's panel has no sidebar: it stands once its first row does
+    if (page) {
+      if (await js(`!!document.querySelector("#fly .row")`).catch(() => false)) return;
+      continue;
+    }
     if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("${answers.startup_held ? "startup_held" : "scan_drivers"}") && ${until || `!document.querySelector("#main .spin")`}`).catch(() => false)) return;
   }
   throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
@@ -2156,10 +2161,51 @@ const CASES = {
       if (page.includes(WHY) !== sleeps) out.push(`${name}: the card ${sleeps ? "doesn't say" : "says"} that it sleeps`);
       if (page.includes("驱动给的数比整张卡的还高") === sleeps) out.push(`${name}: why the chip has no power is ${sleeps ? "said" : "missing"}`);
       if (/null|NaN|undefined/.test(table + page)) out.push(`${name}: a value without a number shows as such`);
+      if (page.includes("所以比整张卡的低")) out.push(`${name}: the page says that Intel's power is the chip's, beside the whole card's`);
       if (process.env.RIGWISE_SHOTS) for (const id of ["gpu", "overview"]) {
         await tab(id);
         fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `${name}-${id}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
       }
+    }
+  },
+
+  /** an Intel card whose driver gives the chip's power only: the page says so */
+  async chip_power(out) {
+    const a = structuredClone(FINE);
+    a.sensors_latest = { ...structuredClone(FULL.sensors_latest), gpus: [], engines: [], readings: [],
+      cards: [{ key: "arc0", vendor: "Intel", name: "Sample Arc", integrated: false, util: 3, temp: 31, hotspot: null, clock_gpu: 400, clock_mem: 2375, power: 19, board_power: null, fan_rpm: null, voltage: 770, voltage_idle: false,
+        mem_used: 1e9, mem_total: 12e9, mem_temp: null, vr_temp: null, power_limit: null, mem_shared: null, asleep: false, odd_power: false, known: ["temp", "util", "clk", "mclk", "vram", "pwr", "volt"] }] };
+    await open(a);
+    await go("monitor");
+    const page = await js(`(async () => { document.querySelector('#main [data-act="mon-tab"][data-id="gpu"]').click(); __fire("sensors", __answers.sensors_latest); await new Promise((r) => setTimeout(r, 80)); return document.querySelector("#main").innerText; })()`);
+    if (!page.includes("所以比整张卡的低")) out.push("the page doesn't say that the power is the chip's alone");
+  },
+
+  /** the tray's panel: the highest graphics temperature is the hottest card's, with its name when there are several */
+  async panel(out) {
+    const reading = (key, max) => ({ ...structuredClone(FULL.sensors_latest.readings[0]), key, unit: "°C", value: max == null ? null : 40, max });
+    const nv = (index, name) => ({ ...structuredClone(FULL.sensors_latest.gpus[0]), index, name });
+    const card = (key, name, more = {}) => ({ key, name, integrated: false, power: null, mem_used: null, mem_total: null, asleep: false, ...more });
+    const one = nv(0, "NVIDIA GeForce RTX 4060 Ti"), arc = card("arc0", "Intel(R) Arc(TM) B580 Graphics"), own = card("amd0", "AMD Radeon(TM) Graphics", { integrated: true });
+    for (const [name, gpus, cards, readings, wanted] of [
+      ["the second card hotter", [one], [arc, own], [reading("gpu0_temp", 56), reading("arc0_temp", 61), reading("amd0_temp", 70)], "B580 61 °C"],
+      ["the first card hotter", [one], [arc], [reading("gpu0_temp", 64), reading("arc0_temp", 61)], "RTX 4060 Ti 64 °C"],
+      ["the other card not read yet", [one], [arc], [reading("gpu0_temp", 64), reading("arc0_temp", null)], "RTX 4060 Ti 64 °C"],
+      ["one card beside the processor's graphics", [], [arc, own], [reading("arc0_temp", 61), reading("amd0_temp", 70)], "显卡 61 °C"],
+      ["no card", [], [own], [reading("amd0_temp", 70)], ""],
+    ]) {
+      const a = structuredClone(FINE);
+      a.sensors_latest = { ...structuredClone(FULL.sensors_latest), seconds: 600, background: true, gpus, cards, engines: [], disks: [], nets: [], power: null, readings: [reading("cpu_temp", 75), { ...reading("cpu_util", 9), unit: "%" }, ...readings] };
+      a.sensors_history = { now: 0, step: 1, avg: {} };
+      a.flyout_fit = null;
+      await open(a, { page: "flyout.html" });
+      const foot = await js(`document.querySelector("#fly .foot")?.innerText ?? ""`);
+      const all = `10 分钟内最高温度：CPU 75 °C${wanted && ` · ${wanted}`}`;
+      if (foot !== all) out.push(`${name}: the panel says "${foot}" instead of "${all}"`);
+      // graphics in a processor have no model of their own: "Graphics" beside two cards names nothing
+      const names = await js(`[...document.querySelectorAll("#fly .c-gpu .name b")].map((x) => x.textContent).join(", ")`);
+      const list = [...gpus.map(() => "RTX 4060 Ti"), ...cards.map((c) => (c.integrated ? "Radeon Graphics" : "B580"))].join(", ");
+      if (names !== list) out.push(`${name}: the panel names the cards "${names}" instead of "${list}"`);
     }
   },
 

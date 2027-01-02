@@ -260,3 +260,12 @@ Also checked there: Colorful's download page (`bios.md`), AMD's null driver for 
 - The four memory modules' PMICs measure current: 1.8–2.9 W a module (`ring0.md`).
 - B580, driver 32.0.101.9261: whole card 67–71 W from its energy counter, chip 45–47 W, at 27–29 % load.
 - The NCT6796D-S gives voltages only.
+
+## Three makers' graphics at once, under an AI model on both cards (2027-01-02, 0.11.8, look only)
+
+- RTX 4060 Ti (driver 621.47): 48 °C, 73–76 W, 45–54 %, 2865 MHz, 14.26–14.40 GB; nvidia-smi over the same 50 s: 46–49 °C, mostly 71–80 W with dips to 54 W, mostly 44–54 %, 2865 MHz, 14.25–14.40 GB.
+- Arc B580 (32.0.101.9261): 46–47 °C, 51–54 %, 10.90 GB; Task Manager 47 °C and 49 %, Windows' counter 10.9 GB.
+  Whole card 67–71 W, chip 46–48 W, memory 48–50 °C, VRM 58–59 °C, 2850 MHz, 1.050 V, 1080 rpm: no second tool was asked for these.
+- The 9950X's own graphics: 44–45 °C; Task Manager 44 °C.
+- The driver page calls all three drivers current; the tiles leave the processor's graphics out, because no monitor hangs on them, and the table and the graphics tab have all three.
+- Found there: the tray panel's highest temperature, its name for the processor's graphics and the line on Intel's power (`monitor.md`, `hardware.md`).
