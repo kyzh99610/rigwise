@@ -275,6 +275,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   For packages its exit code is right (`/delete-driver` 127, `/add-driver` 2 for a package that isn't there).
   `live_device_records` (read-only) finds a record for each of the 638 devices Windows lists on the 13900KS, 381 of them not connected, and none for a made-up one.
   `live_remove_own_device` makes a device of its own and removes it; it needs administrator rights and does nothing without `RIGWISE_TEST_DEVICE=1`.
+  On the 13900KS (2027-01-01, elevated) the record was gone as soon as pnputil ended (33 ms), nothing was left under `Enum\ROOT`, and Windows listed 638 devices before and after.
+  Not tried yet: the record of a real device that isn't connected, a removal that Windows refuses, Windows 10.
   A card in a Thunderbolt box or switched off in the BIOS looks the same as one that was taken out, so the card says not to clean up then.
 - Step 1: NVIDIA's own uninstallers through the page's normal 卸载 (`uninstall.rs`), for the parts named in `PROGRAMS` under its setup's product code {B2FE1952-…}: app, HD audio and display driver have to go before step 2, FrameView and PhysX may stay.
   CUDA, Broadcast and other parts aren't named: they are the user's choice.
