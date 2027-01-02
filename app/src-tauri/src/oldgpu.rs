@@ -42,9 +42,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::leftovers::{self, Device, DriverUse, Leftover, Package};
+use crate::leftovers::{self, Device, DriverUse, Kept, Leftover, Package};
 use crate::util::{self, log};
 use crate::{apps, gpudb, system};
 
@@ -297,7 +297,7 @@ fn judge(m: Maker, f: &Facts) -> Option<OldCard> {
 
 /// "SUBSYS_891D1043": the maker's number of the card, which every part of it on the PCI bus carries. A PC maker
 /// may give one number to the whole PC instead (`records`).
-fn subsys(id: &str) -> Option<&str> {
+pub(crate) fn subsys(id: &str) -> Option<&str> {
     id.split(['&', '\\']).find(|p| p.starts_with("SUBSYS_"))
 }
 
@@ -331,6 +331,14 @@ fn records(m: Maker, devices: &[system::KnownDevice]) -> Vec<&system::KnownDevic
         _ => 0,
     });
     all
+}
+
+/// Everything that is a graphics card's, or may be one's, in the PC or not: `oldboard.rs` leaves it alone.
+pub(crate) fn cards(devices: &[system::KnownDevice]) -> HashSet<&str> {
+    let maker = |d: &system::KnownDevice| Maker::ALL.into_iter().find(|m| of(*m, d));
+    let card = |d: &&system::KnownDevice| of(Maker::Nvidia, d) || (display(d) && maker(d).is_none_or(|m| kind(m, d) != Some(false)));
+    let cards = devices.iter().filter(card);
+    cards.chain(Maker::ALL.into_iter().flat_map(|m| records(m, devices))).map(|d| d.id.as_str()).collect()
 }
 
 /// "NVIDIA GeForce RTX 4060 Ti (PCI\VEN_10DE&DEV_2805)": without the numbers of this one card.
@@ -674,63 +682,30 @@ pub(crate) fn remove_record(m: Maker, id: &str) -> (bool, Result<(), String>) {
 
 // ------------------------------------------------------------------ what the user did with the card
 
-#[derive(Serialize, Deserialize, Default)]
-struct Kept {
-    /// 不用了 was clicked for this card (its name)
-    #[serde(default)]
-    hidden: Option<String>,
-    /// items removed so far, and when last ("2026-12-26 02:05")
-    #[serde(default)]
-    cleaned: usize,
-    #[serde(default)]
-    when: String,
-}
-
-fn file(m: Maker) -> Option<PathBuf> {
-    let name = match m {
+fn file(m: Maker) -> &'static str {
+    match m {
         Maker::Nvidia => "old-gpu.json",
         Maker::Amd => "old-gpu-amd.json",
         Maker::Intel => "old-gpu-intel.json",
-    };
-    util::private_dir().map(|d| d.join(name))
-}
-
-fn load(m: Maker) -> Kept {
-    file(m).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-fn change(m: Maker, f: impl FnOnce(&mut Kept)) {
-    let mut k = load(m);
-    f(&mut k);
-    let saved = file(m).map(|p| util::write_atomic(&p, serde_json::to_string_pretty(&k).unwrap_or_default()));
-    if let Some(Err(e)) = saved {
-        log(&format!("old graphics card: the state wasn't saved: {e}"));
     }
 }
 
 /// 不用了: this card isn't mentioned again; another one that is taken out later is.
 pub(crate) fn hide(m: Maker) {
-    let card = facts(&[m]).and_then(|f| judge(m, &f)).map(|s| s.card).unwrap_or_default();
-    change(m, |k| k.hidden = Some(card));
+    Kept::hide(file(m), &facts(&[m]).and_then(|f| judge(m, &f)).map(|s| s.card).unwrap_or_default());
 }
 
 /// `card` is "" once the maker's uninstaller took the device's record along: then it is still the same one.
 pub(crate) fn hidden(m: Maker, card: &str) -> bool {
-    load(m).hidden.is_some_and(|h| h == card || card.is_empty())
+    Kept::load(file(m)).hidden.is_some_and(|h| h == card || card.is_empty())
 }
 
 pub(crate) fn note_cleaned(m: Maker, n: usize) {
-    change(m, |k| {
-        k.cleaned += n;
-        k.when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    });
+    Kept::note_cleaned(file(m), n);
 }
 
-/// How many items went within the last day: the card says so even when nothing is left to list.
 pub(crate) fn cleaned_lately(m: Maker) -> usize {
-    let k = load(m);
-    let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
-    if k.when >= day_ago { k.cleaned } else { 0 }
+    Kept::cleaned_lately(file(m))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Uninstalling and what is left behind
 
-Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`, `orphans.rs`, `oldgpu.rs`.
+Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`, `orphans.rs`, `oldgpu.rs`, `oldboard.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -266,7 +266,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 ## A graphics card that was taken out (oldgpu.rs, 2026-12-26)
 
 - A card of its own under 卸载残留 for what DDU is used for after a change of card: the maker's driver, app and driver packages with no card of theirs left in the PC, for NVIDIA since 2026-12-26, for AMD and Intel since 2026-12-30.
-  The maintainer asked for it on 2026-12-25; the other exception to "only programs uninstalled through RigWise" is `orphans.rs`.
+  The maintainer asked for it on 2026-12-25; the other exceptions to "only programs uninstalled through RigWise" are `orphans.rs` and `oldboard.rs`.
 - For NVIDIA it shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup, packages of its graphics driver, records of the card's devices or its driver's folders are there; never on a laptop, where the chip may only be switched off, and never without a device list.
   Nor when no display device in the list is present, or the list of programs is empty: `KnownDevice.present` is false when Windows doesn't give it, and a card in use would look gone (the lead's review, 2026-12-26).
   Right before a record is removed, `system::is_there` asks the device tree as well (CM_Locate_DevNodeW finds only devices that are there), because `pnputil /remove-device` would take a card in use too; one hit and the whole package stays.
@@ -339,3 +339,31 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   On 2026-12-30 the owner cleaned the four packages again and had that PC's session remove the records, the children first (endpoint, HDAUDIO, DEV_22BD, DEV_2805; `pnputil /remove-device`, exit 0 each, after CM_Locate_DevNodeW had said that none is there); no record and no package of NVIDIA's was left and no other device had a problem.
   Windows Update had brought nothing back a day later (2026-12-31, 13:55); the next days have to show the rest.
 - `live_old_gpu` prints what it finds.
+
+## A mainboard this Windows ran on before (oldboard.rs, 2027-01-01)
+
+- For a system drive that moved to another PC, or a PC that got a new board without a new Windows: the driver packages and device records of the old board's built-in devices, as a card of its own under 卸载残留.
+  The maintainer asked for it on 2027-01-01; it is not in a release yet.
+- That a device is absent proves nothing: the 13900KS and the 9700X (14 records) have absent built-in devices although neither ever had another board.
+- So it goes by the boards Windows notes itself under `HKLM\SYSTEM\HardwareConfig`: one key per board, `{GUID}`, with `BaseBoardProduct` and `LastUse` (FILETIME), and the copy `Current`.
+  The GUID is the board's UUID: never log or print it.
+  `LastUse` is the time of the last full start: the second of the kernel's start on the 13900KS, the 8700G, the 7700X and the 5980HX; a start from Fast Startup doesn't change it (8700G).
+  A BIOS update overwrites the key and adds none (8700G, 7700X).
+  Whether the keys survive a feature update isn't known; without them the card just doesn't appear.
+  Seven PCs were looked at on 2027-01-01 (13900KS, 7950X3D, 8700G, 9700X, 7700X, 5980HX, the COLORFUL X870E bench): each knows its present board only, so there is no real list yet.
+- Nothing else is read without another board on record (0.4 ms on the 13900KS); with one, the whole look takes 1 to 3 s there.
+- A device is the old board's when it is absent, sits on PCI or ACPI, and Windows saw it last (`DEVPKEY_Device_LastArrivalDate`) between the old board's last start and the present board's first.
+  Each start gives every device of the board a new arrival date: 92 of 93 on the 13900KS had the minute of `LastUse`.
+  The present board's first start shows as five or more new devices within ten minutes, and two minutes before them is the end (`times`); when Windows was installed or brought to a new version after the move, those dates aren't trusted and ten minutes after `LastUse` are the end.
+- So is one that was gone for longer and has the same SUBSYS number as those, unless a present device has it too: the 13900KS's root port #13, which a BIOS setting took away, names the same chipset package (alderlakepch-ssystem.inf) and would hold it back.
+- What hangs from them counts as well (HDAUDIO, INTELAUDIO, SWD\DRIVERENUM, SWC), by `DEVPKEY_Device_LastKnownParent`, which Windows keeps for absent devices.
+- Not counted: hardware whose hardware ID is in the PC now (it came along), graphics cards and their parts (`oldgpu::cards`; that is the other card's business; the graphics of the old processor do count), USB devices (nothing tells a board's Bluetooth from a stick that was pulled out).
+- A package is listed when it is third-party, not Microsoft's, not for storage controllers, disks, volumes or firmware, and every device that names it, as driver or extension, is the old board's.
+  Nor one that brings a service Windows loads to start, or that filters other devices (`DriverUse::boot_own`, `filter`).
+  `boot_own` instead of `boot`: Intel's chipset packages let their devices run on Windows' own pci.sys, which pci.inf and machine.inf own too, so it stays when they go.
+- Records by themselves are listed only when their package is gone from the store, because Windows Update installs drivers for such records (7700X, see above); the others go with their package.
+- Removal as for a graphics card: a restore point, then per package `pnputil /remove-device` for its devices and `/delete-driver` without /force; right before each one the lists are read again and the device tree asked (`still_free`).
+- No card on Windows To Go (`PortableOperatingSystem`), which is made to run on one PC after the other.
+- 不用了 is remembered for the names of the old boards (`old-board.json` in `util::private_dir()`).
+- `live_old_board_as_if` shows what would be listed if this PC's board were the old one, and changes nothing: on the 13900KS 29 packages with 135 MB (chipset, management engine, serial I/O, IPF, Wi-Fi AX201, SMBus); iastorvd.inf, the SSDs and the RTX 5070 stay out.
+- Not tried: a Windows that really moved, and any real removal.

@@ -5574,5 +5574,11 @@
   "{by} 把新版本 {version} 的安装包当成有威胁的文件拦下了，所以没有装上，现在的 {current} 可以照常用。这也可能是误报。机灵不会再自动下载这一版，会等更新的版本；想再试，过几天点“检查更新”。不要为它关掉防护或加排除项。": "{by} hat das Installationsprogramm der neuen Version {version} als Bedrohung eingestuft und blockiert, deshalb wurde sie nicht installiert. Sie können {current} wie gewohnt weiter verwenden. Es kann auch ein Fehlalarm sein. RigWise lädt diese Version nicht mehr von selbst herunter und wartet auf eine neuere. Für einen neuen Versuch klicken Sie in einigen Tagen auf „Nach Updates suchen“. Schalten Sie dafür nicht den Schutz aus und fügen Sie keine Ausnahme hinzu.",
   "安装程序刚启动就结束了，没有装上新版本。可以再点一次“重启并更新”": "Das Installationsprogramm wurde gleich nach dem Start beendet, die neue Version ist nicht installiert. Sie können noch einmal auf „Neu starten und aktualisieren“ klicken",
   "机灵的更新没装上": "Das Update von RigWise wurde nicht installiert",
-  "杀毒软件": "Ein Virenscanner"
+  "杀毒软件": "Ein Virenscanner",
+  "这个 Windows 以前在 {boards} 上用过，现在在 {now} 上。下面是旧主板自带的设备留下的，这台电脑里没有硬件在用。": "Dieses Windows lief früher auf {boards} und läuft jetzt auf {now}. Die folgenden Einträge stammen von den eingebauten Geräten des alten Mainboards. Keine Hardware in diesem PC nutzt sie.",
+  "如果这块系统盘还要装回原来的电脑，就先别清理。旧主板上插过的网卡、声卡或采集卡还要拿来用，就别勾它的驱动。": "Wenn dieses Systemlaufwerk wieder in den alten PC soll, bereinigen Sie noch nichts. Wenn Sie eine Netzwerk-, Sound- oder Capture-Karte aus dem alten Mainboard weiter verwenden möchten, lassen Sie deren Treiber ohne Häkchen.",
+  "硬盘控制器的驱动不列出来：删错了，Windows 可能启动不了。蓝牙、灯光控制器这类 USB 设备也不列，因为分不清是旧主板自带的，还是只是拔掉了。旧主板厂商的软件，在这一页的软件列表里卸载。": "Treiber von Speichercontrollern stehen nicht in der Liste: Ohne den richtigen startet Windows möglicherweise nicht mehr. USB-Geräte wie Bluetooth- oder Beleuchtungscontroller fehlen ebenfalls, weil sich nicht feststellen lässt, ob sie zum alten Mainboard gehörten oder nur abgezogen sind. Die Software des alten Mainboard-Herstellers deinstallieren Sie in der Programmliste auf dieser Seite.",
+  "{n} 个驱动包直接删除，没有备份。以后再用旧主板，要重新装一次驱动。": "{n} {n|Treiberpaket wird|Treiberpakete werden} endgültig gelöscht, ohne Sicherung. Wenn Sie das alte Mainboard wieder verwenden, müssen Sie seine Treiber neu installieren.",
+  "{n} 条设备记录直接删除，没有备份。以后再用旧主板，Windows 会重新认出这些设备。": "{n} {n|Geräteeintrag wird|Geräteeinträge werden} endgültig gelöscht, ohne Sicherung. Wenn Sie das alte Mainboard wieder verwenden, erkennt Windows diese Geräte von Neuem.",
+  "换下的旧主板": "Ausgetauschtes Mainboard"
 }

@@ -86,6 +86,7 @@ use winreg::RegKey;
 use winreg::enums::*;
 
 use crate::apps;
+use crate::oldboard;
 use crate::oldgpu;
 use crate::orphans;
 use crate::progress::Reporter;
@@ -133,7 +134,7 @@ impl Removed {
 pub struct Leftover {
     pub id: String,
     /// folder | file, light (`orphans.rs` only) | shortcut | task | service | driver | device (`oldgpu.rs`
-    /// only) | key | value
+    /// and `oldboard.rs` only) | key | value
     pub kind: String,
     /// how the window groups it: folder | file | light | shortcut | task | service | driver | device | startup | assoc | com | settings
     pub group: String,
@@ -172,6 +173,54 @@ pub struct LeftoverSet {
     pub orphans: Option<orphans::Orphans>,
     /// a graphics card that was taken out (`oldgpu.rs`): `when` is "" then too
     pub old_card: Option<oldgpu::OldCard>,
+    /// a mainboard this Windows ran on before (`oldboard.rs`): `when` is "" then too
+    pub old_board: Option<oldboard::OldBoard>,
+}
+
+/// What the user did with a card of its own (`oldgpu.rs`, `oldboard.rs`), in a file of `util::private_dir()`.
+#[derive(Serialize, Deserialize, Default)]
+pub(crate) struct Kept {
+    /// 不用了 was clicked for this (the graphics card's or the boards' name)
+    #[serde(default)]
+    pub(crate) hidden: Option<String>,
+    /// items removed so far, and when last ("2026-12-26 02:05")
+    #[serde(default)]
+    cleaned: usize,
+    #[serde(default)]
+    when: String,
+}
+
+impl Kept {
+    pub(crate) fn load(file: &str) -> Kept {
+        util::private_dir().and_then(|d| fs::read_to_string(d.join(file)).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn change(file: &str, f: impl FnOnce(&mut Kept)) {
+        let mut k = Kept::load(file);
+        f(&mut k);
+        let saved = util::private_dir().map(|d| util::write_atomic(&d.join(file), serde_json::to_string_pretty(&k).unwrap_or_default()));
+        if let Some(Err(e)) = saved {
+            log(&format!("{file}: the state wasn't saved: {e}"));
+        }
+    }
+
+    pub(crate) fn hide(file: &str, what: &str) {
+        Kept::change(file, |k| k.hidden = Some(what.to_string()));
+    }
+
+    pub(crate) fn note_cleaned(file: &str, n: usize) {
+        Kept::change(file, |k| {
+            k.cleaned += n;
+            k.when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        });
+    }
+
+    /// How many items went within the last day: the card says so even when nothing is left to list.
+    pub(crate) fn cleaned_lately(file: &str) -> usize {
+        let k = Kept::load(file);
+        let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
+        if k.when >= day_ago { k.cleaned } else { 0 }
+    }
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -270,6 +319,9 @@ pub fn forget(key: &str) {
     }
     if let Some(maker) = oldgpu::Maker::by_key(key) {
         return oldgpu::hide(maker);
+    }
+    if key == oldboard::KEY {
+        return oldboard::hide();
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
@@ -1503,6 +1555,9 @@ pub(crate) struct DriverUse {
     pub(crate) devices: Vec<Device>,
     /// Windows loads one of its services to start at all
     pub(crate) boot: bool,
+    /// one of those is its own. Intel's chipset packages only name a device and let it run on Windows'
+    /// pci.sys, which Windows' own packages own too and which stays when they go (13900KS, 2027-01-01)
+    pub(crate) boot_own: bool,
     /// one of its services filters other devices (keyboards, disks …), which stop working without it
     pub(crate) filter: bool,
     /// one of its devices is a network adapter
@@ -1564,7 +1619,11 @@ const NET_CLASS: &str = "{4d36e972-e325-11ce-bfc1-08002be10318}";
 /// "!nvhda.inf_amd64_f2068f38e238ec78". One that a driver of Windows owns too (kbdclass, for a package
 /// with a keyboard of its own) stays when the package goes.
 fn brought(owners: &[String], inf: &str) -> bool {
-    owners.iter().any(|o| o.eq_ignore_ascii_case(inf)) && owners.iter().all(|o| is_oem_inf(o) || o.starts_with('!'))
+    owners.iter().any(|o| o.eq_ignore_ascii_case(inf)) && !windows_too(owners)
+}
+
+fn windows_too(owners: &[String]) -> bool {
+    owners.iter().any(|o| !is_oem_inf(o) && !o.starts_with('!'))
 }
 
 pub(crate) fn driver_use(p: &Package) -> DriverUse {
@@ -1613,7 +1672,9 @@ pub(crate) fn driver_use(p: &Package) -> DriverUse {
         let Some(k) = open(&services, &s) else { continue };
         let owners: Vec<String> = k.get_value("Owners").unwrap_or_default();
         if own.contains(&s.to_lowercase()) || brought(&owners, &p.inf) || sv(&k, "ImagePath").to_lowercase().contains(&store) {
-            u.boot |= k.get_value::<u32, _>("Start").is_ok_and(|v| v == 0);
+            let boot = k.get_value::<u32, _>("Start").is_ok_and(|v| v == 0);
+            u.boot |= boot;
+            u.boot_own |= boot && !windows_too(&owners);
             own.insert(s.to_lowercase());
         }
     }
@@ -1781,7 +1842,7 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
 /// Every remembered uninstall with what it left behind. Programs with nothing left are dropped from
 /// the record, except within a day of the uninstall (the window says 没有找到残留 then).
 pub fn scan() -> Vec<LeftoverSet> {
-    let others: Vec<LeftoverSet> = old_card_sets().into_iter().chain(orphan_set()).collect();
+    let others: Vec<LeftoverSet> = old_card_sets().into_iter().chain(old_board_set()).chain(orphan_set()).collect();
     let list = load();
     if list.is_empty() {
         return others;
@@ -1797,7 +1858,7 @@ pub fn scan() -> Vec<LeftoverSet> {
         }
         let items = find(r, &inst);
         if !items.is_empty() || r.when >= day_ago {
-            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned, orphans: None, old_card: None });
+            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned, orphans: None, old_card: None, old_board: None });
         } else {
             empty.insert(r.key());
         }
@@ -1822,7 +1883,7 @@ pub fn scan() -> Vec<LeftoverSet> {
 /// What graphics cards that are no longer in the PC left (`oldgpu.rs`), one set per maker.
 fn old_card_sets() -> Vec<LeftoverSet> {
     let one = |(maker, look): (oldgpu::Maker, Option<oldgpu::Look>)| {
-        let set = |items, cleaned, old_card| LeftoverSet { key: maker.key().into(), name: old_card_name(maker), when: String::new(), items, cleaned, orphans: None, old_card };
+        let set = |items, cleaned, old_card| LeftoverSet { key: maker.key().into(), name: old_card_name(maker), when: String::new(), items, cleaned, orphans: None, old_card, old_board: None };
         let cleaned = oldgpu::cleaned_lately(maker);
         match look {
             Some(l) if oldgpu::hidden(maker, &l.state.card) => None,
@@ -1849,9 +1910,28 @@ fn old_card_name(maker: oldgpu::Maker) -> String {
     tr!("拆下的 {maker} 显卡", maker = maker.name())
 }
 
+/// What a mainboard this Windows ran on before left (`oldboard.rs`).
+fn old_board_set() -> Option<LeftoverSet> {
+    let set = |items, cleaned, old_board| LeftoverSet { key: oldboard::KEY.into(), name: old_board_name(), when: String::new(), items, cleaned, orphans: None, old_card: None, old_board };
+    let cleaned = oldboard::cleaned_lately();
+    match oldboard::look() {
+        Some(_) if oldboard::hidden() => None,
+        Some(l) => {
+            let packages = l.items.iter().filter(|x| x.kind == "driver").count();
+            log(&format!("old mainboard ({}): {packages} driver packages and {} device records left", l.state.boards.join(", "), l.items.len() - packages));
+            Some(set(l.items, cleaned, Some(l.state)))
+        }
+        None => (cleaned > 0).then(|| set(vec![], cleaned, None)),
+    }
+}
+
+fn old_board_name() -> String {
+    tr!("换下的旧主板")
+}
+
 /// ASUS's leftovers from before RigWise (`orphans.rs`), unless something else of ASUS's is there.
 fn orphan_set() -> Option<LeftoverSet> {
-    let set = |items, cleaned, orphans| LeftoverSet { key: orphans::KEY.into(), name: tr!("华硕 Armoury Crate"), when: String::new(), items, cleaned, orphans, old_card: None };
+    let set = |items, cleaned, orphans| LeftoverSet { key: orphans::KEY.into(), name: tr!("华硕 Armoury Crate"), when: String::new(), items, cleaned, orphans, old_card: None, old_board: None };
     let look = orphans::look();
     let cleaned = orphans::cleaned_lately();
     match look {
@@ -1864,7 +1944,7 @@ fn orphan_set() -> Option<LeftoverSet> {
     }
 }
 
-/// A leftover for `orphans.rs` or `oldgpu.rs`, with the id every look gives it again.
+/// A leftover for `orphans.rs`, `oldgpu.rs` or `oldboard.rs`, with the id every look gives it again.
 pub(crate) fn item(kind: &str, path: &str, target: &str, on: bool) -> Leftover {
     Leftover {
         id: hash(&format!("{kind}|{kind}|{path}|")),
@@ -2190,13 +2270,20 @@ struct TaskBackup {
 pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn FnMut() -> bool) -> Result<Option<CleanResult>, String> {
     let orphan = key == orphans::KEY;
     let card = oldgpu::Maker::by_key(key);
-    let r = if orphan || card.is_some() {
-        Removed { name: card.map(old_card_name).unwrap_or_else(|| tr!("华硕 Armoury Crate")), scope: "machine".into(), ..Default::default() }
+    let board = key == oldboard::KEY;
+    let r = if orphan || board || card.is_some() {
+        let name = match card {
+            Some(maker) => old_card_name(maker),
+            None if board => old_board_name(),
+            None => tr!("华硕 Armoury Crate"),
+        };
+        Removed { name, scope: "machine".into(), ..Default::default() }
     } else {
         load().into_iter().find(|r| r.key() == key).ok_or_else(|| tr!("找不到这个软件的记录了，请重新扫描"))?
     };
     let look = || match () {
         _ if orphan => orphans::look().map(|l| l.items).unwrap_or_default(),
+        _ if board => oldboard::look().map(|l| l.items).unwrap_or_default(),
         _ => match card {
             Some(maker) => oldgpu::look(maker).map(|l| l.items).unwrap_or_default(),
             None => find(&r, &installed_now()),
@@ -2325,7 +2412,11 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 }
             }
             "driver" => {
-                let (reboot, done) = card.map(|maker| oldgpu::remove(maker, &x.path)).unwrap_or_else(|| remove_driver(&x.path));
+                let (reboot, done) = match card {
+                    Some(maker) => oldgpu::remove(maker, &x.path),
+                    None if board => oldboard::remove(&x.path),
+                    None => remove_driver(&x.path),
+                };
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);
@@ -2333,7 +2424,11 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 done.map(|_| Gone::Deleted)
             }
             "device" => {
-                let (reboot, done) = card.map(|maker| oldgpu::remove_record(maker, &x.path)).unwrap_or_else(|| (false, Err(tr!("未知的操作"))));
+                let (reboot, done) = match card {
+                    Some(maker) => oldgpu::remove_record(maker, &x.path),
+                    None if board => oldboard::remove_record(&x.path),
+                    None => (false, Err(tr!("未知的操作"))),
+                };
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);
@@ -2393,8 +2488,11 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
     if let Some(maker) = card.filter(|_| res.done > 0) {
         oldgpu::note_cleaned(maker, res.done);
     }
+    if board && res.done > 0 {
+        oldboard::note_cleaned(res.done);
+    }
     res.left = look().len();
-    if res.done > 0 && !orphan && card.is_none() {
+    if res.done > 0 && !orphan && !board && card.is_none() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = load();
         if let Some(x) = list.iter_mut().find(|x| x.key() == key) {

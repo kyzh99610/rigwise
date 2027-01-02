@@ -1015,6 +1015,68 @@ const CASES = {
     }
   },
 
+  /** a mainboard this Windows ran on before: both boards are named, what isn't listed is said, and the
+   *  ticked driver packages and records go only after a dialog of their own */
+  async oldboard(out) {
+    const item = (id, kind, path) => ({ id, kind, group: kind, path, value: null, target: `sample ${id}`, size: kind === "driver" ? 1000 : 0, files: 1, default_on: true, why: "", admin: true });
+    const start = async (items, old_board, cleaned = 0) => {
+      const a = structuredClone(FINE);
+      a.scan_leftovers = [{ key: "old-board", name: "SAMPLE BOARD SET", when: "", items, cleaned, orphans: null, old_card: null, old_board }];
+      a.clean_leftovers = { confirm: null, restore_point: "", result: { done: 2, failed: 0, recycled: 0, reboot: false, backup: "", messages: [], left: 0 } };
+      await open(a);
+      await go("uninstall");
+    };
+    const card = () => js(`(() => { const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes("SAMPLE BOARD SET")); return { text: p?.innerText ?? "", acts: [...(p?.querySelectorAll("button") ?? [])].map((b) => b.dataset.act) }; })()`);
+    const clean = (button) => js(`(async () => {
+      __args.length = 0;
+      document.querySelector('#main [data-act="clean-leftovers"][data-id="old-board"]').click();
+      await __until(() => document.querySelector(".modal"));
+      const said = document.querySelector(".modal").innerText, early = __args.some((x) => x[0] === "clean_leftovers");
+      document.querySelector('.modal [data-m="${button}"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      return { said, early, args: __args.find((x) => x[0] === "clean_leftovers")?.[1] };
+    })()`);
+    const boards = { boards: ["SAMPLE OLD", "SAMPLE OLDER"], now: "SAMPLE NOW" };
+
+    await start([item("one", "driver", "oem1.inf"), item("two", "driver", "oem2.inf"), item("rec", "device", "PCI\\SAMPLE\\1")], boards);
+    let c = await card();
+    for (const says of ["以前在 SAMPLE OLD、SAMPLE OLDER 上用过，现在在 SAMPLE NOW 上", "先别清理", "硬盘控制器的驱动不列出来", "没有硬件在用这些驱动包", "sample one", "sample rec"]) if (!c.text.includes(says)) out.push(`the card doesn't say ${says}: ${c.text.slice(0, 700)}`);
+    for (const wrong of ["虚拟设备", "显卡", "PCI\\"]) if (c.text.includes(wrong)) out.push(`the card says ${wrong}: ${c.text.slice(0, 700)}`);
+    const no = await clean("cancel");
+    if (no.early || no.args) out.push("driver packages went without the dialog's yes");
+    for (const says of ["2 个驱动包直接删除，没有备份。以后再用旧主板", "1 条设备记录直接删除，没有备份。以后再用旧主板"]) if (!no.said.includes(says)) out.push(`the dialog doesn't say ${says}: ${no.said}`);
+    if (no.said.includes("显卡") || no.said.includes("注册表项")) out.push(`the dialog talks of something else: ${no.said}`);
+    await js(`document.querySelector('#main input[data-sel="leftovers"][data-id="one"]').click()`);
+    const yes = await clean("ok");
+    if (JSON.stringify(yes.args?.ids) !== '["two","rec"]' || yes.args?.key !== "old-board") out.push(`the clean-up asked for ${JSON.stringify(yes.args)}`);
+
+    await start([], null, 7);
+    c = await card();
+    if (c.acts.includes("clean-leftovers") || !c.text.includes("清理了 7 项") || c.text.includes("卸载程序")) out.push(`afterwards: ${c.text.slice(0, 200)}`);
+
+    if (process.env.RIGWISE_SHOTS) for (const lang of ["zh-CN", "en", "de"]) {
+      const a = structuredClone(FINE), words = lang === "zh-CN" ? {} : JSON.parse(fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8"));
+      const driver = (inf, target, size) => ({ ...item(inf, "driver", inf), target, size });
+      const items = [
+        driver("oem27.inf", "Intel(R) PCI Express Root Port #25 - 7AC8, Intel(R) PCI Express Root Port #13 - 7AB4, Intel(R) PCI Express Root Port #2 - 7AB9, … (alderlakepch-ssystem.inf)", 80896),
+        driver("oem150.inf", "Intel(R) Management Engine Interface #1 (heci.inf)", 390144),
+        driver("oem227.inf", "Intel(R) Wi-Fi 6 AX201 160MHz (Netwtw08.INF)", 79586918),
+        { ...item("rec", "device", "SAMPLE"), target: "Realtek PCIe 2.5GbE Family Controller (PCI\\VEN_10EC&DEV_8125)" },
+      ];
+      a.scan_leftovers = [{ key: "old-board", name: words["换下的旧主板"] ?? "换下的旧主板", when: "", items, cleaned: 0, orphans: null, old_card: null, old_board: { boards: ["ROG STRIX Z690-A GAMING WIFI D4"], now: "B850MPOWER (MS-7E83)" } }];
+      await open(a, { lang });
+      await go("uninstall");
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
+      const shot = async (what) => fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `oldboard-${lang}-${what}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+      await js(`document.querySelector('#main [data-act="clean-leftovers"]').scrollIntoView({ block: "start" })`);
+      await shot("card");
+      await js(`(async () => { document.querySelector('#main [data-act="clean-leftovers"]').click(); await __until(() => document.querySelector(".modal")); await new Promise((r) => setTimeout(r, 300)); })()`);
+      await shot("dialog");
+      await js(`document.querySelector('.modal [data-m="cancel"]').click()`);
+      await cdp("Emulation.clearDeviceMetricsOverride");
+    }
+  },
+
   /** a device that needs nothing done is explained on the driver page and is no fault on the overview */
   async harmless(out) {
     const extra = { name: "SAMPLE SES DEVICE", code: 28, meaning: "SAMPLE MEANING", hardware_id: "SAMPLE", driver_may_help: true, harmless: true, usb_place: "" };

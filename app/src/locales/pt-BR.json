@@ -5574,5 +5574,11 @@
   "{by} 把新版本 {version} 的安装包当成有威胁的文件拦下了，所以没有装上，现在的 {current} 可以照常用。这也可能是误报。机灵不会再自动下载这一版，会等更新的版本；想再试，过几天点“检查更新”。不要为它关掉防护或加排除项。": "{by} considerou o instalador da nova versão {version} uma ameaça e o bloqueou, por isso ela não foi instalada. Você pode continuar usando a {current}. Também pode ser um alarme falso. O RigWise não vai mais baixar esta versão sozinho e vai esperar uma mais nova. Para tentar de novo, clique em “Verificar atualizações” daqui a alguns dias. Não desative a proteção nem adicione uma exclusão por causa disso.",
   "安装程序刚启动就结束了，没有装上新版本。可以再点一次“重启并更新”": "O instalador foi encerrado logo depois de iniciar, e a nova versão não foi instalada. Você pode clicar em “Reiniciar e atualizar” de novo",
   "机灵的更新没装上": "A atualização do RigWise não foi instalada",
-  "杀毒软件": "Um antivírus"
+  "杀毒软件": "Um antivírus",
+  "这个 Windows 以前在 {boards} 上用过，现在在 {now} 上。下面是旧主板自带的设备留下的，这台电脑里没有硬件在用。": "Este Windows já foi usado em {boards} e agora roda em {now}. Os itens abaixo foram deixados pelos dispositivos integrados da placa-mãe antiga. Nenhum hardware deste PC os usa.",
+  "如果这块系统盘还要装回原来的电脑，就先别清理。旧主板上插过的网卡、声卡或采集卡还要拿来用，就别勾它的驱动。": "Se esta unidade do sistema vai voltar para o PC antigo, não limpe nada ainda. Se você ainda quer usar uma placa de rede, de som ou de captura que estava na placa-mãe antiga, deixe o driver dela desmarcado.",
+  "硬盘控制器的驱动不列出来：删错了，Windows 可能启动不了。蓝牙、灯光控制器这类 USB 设备也不列，因为分不清是旧主板自带的，还是只是拔掉了。旧主板厂商的软件，在这一页的软件列表里卸载。": "Os drivers de controladores de armazenamento não aparecem: sem o correto, o Windows pode não iniciar. Dispositivos USB, como Bluetooth e controladores de iluminação, também não aparecem, porque não dá para saber se eram da placa-mãe antiga ou se só estão desconectados. Desinstale os programas do fabricante da placa-mãe antiga na lista de programas desta página.",
+  "{n} 个驱动包直接删除，没有备份。以后再用旧主板，要重新装一次驱动。": "{n} {n|pacote de driver é excluído|pacotes de driver são excluídos} definitivamente, sem backup. Para usar a placa-mãe antiga de novo, será preciso reinstalar os drivers dela.",
+  "{n} 条设备记录直接删除，没有备份。以后再用旧主板，Windows 会重新认出这些设备。": "{n} {n|registro de dispositivo é excluído|registros de dispositivos são excluídos} definitivamente, sem backup. Se você usar a placa-mãe antiga de novo, o Windows detectará esses dispositivos outra vez.",
+  "换下的旧主板": "Placa-mãe substituída"
 }

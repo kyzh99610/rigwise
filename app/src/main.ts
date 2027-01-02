@@ -177,8 +177,10 @@ type Leftover = {
  *  the records of its devices, folders, settings, tasks and services. `shared`: graphics in the processor need
  *  the maker's software too, so only the records and drivers of the card alone are listed. */
 type OldCard = { maker: "NVIDIA" | "AMD" | "Intel"; shared: boolean; card: string; phase: "programs" | "drivers"; programs: { key_name: string; scope: string; x86: boolean; name: string; first: boolean }[] };
-/** `orphans`: ASUS's, `old_card`: a graphics card's, which RigWise didn't uninstall; `when` is "" then */
-type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number; orphans: Orphans | null; old_card: OldCard | null };
+/** The mainboards this Windows ran on before, the last one first, and the one that is in (oldboard.rs). */
+type OldBoard = { boards: string[]; now: string };
+/** `orphans`: ASUS's, `old_card`: a graphics card's, `old_board`: a mainboard's, which RigWise didn't uninstall; `when` is "" then */
+type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number; orphans: Orphans | null; old_card: OldCard | null; old_board: OldBoard | null };
 type LeftoverResult = { done: number; failed: number; recycled: number; reboot: boolean; backup: string; messages: string[]; left: number };
 type SwitchOutcome = { confirm: string | null; restore_point: string; result: { done: number; failed: number; messages: string[] } | null };
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
@@ -2766,8 +2768,8 @@ async function cleanLeftovers(key: string) {
         : t("{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。", { n: files.length })
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
-    drv ? (set.old_card ? t("{n} 个驱动包直接删除，没有备份。以后再用 {maker} 显卡，重新装一次驱动就行。", { n: drv, maker: set.old_card.maker }) : t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv })) : "",
-    dev ? t("{n} 条设备记录直接删除，没有备份。以后再装上这张显卡，Windows 会重新认出它。", { n: dev }) : "",
+    drv ? (set.old_card ? t("{n} 个驱动包直接删除，没有备份。以后再用 {maker} 显卡，重新装一次驱动就行。", { n: drv, maker: set.old_card.maker }) : set.old_board ? t("{n} 个驱动包直接删除，没有备份。以后再用旧主板，要重新装一次驱动。", { n: drv }) : t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv })) : "",
+    dev ? (set.old_board ? t("{n} 条设备记录直接删除，没有备份。以后再用旧主板，Windows 会重新认出这些设备。", { n: dev }) : t("{n} 条设备记录直接删除，没有备份。以后再装上这张显卡，Windows 会重新认出它。", { n: dev })) : "",
     light ? t("{n} 个灯光组件用它们自己的卸载程序卸掉，不进回收站，也没有备份。以后重新安装 Armoury Crate，它会把需要的再装上。", { n: light }) : "",
     gone.length ? t("{list} 的程序文件已经不在，只删除它的登记。", { list: gone.map(orphanName).join(t("、")) }) : "",
     set.orphans ? t("以后重新安装华硕的软件，它会把自己需要的服务和驱动再装上。") : "",
@@ -4836,6 +4838,10 @@ function oldCardHtml(o: OldCard, items: Leftover[], busy: boolean) {
   return h;
 }
 
+/** What the built-in devices of a mainboard left that this Windows ran on before (oldboard.rs). */
+const oldBoardHtml = (o: OldBoard) => `<div class="muted">${esc(t("这个 Windows 以前在 {boards} 上用过，现在在 {now} 上。下面是旧主板自带的设备留下的，这台电脑里没有硬件在用。", { boards: o.boards.join(t("、")), now: o.now }))}</div>
+  <p>${esc(t("如果这块系统盘还要装回原来的电脑，就先别清理。旧主板上插过的网卡、声卡或采集卡还要拿来用，就别勾它的驱动。"))}</p><div class="meta">${esc(t("硬盘控制器的驱动不列出来：删错了，Windows 可能启动不了。蓝牙、灯光控制器这类 USB 设备也不列，因为分不清是旧主板自带的，还是只是拔掉了。旧主板厂商的软件，在这一页的软件列表里卸载。"))}</div>`;
+
 function leftoversHtml(busy: boolean) {
   if (S.leftErr) return errNote(S.leftErr, "scan-leftovers");
   if (!S.left?.length) return "";
@@ -4857,6 +4863,7 @@ function leftoversHtml(busy: boolean) {
     }
     if (set.orphans) h += orphansHtml(set.orphans, set.items, busy);
     if (set.old_card) h += oldCardHtml(set.old_card, set.items, busy);
+    if (set.old_board) h += oldBoardHtml(set.old_board);
     if (!set.items.length && (set.orphans || set.old_card)) {
       h += `</div>`;
       continue;
@@ -4895,7 +4902,7 @@ function leftoversHtml(busy: boolean) {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("Armoury Crate 给内存、固态硬盘这些设备调灯光用的组件，没有程序在用。会用它们自己的卸载程序卸掉，不进回收站。"))}</div>`;
       }
       if (g === "driver") {
-        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(set.old_card ? t("这台电脑里没有硬件在用这些驱动包。") : t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(set.old_card || set.old_board ? t("这台电脑里没有硬件在用这些驱动包。") : t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
       }
       if (g === "device") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("Windows 给已经不在电脑里的设备留的记录。不删的话，Windows 更新可能会照着它把驱动又装回来。"))}</div>`;

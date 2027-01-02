@@ -87,6 +87,7 @@ mod crashfiles;
 mod leftovers;
 mod orphans;
 mod oldgpu;
+mod oldboard;
 mod lighting;
 mod feedback;
 mod defender;
