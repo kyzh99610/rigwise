@@ -437,6 +437,14 @@ pub fn disk_driver(disk_instance: &str) -> Option<String> {
     prop_text(parent(node(disk_instance)?)?, &DEVPKEY_Device_Service)
 }
 
+/// The instance id, upper case, of the device `disk_driver` reads: for a USB disk the enclosure's bridge.
+pub fn disk_parent(disk_instance: &str) -> Option<String> {
+    if disk_instance.is_empty() {
+        return None;
+    }
+    id_of(parent(node(disk_instance)?)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

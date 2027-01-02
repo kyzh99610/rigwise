@@ -4,7 +4,8 @@
 //! data (life left, data written, temperature, errors) comes from smartctl (smartmontools, the
 //! open-source standard tool) when it is installed and we run as administrator. For USB
 //! enclosures the right "bridge" mode is found by trying the known ones (ASMedia, JMicron,
-//! Realtek NVMe bridges and SATA bridges).
+//! Realtek NVMe bridges and SATA bridges). Without smartctl, internal NVMe drives are read through
+//! Windows' own driver, and NVMe drives behind ASMedia's USB bridges by `usbnvme`.
 
 use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -561,6 +562,8 @@ fn verdict(d: &mut Disk) {
     let hot = d.temp.map(|t| if ssd_like { t >= 70 } else { t >= 55 }).unwrap_or(false);
     let low_life = d.life_left.map(|l| l <= 20).unwrap_or(false);
     let has_data = d.life_left.is_some() || d.temp.is_some() || !d.attrs.is_empty() || d.power_on_hours.is_some();
+    // through USB Windows sees no health data and says "Healthy" all the same
+    let only_windows = d.usb && d.source == "Windows";
     if !d.problems.is_empty() {
         d.health = "bad".into();
         d.health_text = tr!("有风险");
@@ -577,7 +580,7 @@ fn verdict(d: &mut Disk) {
         // Windows calls every stick and card "Healthy": it has nothing to judge them by
         d.health = "none".into();
         d.health_text = tr!("没有健康数据");
-    } else if has_data || d.health == "good" {
+    } else if has_data || d.health == "good" && !only_windows {
         d.health = "good".into();
         d.health_text = tr!("健康");
     } else {
@@ -720,7 +723,8 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
             index: id,
             model: text(&x, &["FriendlyName"]),
             serial: text(&x, &["SerialNumber"]).trim_end_matches('.').to_string(),
-            firmware: text(&x, &["FirmwareVersion"]),
+            // of a USB disk it is the enclosure's own: "0" from an ROG Strix Arion (X870E bench, 2027-01-02)
+            firmware: if bus == "USB" { String::new() } else { text(&x, &["FirmwareVersion"]) },
             size: num(&x, &["Size"]).unwrap_or(0).max(0) as u64,
             bus: match bus.as_str() {
                 "SATA" | "NVMe" | "USB" | "SAS" | "RAID" | "SCSI" | "SD" | "MMC" => bus.clone(),
@@ -813,9 +817,16 @@ const USB_BRIDGES: &[&str] = &["sat", "sntjmicron", "sntasmedia", "sntrealtek", 
 const ASK_SECS: u64 = 45;
 
 /// The model of the drive inside a USB enclosure, which Windows knows only by the enclosure's name. Needs
-/// smartctl and administrator rights; "" = not known. Not for sticks and card readers (`nothing_to_ask`).
+/// administrator rights, and smartctl for every enclosure `usbnvme` can't ask; "" = not known. Not for
+/// sticks and card readers (`nothing_to_ask`).
 pub(crate) fn inside_enclosure(index: u32) -> String {
-    let Some(exe) = smartctl_path().filter(|_| util::is_admin()) else { return String::new() };
+    if !util::is_admin() {
+        return String::new();
+    }
+    if let Some(model) = crate::usbnvme::model(index as i64) {
+        return model;
+    }
+    let Some(exe) = smartctl_path() else { return String::new() };
     for bridge in USB_BRIDGES {
         let asked = std::time::Instant::now();
         let model = smartctl_json(&exe.to_string_lossy(), &["-j", "-i", "-d", bridge, &format!("/dev/pd{index}")], 10).map(|v| text(&v, &["model_name"])).unwrap_or_default();
@@ -938,11 +949,14 @@ fn disk_instances() -> Vec<(i64, String)> {
     last.1.clone()
 }
 
+/// The PnP instance id of a disk by its number.
+pub(crate) fn instance_of(index: i64) -> Option<String> {
+    disk_instances().into_iter().find(|d| d.0 == index).map(|d| d.1)
+}
+
 /// The driver of the controller a disk hangs on, as its Windows service: "stornvme", "iaStorVD".
 fn driver_of(index: i64) -> Option<String> {
-    let all = disk_instances();
-    let (_, instance) = all.iter().find(|d| d.0 == index)?;
-    crate::pcie::disk_driver(instance)
+    crate::pcie::disk_driver(&instance_of(index)?)
 }
 
 fn asks(index: i64) -> Asks {
@@ -1118,6 +1132,20 @@ fn property_temp(index: i64) -> Option<i64> {
     }
     let t = i16::from_le_bytes([out[26], out[27]]) as i64;
     (t > -40 && t < 150).then_some(t)
+}
+
+/// What the SSD in a USB enclosure said of itself (`usbnvme::smart`). Its names count in any case; Windows'
+/// own count of read errors and the named source give way only to a health log.
+fn from_enclosure(d: &mut Disk, v: &Value) {
+    let health = has_counters(v);
+    if health {
+        d.win_read_errors = 0;
+        d.counts.clear();
+    }
+    apply_smart(d, v);
+    if health {
+        d.source = tr!("硬盘盒里的 SSD 自己（不需要 smartmontools）");
+    }
 }
 
 /// It runs the newest firmware the maker's list has: nothing to pick on the tool page.
@@ -1335,6 +1363,10 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                     critical_warnings(d, num(n, &["critical_warning"]).unwrap_or(0));
                 }
             }
+        } else if d.source == "Windows" && d.usb && !d.removable && !d.alone && out.admin {
+            if let Some(v) = crate::usbnvme::smart(d.index) {
+                from_enclosure(d, &v);
+            }
         }
         if d.temp.is_none() && d.index >= 0 {
             d.temp = drive_temps(d.index).0;
@@ -1387,7 +1419,11 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             d.notes.push(tr!("U 盘和存储卡不提供健康数据，看不出好坏；重要的文件请另外存一份"));
         }
         if d.health == "unknown" && !d.alone {
-            d.notes.push(if d.usb {
+            d.notes.push(if d.usb && !out.admin && crate::usbnvme::can_ask(d.index) {
+                tr!("这块盘隔着 USB，Windows 看不到它的健康数据。以管理员身份运行机灵，就能直接读到")
+            } else if d.usb && (!out.admin || exe.is_none()) {
+                tr!("这块盘隔着 USB，Windows 看不到它的健康数据。要读到寿命、写入量和错误记录，需要管理员权限和 smartmontools")
+            } else if d.usb {
                 tr!("U 盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
             } else if !out.admin {
                 tr!("以管理员身份运行才能读到详细的健康数据")
@@ -1417,10 +1453,12 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     disks.sort_by_key(|d| (d.index < 0, d.index));
     // NVMe drives come complete from Windows' own driver: with only those (13900KS: one Netac NVMe
     // drive), neither smartmontools nor admin rights would add anything to the page
-    let all_read = !disks.is_empty() && disks.iter().all(|d| d.source != "Windows" || d.health == "none" || d.alone);
-    out.note = if all_read {
+    let unread: Vec<&Disk> = disks.iter().filter(|d| d.source == "Windows" && d.health != "none" && !d.alone).collect();
+    // what administrator rights alone would read: smartmontools isn't needed for these
+    let rights_do = !out.admin && unread.iter().all(|d| crate::usbnvme::can_ask(d.index));
+    out.note = if !disks.is_empty() && unread.is_empty() {
         String::new()
-    } else if exe.is_none() {
+    } else if exe.is_none() && !rights_do {
         tr!("安装 smartmontools（开源的硬盘检测工具）后能看到寿命、写入量、错误记录，还能读移动硬盘盒里的 SSD")
     } else if !out.admin {
         tr!("以管理员身份运行才能读取详细的 SMART 数据")
@@ -1495,10 +1533,11 @@ mod tests {
         let mut d = card();
         verdict(&mut d);
         assert_eq!(d.health, "none");
-        // the same answer from an enclosure with a fixed drive: Windows' verdict stays, 0 °C isn't a reading
+        // the same answer from an enclosure with a fixed drive: the verdict counts, 0 °C isn't a reading
         let mut d = Disk { removable: false, ..card() };
         assert!(!only_the_reader(&d, &ns1081));
         apply_smart(&mut d, &ns1081);
+        d.source = "smartctl".into();
         verdict(&mut d);
         assert_eq!((d.health.as_str(), d.temp), ("good", None));
         // a stick with an SSD inside that gives its counters, a verdict of "failing", and Windows' warning
@@ -1514,6 +1553,42 @@ mod tests {
         let mut d = Disk { health: "warn".into(), ..card() };
         verdict(&mut d);
         assert_eq!(d.health, "warn");
+    }
+
+    /// Windows calls every drive behind USB "Healthy": that alone isn't shown as such. What the SSD in the
+    /// enclosure says of itself replaces it, and its names count even without a health log.
+    #[test]
+    fn an_enclosure_isn_t_healthy_unread() {
+        let drive = || Disk { index: 1, model: "ROG ESD-S1C".into(), serial: "BOX".into(), usb: true, bus: "USB".into(), media: "SSD".into(), health: "good".into(), source: "Windows".into(), win_read_errors: 2, ..Default::default() };
+        let mut d = drive();
+        verdict(&mut d);
+        assert_eq!(d.health, "unknown");
+        // an internal drive keeps Windows' verdict, and so does a warning
+        let mut d = Disk { usb: false, bus: "SATA".into(), ..drive() };
+        verdict(&mut d);
+        assert_eq!(d.health, "good");
+        let mut d = Disk { health: "warn".into(), ..drive() };
+        verdict(&mut d);
+        assert_eq!(d.health, "warn");
+
+        let mut log = vec![0u8; 512];
+        log[1..3].copy_from_slice(&313u16.to_le_bytes());
+        (log[3], log[4], log[128]) = (100, 10, 130);
+        let mut v = nvme_value(&log);
+        v["model_name"] = "SAMSUNG MZVL22T0HBLB-00B00".into();
+        v["serial_number"] = "INSIDE".into();
+        let mut d = drive();
+        from_enclosure(&mut d, &v);
+        verdict(&mut d);
+        assert_eq!((d.model.as_str(), d.serial.as_str(), d.health.as_str()), ("SAMSUNG MZVL22T0HBLB-00B00", "INSIDE", "good"));
+        assert_eq!((d.life_left, d.temp, d.power_on_hours, d.win_read_errors), (Some(100), Some(40), Some(130), 0));
+        assert_ne!(d.source, "Windows");
+
+        // it named itself, but gave no health log
+        let mut d = drive();
+        from_enclosure(&mut d, &serde_json::json!({ "model_name": "SAMPLE SSD" }));
+        verdict(&mut d);
+        assert_eq!((d.model.as_str(), d.health.as_str(), d.source.as_str(), d.win_read_errors), ("SAMPLE SSD", "unknown", "Windows", 2));
     }
 
     /// The size of a card is what its drive says: DISK_GEOMETRY_EX of the 2 TB card in the NS1081.

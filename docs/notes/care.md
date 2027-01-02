@@ -1,6 +1,6 @@
 # Cleaning, disk space, registry, startup, repair and disks
 
-Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`, `ssdfw.rs`.
+Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`, `usbnvme.rs`, `ssdfw.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -163,6 +163,15 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - An NVMe drive or RAID volume on Intel's driver (`Disk::alone`) is also kept from smartctl and `Get-StorageReliabilityCounter`, which ask the same way; the page says why it shows no health data.
   smartctl's own search (`--scan-open`) opens every disk, so with such a disk in the PC the others are named to it one by one (`named_to_smartctl`).
   A SATA drive on the same driver is asked with ATA commands and stays in.
+- **The SSD inside a USB enclosure is asked directly when the enclosure has ASMedia's ASM2362 or ASM2364** (`usbnvme.rs`, elevated only, no smartmontools): model, serial number, firmware and the NVMe health log, for the disk page, the wipe list and the move page (`disk::inside_enclosure`).
+  The bridge takes NVMe's "identify controller" and "get log page" in a SCSI command of ASMedia's own (E6h), laid out as in smartmontools' scsinvme.cpp ("sntasmedia"); `Question` knows these two reads and nothing else.
+  Only the USB ids in `ASM236X` are asked, from smartmontools' drivedb.h (read 2027-01-02): what another maker's bridge does with E6h isn't known.
+  JMicron's and Realtek's bridges have commands of their own and still need smartctl; so do SATA drives.
+  Tried on an ROG Strix Arion only (0B05:1932, COLORFUL X870E bench, 2027-01-02), with the same bytes sent from PowerShell; the Rust code hasn't run on real hardware yet (`live_enclosure`).
+  Windows passes SCSI commands on only for a handle with read and write access (read alone: error 5), so without administrator rights the page says that these rights are enough.
+  The live monitor and the rescue mode don't ask enclosures: the monitor would open the disk for writing every few seconds.
+- A USB drive that only Windows judges counts as unread (`disk::verdict`), no longer as 健康: Windows said "Healthy", wear 0 and 0 °C for that Arion and gave no other value.
+  The firmware version Windows names for a USB disk is the enclosure's own ("0" there), so it isn't shown.
 - `disk.rs` (smartctl, plus native NVMe SMART via IOCTL_STORAGE_QUERY_PROPERTY, no admin needed (also the identify-controller data, `disk::nvme_identify`: the drive's own firmware revision and serial, because Get-PhysicalDisk gave the 13900KS's Netac NVMe SSD 1TB an empty FirmwareVersion and the namespace EUI-64 "0000_0000_…" as its serial, 2026-12-17;
   the serial is what smartctl's output is matched by (elevated on the 13900KS, 2026-12-17: smartctl 7.5's data reached the Netac drive), the firmware what the defect check below compares;
   the health log's thermal throttling counters, bytes 216–231, light / heavy transitions and seconds, are a note on the card (`disk::thermal_notes`), read through Windows' NVMe driver even when smartctl supplies the rest, because smartctl prints them only as text and not in its JSON: the 13900KS's Netac drive throttled once, 40 s, 2026-12-17;
@@ -353,6 +362,6 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   When `Clear` fails after the partition table has changed, or the disk can't be read afterwards, the page says so instead of 没有清空.
 - Two faults only that real run showed: MSFT_Partition's DriveLetter is a CIM char16 and arrives as text, not as a number, so no letter was known; and CreatePartition and Format answer with the new object, a failure with an MSFT_StorageExtendedStatus, which system.rs' `Row` can't hold, so the answer is read into `Answer`, the return value alone.
 - Two enclosures of one kind have the same name, size and even UniqueId in Windows; path and serial number differ, and the key uses those.
-  So that the user can tell them apart, the page names the drive inside (`disk::inside_enclosure`, smartctl through the enclosure's bridge, elevated only), and when two are still the same the question shows the serial number.
+  So that the user can tell them apart, the page names the drive inside (`disk::inside_enclosure`, elevated only: `usbnvme.rs` for ASMedia's NVMe bridges, else smartctl), and when two are still the same the question shows the serial number.
 - The partition on an MBR disk is made with type 7, which NTFS and exFAT have.
 

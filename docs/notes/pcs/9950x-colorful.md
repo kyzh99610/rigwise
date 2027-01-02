@@ -269,3 +269,9 @@ Also checked there: Colorful's download page (`bios.md`), AMD's null driver for 
 - The 9950X's own graphics: 44–45 °C; Task Manager 44 °C.
 - The driver page calls all three drivers current; the tiles leave the processor's graphics out, because no monitor hangs on them, and the table and the graphics tab have all three.
 - Found there: the tray panel's highest temperature, its name for the processor's graphics and the line on Intel's power (`monitor.md`, `hardware.md`).
+
+## An SSD in an ROG Strix Arion enclosure (2027-01-02, look only)
+
+- Windows: "ROG ESD-S1C", USB (UAS, 0B05:1932) on the board's ASMedia USB4 controller, 2,048,408,248,320 bytes, 512 / 512, "Healthy", wear 0, 0 °C, firmware "0"; RigWise 0.11.8 without smartmontools showed a green "Healthy" and a dash for every value.
+- Asked through the bridge (E6h, from PowerShell): SAMSUNG MZVL22T0HBLB-00B00, firmware GXB7801Q, NVMe 1.3, 40 °C (sensors 40 / 42), 0 % used, 130 h, 278 power cycles, 63 unsafe shutdowns, 3.51 TB written, 0 media errors; 128 ms for the names, 5 ms for the health log.
+- IOCTL_SCSI_PASS_THROUGH and its _DIRECT form gave the same; nothing was logged, and the disk stayed online.

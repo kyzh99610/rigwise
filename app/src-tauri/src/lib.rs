@@ -26,6 +26,7 @@ mod util;
 mod verify;
 mod trust;
 mod updater;
+mod usbnvme;
 mod repair;
 mod wu;
 mod wuerr;
