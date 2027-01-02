@@ -234,6 +234,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Those files come back with their names (`Lost.guessed`); a folder whose own name is gone is written as “…”.
   When an older and a newer file claim the same place, the older one is marked as doubtful (`doubt_the_older`).
 - An SSD with TRIM empties the content by itself: on a Samsung 980 PRO in a USB enclosure (13900KS, 2026-12-30) a deleted file could still be read right after the deletion and was all zeros 25 s later.
+- Some USB sticks answer a place that was never written with leftovers of whatever they read before, without an error: two with VID:PID 346D:5678 (revisions 3.00 and 3.20, 13900KS, 2027-01-01) gave zeros one time and pieces of other data the next, while the parts that hold files read the same every time.
+  So two readings of such a stick's empty part, or two images of it, may differ although nothing is wrong, and a find by content there can be a piece of another file.
+- A weak page of a stick's flash gives no error either: a third 346D:5678 (revision 2.00, same day) has three pages of 16 KB that take 1.2 s instead of 0.2 s for 4 MB around them and come back with 2 to 7 other bits at every reading; Windows, chkdsk and the event log call the stick healthy.
   So the page says before the search that little is left on an SSD, and afterwards that no other program can bring it back either.
 - The copies go into a new folder; every folder made there is held open without delete sharing until the end, and names are cleaned, so that a name on the searched drive can't lead anywhere else.
   The log holds numbers only, no names of files.
