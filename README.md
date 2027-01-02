@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 
 ### [Download for Windows](https://github.com/kyzh99610/rigwise/releases/latest)
 
-7 MB installer · no ads · no account · no telemetry · no paid version
+7.5 MB installer · no ads · no account · no telemetry · no paid version
 
 **Tested on [14 real PCs](#tested-pcs)**, from an i7-11800H laptop to Ryzen 9 9950X desktops, with sensor readings compared with HWiNFO's on every one
 
@@ -31,7 +31,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 | Live monitor | Hardware info |
 |---|---|
-| <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the memory chips, shader cache and monitor, and the list of known issues checked against this PC"> |
+| <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, the total power of the processor and the graphics card, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the memory chips, shader cache and monitor, and the list of known issues checked against this PC"> |
 | **Driver updates** | **App updates** |
 | <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, and the results from Windows Update and the Microsoft Update Catalog"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions; HWiNFO's is still in its waiting time"> |
 | **Disk health** | **Data recovery** |
@@ -46,14 +46,14 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 - **Apps.** Finds new versions through [winget](https://learn.microsoft.com/windows/package-manager/), shows download progress, and downloads the next app while the current one installs. Programs that winget doesn't know are marked with how they get their updates. Updating Microsoft 365 doesn't bring back the Office apps you removed.
 - **Drivers.** Asks Windows Update, searches the Microsoft Update Catalog for your devices' hardware IDs, and compares Intel, AMD and NVIDIA drivers with the newest ones on the makers' own sites. One click installs a driver, after a restore point. A download that breaks off goes on where it was, and you can skip a driver that takes too long. When Windows reports a device as faulty, you can restart just that device, which sometimes brings it back.
 - **Windows.** Installs Windows updates. When one fails, RigWise explains the error code and offers repairs, mildest first.
-- **BIOS.** Lists published security fixes that your BIOS is missing. On ASUS boards and laptops and on Colorful boards it also shows the newest BIOS version. On ASRock boards it opens your model's BIOS page.
+- **BIOS.** Lists published security fixes that your BIOS is missing. On ASUS boards and laptops and on Colorful boards it also shows the newest BIOS version. On ASRock and MSI boards it opens your model's own page.
 
 ### Hardware
 
 - **Hardware info.** Processor, caches, memory modules, motherboard, graphics cards (with the type and maker of their memory chips, and the ASIC quality of NVIDIA cards) and displays, with the measured clock of every core. Points out settings that cost performance, such as memory running below its rated speed or Resizable BAR switched off.
 - **Forum report.** When you ask for help in a forum, one click makes a page to paste: the parts, crashes and hardware errors (WHEA) of the last 30 days, drive health, and current temperatures and power. Your computer name, user name and serial numbers are left out.
 - **Known issues.** Checks your PC, offline, against a built-in list of hardware and firmware problems that their makers have publicly confirmed, such as Intel's 13th and 14th-gen Vmin shift or SSD firmware that makes drives fail.
-- **Live monitor.** Load, kernel time and clock of every logical processor, plus processes, memory, GPU, disks and network. Keeps minimum, maximum and average values and up to 24 hours of curves, logs to CSV, adds up the power of the parts that can be measured (processor, graphics cards, some DDR5 memory), and can [share its readings](docs/shared-memory.md) with widgets and scripts.
+- **Live monitor.** Load, kernel time and clock of every logical processor, plus processes, memory, GPU, disks and network. Keeps minimum, maximum and average values and up to 24 hours of curves, logs to CSV, adds up the power of the parts that can be measured (processor, graphics cards, some DDR5 memory), and can [share its readings](docs/shared-memory.md) with widgets and scripts. Point to the tray icon to see the main readings in a small panel.
 - **Disk health.** SMART and NVMe data in plain words, with wear and warnings. For the TEAMGROUP drives GE PRO, GC PRO, GA PRO and G70 PRO, it names the firmware tool that comes next and links to it. RigWise doesn't download or run that tool.
 - **Benchmarks and stability.** Disk, memory and CPU benchmarks, a CPU test that checks every result it computes, and a memory test that runs inside Windows.
 
