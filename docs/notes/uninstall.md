@@ -343,7 +343,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 ## A mainboard this Windows ran on before (oldboard.rs, 2027-01-01)
 
 - For a system drive that moved to another PC, or a PC that got a new board without a new Windows: the driver packages and device records of the old board's built-in devices, as a card of its own under 卸载残留.
-  The maintainer asked for it on 2027-01-01; it is not in a release yet.
+  The maintainer asked for it on 2027-01-01; public since 0.11.8.
 - That a device is absent proves nothing: the 13900KS and the 9700X (14 records) have absent built-in devices although neither ever had another board.
 - So it goes by the boards Windows notes itself under `HKLM\SYSTEM\HardwareConfig`: one key per board, `{GUID}`, with `BaseBoardProduct` and `LastUse` (FILETIME), and the copy `Current`.
   The GUID is the board's UUID: never log or print it.
