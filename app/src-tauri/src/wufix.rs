@@ -106,9 +106,8 @@ fn device_for(devices: &[system::KnownDevice], hwid: &str, problem: impl Fn(&str
             let (rank, state) = match code {
                 _ if !d.present => (3, "absent"),
                 Some(0) if has_driver => (2, "fine"),
-                // 22: switched off in Device Manager, which is no fault
-                Some(0 | 22) | None => (1, "unknown"),
-                Some(_) => (0, "trouble"),
+                Some(c) if c != 0 && !system::NO_FAULT.contains(&c) => (0, "trouble"),
+                _ => (1, "unknown"),
             };
             let problem = if state == "trouble" { system::problem_meaning(code.unwrap_or(0)) } else { String::new() };
             (rank, FailDevice { name: d.name.clone(), state, has_driver, problem })
@@ -1917,6 +1916,7 @@ mod tests {
             "FINE" => Some(0),
             "BROKEN" => Some(43),
             "OFF" => Some(22),
+            "EJECTED" => Some(47),
             _ => None,
         };
         let hwid = "usb\\vid_0b95&pid_1790";
@@ -1930,7 +1930,9 @@ mod tests {
         // connected, no problem reported, but no driver either: not "works"
         assert_eq!(state(&[dev("FINE", true, "")]).unwrap().1, "unknown");
         assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "usb\\vid_1234", code), None);
+        // switched off by hand, or ejected and still plugged in: no fault
         assert_eq!(state(&[dev("OFF", true, "netax.inf")]).unwrap().1, "unknown");
+        assert_eq!(state(&[dev("EJECTED", true, "netax.inf")]).unwrap().1, "unknown");
         assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "", code), None);
         let wsl = "Windows Subsystem for Linux 3.0.3.0 (x64)";
         assert!(!is_driver(None, true, wsl) && !is_driver(Some(""), false, wsl) && !is_driver(None, false, "Windows 11, version 26H2"));

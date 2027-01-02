@@ -120,7 +120,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## Problem devices
 
-- Problem devices: `system::problem_devices` (WMI Win32_PnPEntity with a problem code other than 22 / 45), on the overview and the driver page.
+- Problem devices: `system::problem_devices` (WMI Win32_PnPEntity with a problem code), on the overview and the driver page.
+  Left out are the codes of a device without a fault (`system::NO_FAULT`): 22 (switched off), 45 (not connected) and 47 (ejected, still plugged in).
+  Until 0.11.7 an ejected USB stick that was still in its port stood there as 设备有问题, with the advice to look for a driver (13900KS, 2027-01-01).
 - A USB device that never answered (hardware id `USB\PORT_RESET_FAILURE`, `USB\DEVICE_DESCRIPTOR_FAILURE` …, `usb_link_failure`) gets a cable / port text instead of a driver hint.
 - Every USB device among them (or an interface or HID collection under one) also says where it is plugged in (`system::usb_place`, CfgMgr32, no admin): the port on its hub (CM_DRP_ADDRESS), the hub's bus name ("USB2.1 Hub") or, for a root hub, its controller's Windows name, the other devices on that hub by port with the names they report (DEVPKEY_Device_BusReportedDeviceDesc), and for a failed device the day Windows first recorded it: Windows names it after the port (`USB\VID_0000&PID_0001\<hub>&<port>`), so that is when the same failure first happened there.
 - Found on the 9950X / X870E APEX (2026-12-19): "Unknown USB Device (Port Reset Failed)" on port 3 of the 4-port hub (18DC:0B05) in an ROG Throne Qi headset stand, beside the stand's own GHS80 and Throne Qi parts (ports 1, 2) and an ROG BALTEUS Qi mousepad (port 4);

@@ -534,14 +534,22 @@ pub(crate) fn problem_meaning(code: u32) -> String {
     }
 }
 
+/// Problem codes of a device that has no fault, so it is never listed as one: 22 = switched off in Device
+/// Manager, 45 = not connected, 47 = ejected ("safely removed") and still plugged in (CM_PROB_HELD_FOR_EJECT).
+/// 47 was shown as "设备有问题" with the advice to look for a driver (two USB sticks, 13900KS, 2027-01-01).
+pub(crate) const NO_FAULT: [u32; 3] = [22, 45, 47];
+
+/// The question to WMI for the devices with a fault.
+fn faults_query() -> String {
+    let skip: String = NO_FAULT.iter().map(|c| format!(" AND ConfigManagerErrorCode <> {c}")).collect();
+    format!("SELECT Name, ConfigManagerErrorCode, HardwareID, PNPDeviceID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0{skip}")
+}
+
 /// The devices Windows reports a problem with. An error when it can't be asked: an empty list means
 /// that every device works.
 pub fn problem_devices(w: &WMIConnection) -> Result<Vec<ProblemDevice>, String> {
     #[allow(unused_mut)]
-    let mut out: Vec<ProblemDevice> = wmi_query(
-        w,
-        "SELECT Name, ConfigManagerErrorCode, HardwareID, PNPDeviceID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0 AND ConfigManagerErrorCode <> 22 AND ConfigManagerErrorCode <> 45",
-    )
+    let mut out: Vec<ProblemDevice> = wmi_query(w, &faults_query())
     .inspect_err(|e| log(&format!("problem devices: {e}")))?
     .iter()
     .map(|r| {
@@ -1634,6 +1642,17 @@ mod tests {
         for x in [r"USBSTOR\DiskWD______My_Passport_2626__2003", r"SCSI\DiskNVMe____SES_Device______1", r"PCI\VEN_1022&DEV_15E2", ""] {
             assert!(!problem_device("x".into(), 28, x.into(), "X").harmless, "{x}");
         }
+    }
+
+    #[test]
+    fn an_ejected_stick_still_plugged_in_is_no_fault() {
+        let q = faults_query();
+        assert!(q.ends_with("WHERE ConfigManagerErrorCode <> 0 AND ConfigManagerErrorCode <> 22 AND ConfigManagerErrorCode <> 45 AND ConfigManagerErrorCode <> 47"), "{q}");
+        // what Windows calls them
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_PROB_DISABLED, CM_PROB_HELD_FOR_EJECT, CM_PROB_PHANTOM};
+        assert_eq!(NO_FAULT, [CM_PROB_DISABLED.0, CM_PROB_PHANTOM.0, CM_PROB_HELD_FOR_EJECT.0]);
+        // no driver, a device that can't start and one that reports a fault stay in the list
+        assert!([28, 10, 43].iter().all(|c| !NO_FAULT.contains(c)));
     }
 
     #[test]
