@@ -721,7 +721,11 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
         }
         Some((label, format!("https://www.asus.com/supportonly/{}/helpdesk_download/", url_encode(board_product.trim())), String::new()))
     } else if b.contains("micro-star") || b.contains("msi") {
-        site(tr!("微星官网驱动下载（或用 MSI Center）"), "https://www.msi.com/support/download", false)
+        let label = tr!("微星官网驱动下载（或用 MSI Center）");
+        match msi_page(board_product) {
+            Some(url) => Some((label, url, String::new())),
+            None => site(label, "https://www.msi.com/support/download", false),
+        }
     } else if b.contains("gigabyte") {
         site(tr!("技嘉官网驱动下载"), "https://www.gigabyte.com/Support", false)
     } else if b.contains("asrock") {
@@ -747,6 +751,24 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
     } else {
         None
     }
+}
+
+/// MSI's page with one board's BIOS and drivers, by the name its firmware reports:
+/// "B850MPOWER (MS-7E83)" → https://www.msi.com/Motherboard/B850MPOWER/support, which opens on the
+/// BIOS list with the drivers a tab further. Spaces become hyphens there. Six boards from 2014 to 2025
+/// opened under their own name in a browser (2027-01-01); a name MSI doesn't list gets a 404 page with
+/// a link to its support portal. Only names with a board's code (MS-7xxx) and plain characters count:
+/// a laptop reports just its code ("MS-15M4"), and how MSI writes a "/" or "+" in an address isn't
+/// known. RigWise can't try the address itself: the site answers programs with "Access Denied".
+pub(crate) fn msi_page(product: &str) -> Option<String> {
+    let (name, code) = product.trim().strip_suffix(')')?.rsplit_once('(')?;
+    let board = code.len() == 7 && code.get(..4).is_some_and(|c| c.eq_ignore_ascii_case("MS-7")) && code.bytes().skip(4).all(|c| c.is_ascii_hexdigit());
+    let plain = name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b' ' || c == b'-');
+    let words: Vec<&str> = name.split_whitespace().collect();
+    if !board || !plain || words.is_empty() || placeholder_name(name) || words[0].to_ascii_uppercase().starts_with("MS-") {
+        return None;
+    }
+    Some(format!("https://www.msi.com/Motherboard/{}/support", words.join("-")))
 }
 
 /// The product name Minisforum's download page uses for a board that reports its project code:
@@ -2738,8 +2760,11 @@ mod tests {
         assert_eq!((url.as_str(), model.as_str()), ("https://www.asus.com/supportonly/G513QY/helpdesk_download/", ""));
         let (_, url, model) = board_link("ASUSTeK COMPUTER INC.", "", "To be filled by O.E.M.", "").unwrap();
         assert_eq!((url.as_str(), model.as_str()), ("https://www.asus.com/support/download-center/", "To be filled by O.E.M."));
-        let (_, url, model) = board_link("Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B850M POWER (MS-7E83)", "MS-7E83").unwrap();
-        assert_eq!((url.as_str(), model.as_str()), ("https://www.msi.com/support/download", "B850M POWER (MS-7E83)"));
+        let (_, url, model) = board_link("Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B850MPOWER (MS-7E83)", "MS-7E83").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.msi.com/Motherboard/B850MPOWER/support", ""));
+        // a laptop's board is only a code: the general page, as before
+        let (_, url, model) = board_link("Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "MS-15M4", "Katana").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.msi.com/support/download", "MS-15M4"));
         let (_, url, model) = board_link("LENOVO", "LENOVO", "3724", "ThinkPad X1 Carbon").unwrap();
         assert_eq!((url.as_str(), model.as_str()), ("https://pcsupport.lenovo.com/", "ThinkPad X1 Carbon"));
         // Minisforum BD790i (2026-12-18): company names and the project code, not "Minisforum BD790i"
@@ -2752,6 +2777,31 @@ mod tests {
         for m in ["ASUS", "MSI", "GIGABYTE", "ASRock", "BIOSTAR", "COLORFUL", "Dell", "LENOVO", "HP"] {
             let (_, url, _) = board_link(m, m, "To be filled by O.E.M.", "").unwrap();
             assert!(!url.contains(".cn") && !url.contains("cn-zh"), "{url}");
+        }
+    }
+
+    /// The first six addresses opened the board's own page in a browser on 2027-01-01. Only the first
+    /// name was read from a board; the others are MSI's product names with the code in the same form.
+    #[test]
+    fn msi_boards_open_on_their_own_page() {
+        let at = |p: &str| msi_page(p).map(|u| u.trim_start_matches("https://www.msi.com/Motherboard/").trim_end_matches("/support").to_string());
+        for (product, page) in [
+            ("B850MPOWER (MS-7E83)", "B850MPOWER"),
+            ("MAG B650 TOMAHAWK WIFI (MS-7D75)", "MAG-B650-TOMAHAWK-WIFI"),
+            ("PRO Z690-A DDR4(MS-7D25)", "PRO-Z690-A-DDR4"),
+            ("B450 TOMAHAWK MAX II (MS-7C02)", "B450-TOMAHAWK-MAX-II"),
+            ("MEG X870E GODLIKE (MS-7E48)", "MEG-X870E-GODLIKE"),
+            ("Z97 GAMING 5 (MS-7917)", "Z97-GAMING-5"),
+            ("  MAG  B550M MORTAR (ms-7c94) ", "MAG-B550M-MORTAR"),
+        ] {
+            assert_eq!(at(product).as_deref(), Some(page), "{product}");
+        }
+        // no name, no board code, another product's code, or a character whose address isn't known
+        for p in [
+            "", "(MS-7E83)", "MS-7E83", "MS-7E83 (MS-7E83)", "MS-15M4", "B850MPOWER", "Cubi 5 (MS-B183)", "B850MPOWER (MS-7E8)", "B850MPOWER (MS-7E83",
+            "B850MPOWER (1.0)", "Default string (MS-7E83)", "To be filled by O.E.M. (MS-7E83)", "H61M-P31/W8 (MS-7788)", "B850M+ (MS-7E83)", "主板 (MS-7E83)", "X (微星-7E)",
+        ] {
+            assert_eq!(at(p), None, "{p}");
         }
     }
 
