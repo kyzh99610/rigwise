@@ -645,12 +645,12 @@ pub(crate) fn remove(m: Maker, inf: &str) -> (bool, Result<(), String>) {
         return (false, Err(in_use()));
     }
     let mut reboot = false;
-    let mut run = |args: &[&str]| leftovers::pnputil(args).map(|r| reboot |= r);
+    let mut step = |r: Result<bool, String>| r.map(|r| reboot |= r);
     // the devices' records first: Windows keeps a package that one of them names, present or not
     let gone = u.devices.iter().try_for_each(|d| {
-        if in_the_pc(std::slice::from_ref(d), &system::is_there).is_some() { Err(in_use()) } else { run(&["/remove-device", &d.id]) }
+        if in_the_pc(std::slice::from_ref(d), &system::is_there).is_some() { Err(in_use()) } else { step(leftovers::remove_device(&d.id)) }
     });
-    let done = gone.and_then(|_| run(&["/delete-driver", &p.inf]));
+    let done = gone.and_then(|_| step(leftovers::pnputil(&["/delete-driver", &p.inf])));
     (reboot, done)
 }
 
@@ -674,7 +674,7 @@ pub(crate) fn remove_record(m: Maker, id: &str) -> (bool, Result<(), String>) {
             return (false, Err(tr!("这个设备可能还在电脑里，没有删除它的记录")));
         }
     }
-    match leftovers::pnputil(&["/remove-device", id]) {
+    match leftovers::remove_device(id) {
         Ok(reboot) => (reboot, Ok(())),
         Err(e) => (false, Err(e)),
     }

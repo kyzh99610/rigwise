@@ -357,10 +357,10 @@ pub(crate) fn remove(inf: &str) -> (bool, Result<(), String>) {
         return (false, Err(in_use()));
     };
     let mut reboot = false;
-    let mut run = |args: &[&str]| leftovers::pnputil(args).map(|r| reboot |= r);
+    let mut step = |r: Result<bool, String>| r.map(|r| reboot |= r);
     // asked once more right before each: /remove-device would take a device in use too
-    let gone = ids.iter().try_for_each(|id| if system::is_there(id) { Err(in_use()) } else { run(&["/remove-device", id]) });
-    let done = gone.and_then(|_| run(&["/delete-driver", &p.inf]));
+    let gone = ids.iter().try_for_each(|id| if system::is_there(id) { Err(in_use()) } else { step(leftovers::remove_device(id)) });
+    let done = gone.and_then(|_| step(leftovers::pnputil(&["/delete-driver", &p.inf])));
     (reboot, done)
 }
 
@@ -377,7 +377,7 @@ pub(crate) fn remove_record(id: &str) -> (bool, Result<(), String>) {
         }
         Some(_) => {}
     }
-    match leftovers::pnputil(&["/remove-device", id]) {
+    match leftovers::remove_device(id) {
         Ok(reboot) => (reboot, Ok(())),
         Err(e) => (false, Err(e)),
     }

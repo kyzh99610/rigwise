@@ -3575,6 +3575,7 @@
   "2021 年公开的 Wi-Fi 漏洞：同一个无线网络里的攻击者可以往你的连接里塞进伪造的数据。Intel 在驱动 {fix} 里修复了，这台电脑的驱动比它旧。": "Failles Wi-Fi rendues publiques en 2021 : un attaquant sur le même réseau sans fil peut injecter de fausses données dans votre connexion. Intel les a corrigées dans le pilote {fix} ; le pilote de ce PC est plus ancien.",
   "到「驱动更新」页或 Intel 官网把无线网卡驱动更新到最新": "Mettez à jour le pilote Wi-Fi vers la dernière version dans la page « Pilotes » ou sur le site d'Intel",
   "驱动已包含 Intel 的修复（{fix} 或更新）": "Le pilote contient le correctif d'Intel ({fix} ou ultérieur)",
+  "Windows 没有删掉这个设备的记录": "Windows n'a pas supprimé l'entrée de ce périphérique",
   "现在有别的设备在用这个驱动，没有删除": "Un autre périphérique utilise maintenant ce pilote ; non supprimé",
   "卸载残留：{p} 个卸载过的软件，找到 {n} 项残留": "Restes de désinstallation : {p} {p|programme désinstallé|programmes désinstallés}, {n} {n|reste trouvé|restes trouvés}",
   "拆下的 {maker} 显卡": "Carte graphique {maker} retirée",

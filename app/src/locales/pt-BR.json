@@ -3575,6 +3575,7 @@
   "2021 年公开的 Wi-Fi 漏洞：同一个无线网络里的攻击者可以往你的连接里塞进伪造的数据。Intel 在驱动 {fix} 里修复了，这台电脑的驱动比它旧。": "Vulnerabilidade de Wi-Fi divulgada em 2021: um atacante na mesma rede sem fio pode injetar dados falsificados na sua conexão. A Intel corrigiu isso no driver {fix}, e o driver deste PC é anterior.",
   "到「驱动更新」页或 Intel 官网把无线网卡驱动更新到最新": "Atualize o driver da placa de rede sem fio para a versão mais recente na página “Atualização de drivers” ou no site da Intel",
   "驱动已包含 Intel 的修复（{fix} 或更新）": "O driver já inclui a correção da Intel ({fix} ou mais novo)",
+  "Windows 没有删掉这个设备的记录": "O Windows não excluiu o registro deste dispositivo",
   "现在有别的设备在用这个驱动，没有删除": "Outro dispositivo está usando este driver agora; não foi excluído",
   "卸载残留：{p} 个卸载过的软件，找到 {n} 项残留": "Restos de desinstalação: {p} {p|programa desinstalado|programas desinstalados}, {n} {n|resto encontrado|restos encontrados}",
   "拆下的 {maker} 显卡": "Placa de vídeo {maker} removida",

@@ -827,6 +827,18 @@ pub(crate) fn is_there(instance: &str) -> bool {
     unsafe { CM_Locate_DevNodeW(&mut n, &windows::core::HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) != CR_NO_SUCH_DEVNODE }
 }
 
+/// Whether Windows has a record of a device, connected or not. Only a plain no counts as one: the record's
+/// registry key isn't there, or the device tree knows no such device.
+pub(crate) fn has_record(instance: &str) -> bool {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_LOCATE_DEVNODE_PHANTOM, CM_Locate_DevNodeW, CR_NO_SUCH_DEVNODE};
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{instance}"));
+    if key.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return false;
+    }
+    let mut n = 0u32;
+    unsafe { CM_Locate_DevNodeW(&mut n, &windows::core::HSTRING::from(instance), CM_LOCATE_DEVNODE_PHANTOM) != CR_NO_SUCH_DEVNODE }
+}
+
 fn node_id(n: u32) -> String {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Device_IDW, CR_SUCCESS};
     let mut buf = [0u16; 400];
@@ -1546,6 +1558,20 @@ mod tests {
         assert!(s.contains("不是新出现的。Windows 的记录里，上一个连在这个口上的设备是 ROG OMNI RECEIVER（最近一次连上是 2026-12-24）"), "{s}");
         // who was there last isn't proof of who is there now
         assert!(s.ends_with("没有应答的可能是它，但不一定，可以先从它查起。"), "{s}");
+    }
+
+    /// Read-only: Windows has a record of every device it lists, connected or not, and of none that is made up.
+    /// cargo test --lib live_device_records -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_device_records() {
+        let (t, all) = (std::time::Instant::now(), known_devices());
+        println!("{} devices listed in {} ms", all.len(), t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        let lost = all.iter().filter(|d| !has_record(&d.id)).count();
+        println!("asked for each in {} ms, {} not connected", t.elapsed().as_millis(), all.iter().filter(|d| !d.present).count());
+        assert!(all.len() > 50 && lost == 0, "{lost} listed devices have no record");
+        assert!(!has_record(r"ROOT\RIGWISE_NO_SUCH_DEVICE\0000") && !has_record(r"USB\VID_0000&PID_0000\NOPE"));
     }
 
     /// Read-only: where each problem device and each present USB device sits.

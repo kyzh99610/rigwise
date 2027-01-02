@@ -270,6 +270,11 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - For NVIDIA it shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup, packages of its graphics driver, records of the card's devices or its driver's folders are there; never on a laptop, where the chip may only be switched off, and never without a device list.
   Nor when no display device in the list is present, or the list of programs is empty: `KnownDevice.present` is false when Windows doesn't give it, and a card in use would look gone (the lead's review, 2026-12-26).
   Right before a record is removed, `system::is_there` asks the device tree as well (CM_Locate_DevNodeW finds only devices that are there), because `pnputil /remove-device` would take a card in use too; one hit and the whole package stays.
+  After `pnputil /remove-device` Windows is asked whether the record is gone (`leftovers::remove_device`, `system::has_record`: the key under `Enum`, then CM_Locate_DevNodeW with CM_LOCATE_DEVNODE_PHANTOM), in the clean-ups of an old card, an old mainboard and a removed program's own devices alike.
+  pnputil ends its device commands with 0 even when nothing was done (a made-up device, and a `/restart-device` refused for lack of rights; 13900KS, Windows 11 26300, 2027-01-01), so up to 0.11.8 a record that stayed could be reported as removed (the next scan lists it again; never seen to happen).
+  For packages its exit code is right (`/delete-driver` 127, `/add-driver` 2 for a package that isn't there).
+  `live_device_records` (read-only) finds a record for each of the 638 devices Windows lists on the 13900KS, 381 of them not connected, and none for a made-up one.
+  `live_remove_own_device` makes a device of its own and removes it; it needs administrator rights and does nothing without `RIGWISE_TEST_DEVICE=1`.
   A card in a Thunderbolt box or switched off in the BIOS looks the same as one that was taken out, so the card says not to clean up then.
 - Step 1: NVIDIA's own uninstallers through the page's normal 卸载 (`uninstall.rs`), for the parts named in `PROGRAMS` under its setup's product code {B2FE1952-…}: app, HD audio and display driver have to go before step 2, FrameView and PhysX may stay.
   CUDA, Broadcast and other parts aren't named: they are the user's choice.

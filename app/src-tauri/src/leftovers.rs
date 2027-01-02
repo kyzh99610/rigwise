@@ -1739,7 +1739,8 @@ fn driver_why(provider: &str, r: &Removed, inst: &Installed, net: bool) -> &'sta
     }
 }
 
-/// Run pnputil; Ok(true) when the change is complete only after a restart.
+/// Run pnputil; Ok(true) when the change is complete only after a restart. Its exit code can be trusted for
+/// driver packages (127 and 2 for one that isn't there, 5 without rights), but not for devices: see `remove_device`.
 pub(crate) fn pnputil(args: &[&str]) -> Result<bool, String> {
     let o = util::run("pnputil.exe", args, Duration::from_secs(300))?;
     match o.code {
@@ -1748,6 +1749,37 @@ pub(crate) fn pnputil(args: &[&str]) -> Result<bool, String> {
         Some(3010) => Ok(true),
         _ => Err(crate::cleanup::last_line(&o.stdout, &o.stderr)),
     }
+}
+
+/// Remove a device and Windows' record of it. Windows is asked afterwards whether the record is gone:
+/// pnputil ends its device commands with 0 even when nothing was done (a device that doesn't exist, and a
+/// refused `/restart-device`; 13900KS, Windows 11 26300, 2027-01-01), so a record that stayed was reported as
+/// removed. Ok(true) when it goes at the next restart.
+pub(crate) fn remove_device(id: &str) -> Result<bool, String> {
+    let there = || {
+        // the record goes before pnputil ends; a second of patience costs nothing
+        (0..4).all(|i| {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(350));
+            }
+            crate::system::has_record(id)
+        })
+    };
+    removed(pnputil(&["/remove-device", id]), &there, &|| crate::system::device_problem(id))
+}
+
+/// What pnputil's answer to `/remove-device` is worth: `there` says whether the record is still there,
+/// `problem` the problem code of a device that is still running.
+fn removed(ran: Result<bool, String>, there: &dyn Fn() -> bool, problem: &dyn Fn() -> Option<u32>) -> Result<bool, String> {
+    if ran != Ok(false) || !there() {
+        return ran;
+    }
+    // 14: needs a restart of the PC, 21: Windows is removing it
+    if matches!(problem(), Some(14 | 21)) {
+        return Ok(true);
+    }
+    crate::util::log("pnputil /remove-device ended with 0, but Windows still has the record");
+    Err(tr!("Windows 没有删掉这个设备的记录"))
 }
 
 /// Remove the software-made devices of a driver, then its package. What uses it is looked at again
@@ -1761,8 +1793,8 @@ fn remove_driver(inf: &str) -> (bool, Result<(), String>) {
         return (false, Err(tr!("现在有别的设备在用这个驱动，没有删除")));
     }
     let mut reboot = false;
-    let mut run = |args: &[&str]| pnputil(args).map(|r| reboot |= r);
-    let done = u.devices.iter().try_for_each(|d| run(&["/remove-device", &d.id])).and_then(|_| run(&["/delete-driver", &p.inf, "/uninstall"]));
+    let mut step = |r: Result<bool, String>| r.map(|r| reboot |= r);
+    let done = u.devices.iter().try_for_each(|d| step(remove_device(&d.id))).and_then(|_| step(pnputil(&["/delete-driver", &p.inf, "/uninstall"])));
     (reboot, done)
 }
 
@@ -2756,6 +2788,62 @@ pub(crate) fn reg_program_safe(p: &RegProgram) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pnputil says 0 whatever came of it: what Windows still has afterwards decides.
+    #[test]
+    fn a_device_record_that_stayed_is_not_called_removed() {
+        let run = |ran: Result<bool, String>, there: bool, problem: Option<u32>| removed(ran, &|| there, &|| problem);
+        assert_eq!(run(Ok(false), false, None), Ok(false), "gone");
+        assert!(run(Ok(false), true, None).is_err(), "0, and still there");
+        // the device runs on with a fault of its own, or without one
+        assert!(run(Ok(false), true, Some(0)).is_err() && run(Ok(false), true, Some(43)).is_err());
+        // it goes at the next restart: Windows says so itself, or marks the device
+        assert_eq!(run(Ok(true), true, None), Ok(true));
+        assert_eq!(run(Ok(false), true, Some(21)), Ok(true));
+        assert_eq!(run(Ok(false), true, Some(14)), Ok(true));
+        // pnputil's own refusal stays what it is
+        assert_eq!(run(Err("no".into()), true, None), Err("no".into()));
+    }
+
+    /// Nothing is removed: a made-up device has no record, so there is nothing left of it either, and pnputil
+    /// answers 0 to it. `cargo test --lib live_remove_made_up_device -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_remove_made_up_device() {
+        let id = r"ROOT\RIGWISE_NO_SUCH_DEVICE\0000";
+        println!("pnputil: {:?}", pnputil(&["/remove-device", id]));
+        assert_eq!(remove_device(id), Ok(false));
+    }
+
+    /// Makes a device of its own that no driver runs (ROOT\RIGWISE_TEST_DEVICE), and removes its record the way the
+    /// clean-ups do. Changes this PC for a moment, needs administrator rights, and does nothing without
+    /// RIGWISE_TEST_DEVICE=1: `cargo test --lib live_remove_own_device -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_remove_own_device() {
+        use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+        if std::env::var("RIGWISE_TEST_DEVICE").as_deref() != Ok("1") {
+            return println!("RIGWISE_TEST_DEVICE isn't 1: nothing done");
+        }
+        // {4d36e97e-e325-11ce-bfc1-08002be10318}: the class of devices Windows knows nothing about
+        let class = windows::core::GUID::from_u128(0x4d36e97e_e325_11ce_bfc1_08002be10318);
+        let id = unsafe {
+            let set = di::SetupDiCreateDeviceInfoList(Some(&class), None).unwrap();
+            let mut d = di::SP_DEVINFO_DATA { cbSize: std::mem::size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            di::SetupDiCreateDeviceInfoW(set, windows::core::w!("RIGWISE_TEST_DEVICE"), &class, windows::core::w!("RigWise test device"), None, di::DICD_GENERATE_ID, Some(&mut d)).unwrap();
+            di::SetupDiCallClassInstaller(di::DIF_REGISTERDEVICE, set, Some(&d)).unwrap();
+            let mut buf = [0u16; 200];
+            di::SetupDiGetDeviceInstanceIdW(set, &d, Some(&mut buf), None).unwrap();
+            let _ = di::SetupDiDestroyDeviceInfoList(set);
+            String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap()])
+        };
+        println!("made {id}, connected {}, record {}", crate::system::is_there(&id), crate::system::has_record(&id));
+        assert!(id.to_uppercase().starts_with(r"ROOT\RIGWISE_TEST_DEVICE\") && crate::system::has_record(&id));
+        let t = std::time::Instant::now();
+        let r = remove_device(&id);
+        println!("removed: {r:?} in {} ms, record {}", t.elapsed().as_millis(), crate::system::has_record(&id));
+        assert!(r == Ok(false) && !crate::system::has_record(&id));
+    }
 
     /// `ProgramData\Piriform` is still Recuva's when CCleaner goes, though the publisher is written longer.
     #[test]
